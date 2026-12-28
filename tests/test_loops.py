@@ -1,0 +1,932 @@
+import contextlib
+import heapq
+import io
+import json
+import random
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import unittest.mock
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "search"))
+
+import engine
+import loops
+import measure
+from engine import Journal, count
+
+OUTSIDE = {"sent": {"name": "bytes", "speed": 10**7}, "prices": [{"name": "visits", "assumed": True}, {"name": "tokens"}, {"name": "toll", "payer": "payer"}], "triggers": {"person": 0, "batch": 700}, "waits": [60, 3000, 86400]}
+NAMES = "visits", "tokens", "toll"
+
+
+def Schema(raw):
+    return engine.Schema({**OUTSIDE, **raw})
+
+
+def nested(l):
+    return {**{k: v for k, v in l.items() if k not in NAMES}, "paid": {n: l[n] for n in NAMES}}
+
+ID = {"kind": "id", "lo": 0}
+RAW = {
+    "component": "toy",
+    "calls": [
+        {"name": "Give", "trigger": ["person"], "args": [{"name": "t", "of": "unit", "hi": 999, **ID}, {"name": "p", "of": "person", "hi": 49, **ID}]},
+        {"name": "Point", "trigger": ["person"], "args": [{"name": "t", "of": "unit", "hi": 999, **ID}, {"name": "p", "of": "person", "hi": 49, **ID}]},
+        {"name": "Leave", "trigger": ["person"], "args": [{"name": "p", "of": "person", "hi": 49, **ID}]},
+        {"name": "Look", "trigger": ["query"], "args": [{"name": "p", "of": "person", "hi": 49, **ID}]},
+    ],
+    "limits": {},
+    "meters": [{"name": "size", "max": 100}],
+}
+
+
+def value(v, idx, turn):
+    if not isinstance(v, dict):
+        return v
+    x = sum(k * i for k, i in zip(v.get("k", []), idx)) + v.get("r", 0) * turn
+    return v.get("b", 0) + (x % v["m"] if v.get("m") else x)
+
+
+def expand(step, turn=0, idx=()):
+    for i in range(step.get("n", 1)):
+        if "s" in step:
+            for s in step["s"]:
+                yield from expand(s, turn, (*idx, i))
+        else:
+            yield step["c"], {k: value(v, (*idx, i), turn) for k, v in step["a"].items()}
+
+
+class Clock:
+    now = 1e6
+
+    def time(self):
+        self.now += 1e-6
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+class Toy:
+    jobs, until, budget, own = 1, float("inf"), 1, 0
+
+    def __init__(self):
+        self.schema, self.journal = Schema(RAW), Journal()
+
+    def call(self, held, name, a):
+        self.left -= 1
+        loops.time.sleep(1e-5)
+        if self.left < 0 or loops.time.time() > self.until:
+            raise OverflowError
+        key, now = (a.get("t"), a["p"]), held.setdefault(None, 0)
+        if name == "Give":
+            held[key] = now
+            return 10, 200
+        if name == "Point":
+            if any(h and h[0] == a["t"] for h in held):
+                held.update({h: now for h in [key, *held] if h and h[0] == a["t"]})
+            return 10, 40
+        gone = {h for h in held if h and h[1] == a["p"]}
+        for h in gone:
+            del held[h]
+        return 5000 * len(gone) + 1, 30
+
+    def live(self, held, seconds):
+        held[None] = held.get(None, 0) + seconds
+        for h in [h for h, t in held.items() if h and t < held[None] - 60]:
+            del held[h]
+
+    def play(self, held, program):
+        calls = {n: 0 for n in self.schema.calls}
+        l = {"ins": [], "sent": [], "waited": [], "visits": [], "tokens": [], "toll": [], "meters": [], "shape": [], "pass": []}
+        life = program.get("loop", {}).get("pass")
+        first, rounds = program.get("loop", {}).get("from", len(program["steps"])), program.get("loop", {}).get("rounds", 0)
+        setup, last, dear, paid = 0, 0, {}, [0] * len(program["steps"])
+        for i, s in enumerate(program["steps"][:first]):
+            last = 0
+            for at, (c, a) in enumerate(expand(s)):
+                ins, sent = self.call(held, c, a)
+                setup, last, paid[i] = setup + sent, last + ins, paid[i] + sent
+                if ins > dear.get(c, {"max": 0})["max"]:
+                    dear[c] = {"max": ins, "max_step": i, "max_at": at}
+        work = [last] * len(paid)
+        for turn in range(rounds):
+            ins = sent = given = 0
+            calls = dict.fromkeys(calls, 0)
+            for at, s in enumerate(program["steps"][first:], first):
+                for once in [{**s, "n": 1, "a" if "c" in s else "s": loops.bound(s, 0, i)["a"] if "c" in s else [loops.bound(b, 0, i, True) for b in s["s"]]} for i in range(s["n"])] if s.get("pass") else [s]:
+                    for c, a in expand(once, turn):
+                        i, b = self.call(held, c, a)
+                        given += c == "Give"
+                        ins, sent, calls[c], paid[at], work[at] = ins + i, sent + b, calls[c] + i, paid[at] + b, work[at] + i
+                    if life is not None and s.get("pass"):
+                        self.live(held, life)
+            if life is not None:
+                self.live(held, life)
+            counts = {}
+            for t, p in filter(None, held):
+                counts[p] = counts.get(p, 0) + 1
+            for k, v in (("ins", ins), ("sent", sent), ("waited", (life or 0) * 10 ** 6 * (1 + sum(s["n"] for s in program["steps"][first:] if s.get("pass")))), ("visits", 0), ("tokens", given), ("toll", 3 * given), ("meters", [len(held)]), ("pass", 0), ("shape", str(sorted(counts.values())))):
+                l[k].append(v)
+        l["calls"] = {n: v for n, v in calls.items() if v}
+        return {"ok": True, "odd": 0, "spent": setup + sum(l["sent"]), "loop": nested(l), "calls": dear, "steps": [{"sent": x, "ins": w} for x, w in zip(paid, work)]}
+
+    def renew(self, exe):
+        self.fresh = exe
+
+    def ask(self, program, cap, limit=1, exe="worker"):
+        loops.time.sleep(2e-3)
+        if loops.time.time() > self.until:
+            return None
+
+        def play(held, program):
+            self.left = 40000
+            try:
+                return self.play(held, program)
+            except OverflowError:
+                return {"ok": True, "odd": 0, "stopped": True, "loop": {"ins": [], "sent": [], "waited": [], "paid": {}}}
+        held = {}
+        a = play(held, program)
+        if not a.get("stopped"):
+            a.update(setup=a["spent"], tries=[play(dict(held), t) for t in program.get("tries", [])])
+        if exe == "worker_full":
+            assert self.fresh == exe
+            a["rounds"] = [{**dict.fromkeys(measure.PARTS, 2 * ins), "ins": ins} for ins in a["loop"]["ins"]]
+        return a
+
+    def map(self, f, items, each=1):
+        return [f(i) for i in items]
+
+    aside = map
+
+
+class Pile(Toy):
+    # Put and Copy leave a thing, Take is dear for each thing that is there, Name for the number of things there if it says it.
+    def __init__(self):
+        super().__init__()
+        self.schema = Schema({"component": "pile", "calls": [{"name": n, "trigger": ["person"], "args": a} for n, a in (
+            ("Put", []), ("Copy", []), ("Take", []), ("Name", [{"name": "v", "kind": "int", "lo": 0, "hi": 1000}]), ("Idle", []))], "limits": {"most": 20}, "meters": []})
+
+    def call(self, held, name, a):
+        self.left -= 1
+        loops.time.sleep(1e-5)
+        if self.left < 0 or loops.time.time() > self.until:
+            raise OverflowError
+        things = sorted(h for h in held if h)
+        if name == "Put" or name == "Copy" and things:
+            held["thing", len(things)] = held.setdefault(None, 0)
+        if name == "Take" and things:
+            del held[things[-1]]
+            return 5000, 1
+        if name == "Name":
+            for h in things:
+                del held[h]
+            if 0 < a["v"] == len(things) <= 20:
+                return 3000 * a["v"] ** 2, 1
+        return 1, 100 if name == "Put" else 1
+
+
+class Formula:
+    own = 0
+
+    jobs = 1
+
+    def __init__(self, ins, odd=lambda seed: 0):
+        self.schema, self.ins, self.odd, self.journal = Schema(RAW), ins, odd, Journal()
+
+    def answer(self, steps, loop, seed, start=0):
+        if sum(map(count, steps)) > 200:
+            return {"ok": True, "odd": 0, "stopped": True, "loop": {"ins": [], "sent": [], "waited": [], "paid": {}}}
+        turns = [[self.ins([a["t"] for c, a in calls if c == "Give"] or [0], turn), 10 * len(calls), loop.get("pass", 0) * 10 ** 6, 0, 0, 0, [1], "a", 0]
+                 for turn in range(start, start + loop["rounds"]) for calls in [[c for s in steps[loop["from"]:] for c in expand(s, turn - start)]]]
+        l = dict(zip(("ins", "sent", "waited", *NAMES, "meters", "shape", "pass"), map(list, zip(*turns))))
+        return {"ok": True, "digest": 0, "odd": self.odd(seed), "loop": {**nested(l), "calls": {"Give": 1}}, "steps": [{"sent": 0, "ins": 1}] * len(steps)}
+
+    def ask(self, program, cap):
+        if "tries" in program:
+            loop = program.get("loop", {})
+            start = loop["rounds"] if "pass" in loop else 0
+            return {"ok": True, "spent": 0, "setup": 0, "loop": nested({k: [0] for k in (*loops.TOTALS, *NAMES)}), "tries": [self.answer(t["steps"], t["loop"], 0, start) for t in program["tries"]]}
+        return self.answer(program["steps"], program.get("loop", {"from": 0, "rounds": 1}), program.get("seed", 0))
+
+    def map(self, f, items):
+        return [f(i) for i in items]
+
+    aside = map
+
+
+def fresh(engine, n=1, out=None):
+    search = loops.Loops(engine, 4e9, 9, out)
+    search.until(1)
+    before, tail = [{"c": "Look", "a": {"p": 1}, "n": 1}], [{"c": "Give", "a": {"t": {"r": 1, "k": [1]}, "p": 1}, "n": n}]
+    return search, loops.Loop(before, tail, ("person", "Give", 0, (0,)), (500, 2.9e9), {"setup": 0, "paid": [0] * 5, "loop": {"ins": [5000] * 5}})
+
+
+def looped_once(x):
+    return loops.looped(x.before, x.tail, 1)
+
+
+class LoopsTest(unittest.TestCase):
+    def setUp(self):
+        own = mock.patch.object(loops, "time", Clock())
+        own.start()
+        self.addCleanup(own.stop)
+
+    def test_about_keeps_the_calls_of_one_object(self):
+        s = Schema(RAW)
+        for step in ({"c": "Give", "a": {"t": 7, "p": {"b": 2, "k": [1]}}, "n": 5},
+                     {"n": 4, "s": [{"c": "Give", "a": {"t": {"b": 3, "k": [0, 2]}, "p": {"k": [1, 0]}}, "n": 6}]},
+                     {"n": 6, "s": [{"c": "Give", "a": {"t": {"k": [1, 0]}, "p": {"k": [0, 1]}}, "n": 4}]},
+                     {"n": 2, "s": [{"n": 4, "s": [{"c": "Give", "a": {"t": {"k": [10, 0, 1]}, "p": {"k": [0, 1]}}, "n": 3}]}]}):
+            want = [c for c in expand(step) if c[1]["p"] == 3]
+            self.assertTrue(want)
+            self.assertEqual(sorted(map(str, expand(loops.about(s, step, "person", 3)))), sorted(map(str, want)))
+            self.assertIsNone(loops.about(s, step, "person", 40))
+
+    def test_split_ends_with_the_call_at_a_place(self):
+        give = lambda t, p, n: {"c": "Give", "a": {"t": t, "p": p}, "n": n}
+        step = {"n": 3, "s": [give({"k": [100, 1]}, 1, 4), {"n": 2, "s": [give({"b": 50, "k": [100, 10, 1]}, {"k": [0, 1, 1]}, 3)]}]}
+        want = list(expand(step))
+        for at in range(len(want)):
+            before, one = loops.split(step, at)
+            self.assertEqual([c for s in before for c in expand(s)] + list(expand(one)), want[: at + 1])
+
+    def test_flat_keeps_the_calls(self):
+        give = lambda k: {"c": "Give", "a": {"t": {"b": 5, "k": k}, "p": {"k": [0, 1]}}, "n": 3}
+        steps = [{"n": 1, "s": [give([7, 1]), {"n": 2, "s": [give([9, 10, 1])]}]}, {"n": 4, "s": [{"n": 1, "s": [give([20, 9, 1])]}]}, {"n": 4, "s": [{**give([20, 9]), "n": 1}]}]
+        out = loops.flat(steps)
+        self.assertEqual([c for s in out for c in expand(s)], [c for s in steps for c in expand(s)])
+        self.assertTrue(all(s.get("n", 1) > 1 for step in out for s in loops.nodes(step) if "s" in s))
+
+    def test_multiplied_turns_one_object_into_several(self):
+        s = Schema({**RAW, "calls": RAW["calls"] + [{"name": "Set", "trigger": ["person"], "args": [{"name": "many", "kind": "list", "of": "unit", "lo": 0, "hi": 999, "max_len": 5}]}]})
+        got = loops.multiplied(s, {"c": "Give", "a": {"t": {"b": 7, "r": 1}, "p": {"b": 2, "k": [1]}}, "n": 2}, "unit", 7, 3)
+        calls = [{(a["t"], a["p"]) for _, a in expand(got, turn)} for turn in (0, 1)]
+        self.assertEqual(calls, [{(t, p) for t in names for p in (2, 3)} for names in ((7, 8, 9), (10, 11, 12))])
+        same = {"c": "Leave", "a": {"p": 1}}
+        self.assertEqual(loops.multiplied(s, same, "unit", 7, 3), same)
+        for by, n in ((3, 3), (9, 5)):
+            self.assertEqual(loops.multiplied(s, {"c": "Set", "a": {"many": [7]}}, "unit", 7, by)["a"]["many"], {"b": 7, "n": n, "e": 1})
+
+    def test_later_moves_the_names_of_every_round(self):
+        s = Schema(RAW)
+        tail = [{"c": "Give", "a": {"t": {"b": 7, "r": 5}, "p": 1}, "n": 1}, {"c": "Leave", "a": {"p": {"b": 1, "r": 1, "m": 3}}, "n": 1}]
+        got = loops.later(s, tail)
+        self.assertEqual(got[0]["a"]["t"]["b"], 7 + 5 * (999 // 10))
+        self.assertEqual(got[1], tail[1])
+
+    def test_mended_makes_an_odd_outcome_possible(self):
+        class Judge:
+            jobs, journal = 1, Journal()
+            schema = Schema({**RAW, "calls": RAW["calls"] + [{"name": "Make", "trigger": ["build"], "args": [
+                {"name": "t", "of": "unit", "hi": 999, **ID}, {"name": "kinds", "kind": "list", "of": "int", "options": ["a", "b", "c"], "max_len": 9}]}]})
+
+            def ask(self, program, cap):
+                made = {a["t"]: a["kinds"] for s in program["steps"] for c, a in expand(s) if c == "Make"}
+                return {"odd": int(any(made.get(a["t"]) != [2] for s in program["steps"] for c, a in expand(s) if c == "Give")), "steps": [{"ins": 9}] * len(program["steps"])}
+        give = {"c": "Give", "a": {"t": {"b": 5, "k": [1]}, "p": 1}, "n": 4}
+        leave = {"c": "Leave", "a": {"p": 1}, "n": 1}
+        got, tail = loops.Loops(Judge(), 1, 9).mended([give], [leave])
+        self.assertEqual([c for s in got for c in expand(s)][:4], [("Make", {"t": t, "kinds": [2]}) for t in (5, 6, 7, 8)])
+        self.assertEqual((got[1:], tail), ([give], [leave]))
+        make = lambda *kinds: {"c": "Make", "a": {"t": {"b": 5, "k": [1]}, "kinds": [*kinds]}, "n": 4}
+        self.assertEqual(loops.Loops(Judge(), 1, 9).mended([make(1), give], [leave]), ([make(2), give], [leave]))
+
+    def test_left_wants_paid_and_refilled(self):
+        def answer(ins=[5] * 9, sent=2, odd=0):
+            return {"odd": odd, "loop": {"ins": ins, "sent": [sent] * 9, "waited": [0] * 9}}
+        self.assertEqual(loops.left(answer(), 1), (5, 2, 0))
+        self.assertIsNone(loops.left(answer(sent=0), 1))
+        self.assertIsNone(loops.left(answer(odd=1), 1))
+        self.assertEqual(loops.left(answer([90, 90, 90, 90, 6, 6, 5, 6, 60]), 4), (5, 2, 0))
+        self.assertIsNone(loops.left(answer(list(range(90, 0, -10))), 1))
+
+    def test_rates_count_waits_rare_calls_the_line_and_the_work(self):
+        self.assertEqual(loops.rates(3e9, 1e7, 2e6, 0, 1e7), (300, 3e9 / 4))
+        self.assertEqual(loops.rates(3e9, 1e7, 0, 700, 1e7), (300, 3e9 / 700))
+        self.assertEqual(loops.rates(5, 0, 0, 0, 1e7), (0, 0))
+
+    def test_settled_wants_the_same_state_or_many_rounds(self):
+        l = {"ins": [90] + [10, 30] * 15, "sent": [4] * 31, "waited": [10 ** 6] * 31, "paid": {"visits": [1] * 31, "tokens": [2] * 31, "toll": [7] * 31}, "shape": ["x"] + ["a", "b"] * 15, "meters": [[1]] * 31}
+        self.assertEqual(loops.settled(l), [20, 4, 1e6, 1, 2, 7])
+        self.assertIsNone(loops.settled({**l, "ins": list(range(31, 0, -1))}))
+        for n, size in ((60, 1), (60, 7), (240, 80), (3840, 1000), (3840, 1280)):
+            at = loops.looks(n)
+            turns = {**{k: [1] * n for k in loops.TOTALS}, "meters": [], "looks": at}
+            self.assertLess(len(at), 6 * n ** 0.5)
+            self.assertEqual(loops.period({**turns, "shape": [0 if t < n // 5 else t % size for t in at]}), size)
+            self.assertEqual(loops.period({**turns, "shape": at}), 0)
+            self.assertEqual(loops.period({**turns, "ins": [1] * (n * 4 // 5), "shape": [t % 5 for t in at]}), 5)
+        never = {**l, "shape": list(range(31))}
+        self.assertIsNone(loops.settled(never))
+        long = {**{k: v[1:3] * loops.LONG for k, v in l.items() if k != "paid"}, "paid": {k: v[1:3] * loops.LONG for k, v in l["paid"].items()}, "shape": range(2 * loops.LONG)}
+        self.assertEqual(loops.settled(long), [20, 4, 1e6, 1, 2, 7])
+        self.assertIsNone(loops.settled({**long, "meters": [[9 * loops.LONG - i] for i in range(2 * loops.LONG)]}))
+
+    def test_a_level_falls_when_its_highest_and_lowest_do(self):
+        self.assertEqual(loops.drifts([[7, 9], [6, 8], [8, 7], [5, 6]]), [(0, 5), (-2, 6)])
+
+    def test_the_search_counts_a_setup_that_runs_out(self):
+        search, _ = fresh(Formula(lambda used, turn: 1))
+        a = lambda fill: {"odd": 0, "paid": [1000, 0, 0, 0], "loop": {"ins": [500] * 20, "sent": [5] * 20, "waited": [0] * 20, "meters": [[fill(i)] for i in range(20)]}}
+        self.assertEqual(search.valued([], [], a(lambda i: 50))[0], 100)
+        self.assertEqual(search.valued([], [], a(lambda i: 200 - 5 * i))[0], 500 * 41 / (5 * 41 + 1000))
+
+    def test_time_counts_where_a_loop_needs_it(self):
+        class Renewed(Toy):
+            def call(self, held, name, a):
+                ins, sent = super().call(held, name, a)
+                if name == "Point":
+                    self.right -= self.needy
+                    ins = 5000 if self.right > 0 else 1
+                return ins, sent
+
+            def live(self, held, seconds):
+                self.right = min(200, max(0, self.right) + seconds)
+
+            def play(self, held, program):
+                self.right = 200
+                return super().play(held, program)
+        tail = [{"c": "Point", "a": {"t": 3, "p": 5}, "n": 1}]
+        for needy, pace, value in ((False, 0, 5000 / (40 / 1e7 + 5000 / 3e9)), (True, 1, 5000)):
+            toy = Renewed()
+            toy.needy = needy
+            search = loops.Loops(toy, 4e4, 9)
+            search.until(1)
+            give = [{"c": "Give", "a": {"t": {"k": [1]}, "p": 1}, "n": 20}]
+            row = search.proved(loops.Loop(give, tail, ("person", "Point", 1, (0,)), (9, 9), {"setup": 0, "paid": [4000, 0, 0, 0, 0], "loop": {"ins": [5000]}}))
+            self.assertEqual([(r["pass_s"], r["wait_s"]) for r in row], [(pace, pace)] * 2)
+            row = row[1]
+            self.assertLess(abs(row["per_second"] / value - 1), 0.01)
+
+    def test_a_loop_that_empties_starts_again_forever(self):
+        class Drain(Toy):
+            def live(self, held, seconds):
+                self.lived += 1
+        setup = [{"c": "Give", "a": {"t": {"k": [1]}, "p": {"k": [1]}}, "n": 200}]
+        tail = [{"c": "Leave", "a": {"p": {"r": 1}}, "n": 1}]
+        toy = Drain()
+        toy.lived = 0
+        for engine, good in ((toy, True), (Formula(lambda used, turn: 5000 if turn < 100 else 1), False)):
+            search = loops.Loops(engine, 4e4, 9)
+            search.until(1)
+            good = [0, 1] if good else []
+            self.assertEqual(search.keep(loops.Loop(setup, tail, ("person", "Leave", 0, (0,)), (9, 9), {"setup": 0, "paid": [40000, 0, 0, 0], "loop": {"ins": [5000]}})), good)
+        search = loops.Loops(toy, 4e4, 9)
+        search.until(1)
+        search.keep(loops.Loop(setup, tail, ("person", "Leave", 0, (0,)), (9, 9), {"setup": 0, "paid": [40000, 0, 0, 0], "loop": {"ins": [5000]}}))
+        row = search.done["payer", "Leave", 0].rows[0]
+        n = row["inner"]["rounds"]
+        self.assertTrue(200 <= n < 210)
+        self.assertEqual((row["lasts"], row["bytes"], row["ins"], row["inner"]["bytes"]), (None, 40000 + 30 * n, 200 * 5010 + n, 30))
+
+    def test_a_full_table_is_cleared_before_it_is_filled_again(self):
+        class Table(Toy):
+            def call(self, held, name, a):
+                self.left -= 1
+                if self.left < 0:
+                    raise OverflowError
+                table = {h: used for h, used in held.items() if h}
+                if name == "Give" and len(table) < 100:
+                    held.setdefault((a["t"], a["p"]), 0)
+                if name == "Leave":
+                    for h in [h for h in table if h[1] == a["p"]]:
+                        del held[h]
+                if name == "Point" and 0 in table.values():
+                    held[min(h for h in table if not table[h])] = 1
+                    return 5000, 40
+                return 10, {"Give": 200}.get(name, 30)
+
+            def live(self, held, seconds):
+                self.fill.append([sum(not used for h, used in held.items() if h)])
+
+            def play(self, held, program):
+                self.fill = []
+                a = super().play(held, program)
+                a["loop"]["meters"] = self.fill or a["loop"]["meters"]
+                return a
+        give = {"c": "Give", "a": {"t": {"k": [1]}, "p": 1}, "n": 100}
+        search = loops.Loops(Table(), 4e4, 9)
+        search.until(1)
+        x = loops.Loop([give], [{"c": "Point", "a": {"t": 1, "p": 2}, "n": 1}], ("person", "Point", 0, (0,)), (99, 9e9), {"setup": 0, "paid": [20000, 0, 0, 0], "loop": {"ins": [5000]}})
+        self.assertEqual(search.keep(x), [0, 1])
+        row = search.done["payer", "Point", 0].rows[0]
+        inner, tail = row["inner"]["rounds"], row["program"]["steps"][1:]
+        self.assertEqual((row["lasts"], row["bytes"], row["ins"]), (None, 20030 + 4000 + 30 * (inner - 100), 100 * 5000 + (inner - 100) * 10 + 1010))
+        self.assertEqual([loops.leaf(s)["c"] for s in tail], ["Point", "Leave", "Give"])
+        search = loops.Loops(Table(), 4e7, 9)
+        search.until(1)
+        search.judge(0, [give], [x.tail])
+        (_, origin, what, args), = search.todo
+        self.assertEqual(what, "wind")
+        search.wind(origin, *loops.pickle.loads(args))
+        self.assertGreater(min(max(loops.turns(h.tail) for h in l) for k, l in search.pool.items() if k[0] == "payer"), 80)
+        self.assertTrue(all(loops.turns(h.tail) == 1 for k, l in search.pool.items() if k[0] == "person" for h in l))
+
+    def test_wound_rounds_are_the_rounds_of_the_loop(self):
+        s = Schema(RAW)
+        give = {"c": "Give", "a": {"t": {"b": 5, "k": [1], "r": 2}, "p": 1}, "n": 2}
+        for tail in ([{"c": "Leave", "a": {"p": {"r": 3, "m": 7}}, "n": 1}], [give, {"n": 2, "s": [give, {"c": "Leave", "a": {"p": {"k": [1], "r": 1}}, "n": 1}]}]):
+            event, refill = [{"c": "Look", "a": {"p": 4}, "n": 1}], [{"c": "Give", "a": {"t": 3, "p": 4}, "n": 1}]
+            once = lambda turn: [c for x in tail for c in expand(x, turn)]
+            for by, on in (({}, True), ({}, False), ({"unit": 1000}, False)):
+                got = loops.wound(s, tail, 4, event, refill, by, on)
+                self.assertEqual((loops.turns(got), loops.scaled(60, got)), (4, 15))
+                for turn in range(3):
+                    more = by.get("unit", 0)
+                    want = [(c, {k: v + (k == "t") * more * turn for k, v in a.items()}) for i in range(4) for c, a in once(i + 4 * turn * on)]
+                    self.assertEqual([c for x in got for c in expand(x, turn)], want + [("Look", {"p": 4}), ("Give", {"t": 3 + more * (turn + 1), "p": 4})])
+
+    def test_a_step_counts_with_everything_in_it(self):
+        a = {"calls": {"Give": {"max": 9, "max_step": 0}, "Leave": {"max": 2, "max_step": 1}}, "whole": {"Leave": {"Drop": {"max": 80, "max_step": 2}, "Leave": {"max": 3, "max_step": 1}}}}
+        for target, step in (("Give", 0), ("Leave", 1), ("Leave+", 2), ("Leave+Drop", 2), ("Leave+Leave", 1), ("Leave+Gone", 2)):
+            self.assertEqual(loops.sought(a, target)["max_step"], step)
+        self.assertIsNone(loops.sought(a, "Point+"))
+
+    def test_a_rare_call_in_the_middle(self):
+        class Rarely(Toy):
+            def __init__(self):
+                super().__init__()
+                self.schema = Schema({**RAW, "component": "events", "calls": RAW["calls"] + [{"name": "Event", "trigger": ["batch"], "args": []}]})
+
+            def call(self, held, name, a):
+                if name == "Event":
+                    for h in [h for h in held if h and h[0] == self.lost]:
+                        del held[h]
+                    return 1, 80
+                return super().call(held, name, a)
+        setup = [{"c": "Give", "a": {"t": {"k": [1]}, "p": 1}, "n": 20}]
+        tail = [{"c": "Point", "a": {"t": 3, "p": 5}, "n": 1}, {"c": "Leave", "a": {"p": 5}, "n": 1}]
+        for lost, breaks in ((3, [("Event", 200)]), (4, [])):
+            engine = Rarely()
+            engine.lost = lost
+            search = loops.Loops(engine, 4e4, 9)
+            search.until(1)
+            x = loops.Loop(setup, tail, ("person", "Leave", 0, (0,)), (9, 9), {"setup": 0, "paid": [4000, 0, 0, 0, 0], "loop": {"ins": [5000]}})
+            self.assertEqual(search.keep(x), [0, 1])
+            search.shake(("person", "Leave", 0))
+            self.assertEqual([(b["after"], b["again_bytes"]) for b in search.done["person", "Leave", 0].rows[0]["breaks"]], breaks)
+            for b in search.done["person", "Leave", 0].rows[0]["breaks"]:
+                n, whole = b["average"]["inner"]["rounds"], b["average"]
+                self.assertEqual((whole["ins"], whole["bytes"]), (5011 * n + 11, 70 * n + 280))
+                self.assertAlmostEqual(loops.seconds(whole["ins"], whole["bytes"], 0, 1e7), 700, 3)
+
+    def test_a_setup_that_names_use_up_does_not_pass(self):
+        lasts = lambda names: Formula(lambda used, turn: 5000 if max(used) < names else 1)
+        for names, good in ((900, True), (400, False)):
+            search, x = fresh(lasts(names))
+            self.assertEqual(bool(search.proved(x)), good)
+
+    def test_a_setup_that_rounds_use_up_does_not_pass(self):
+        for rounds, good in ((1000, True), (100, False)):
+            search, x = fresh(Formula(lambda used, turn: 5000 if turn < rounds else 1))
+            self.assertEqual(bool(search.proved(x)), good)
+
+    def test_a_loop_may_settle_later(self):
+        class Settles(Formula):
+            def answer(self, steps, loop, seed, start=0):
+                a = super().answer(steps, loop, seed, start)
+                if "pass" in loop:
+                    a["loop"]["ins"] = [max(500, 5000 - self.speed * (start + i)) for i in range(loop["rounds"])]
+                    a["loop"].update(shape=a["loop"]["ins"], meters=[[x] for x in a["loop"]["ins"]])
+                return a
+        for speed, want in ((45, (50, None)), (0.3, None)):
+            engine = Settles(lambda used, turn: 5000)
+            engine.speed = speed
+            search, x = fresh(engine)
+            rows = search.proved(x)
+            self.assertEqual(rows and (rows[0]["per_byte"], rows[0]["lasts"]), want)
+
+    def test_a_result_holds_with_other_random_numbers(self):
+        for odd, good in ((lambda seed: 0, True), (lambda seed: seed == 1, False), (lambda seed: seed == 2, False)):
+            search, x = fresh(Formula(lambda used, turn: 5000, odd))
+            self.assertEqual(bool(search.proved(x)), good)
+
+    def test_a_round_without_a_paid_call_is_no_loop(self):
+        search, x = fresh(Formula(lambda used, turn: 1000))
+        answer = search.run(x.before, [x.tail])[0]
+        empty = {**answer, "loop": {**answer["loop"], "calls": {}}}
+        self.assertIsNotNone(search.like(x, x.before, x.tail, answer))
+        self.assertIsNone(search.like(x, x.before, x.tail, empty))
+        self.assertEqual(search.rated(x.before, x.tail, (0, 0), [empty]), [])
+
+    def test_sizes_compare_per_byte(self):
+        search, x = fresh(Formula(lambda used, turn: 100 * len(used) ** 2), 8)
+        self.assertEqual(search.sizes(x)[0], [{"size": 8, "half": 0.5, "double": 2.0}])
+        search, x = fresh(Formula(lambda used, turn: 100 * len(used)), 8)
+        self.assertEqual(search.sizes(x)[0], [{"size": 8, "half": 1.0, "double": 1.0}])
+        search, x = fresh(Formula(lambda used, turn: 100 if len(used) < 9 or turn < 2 else 1), 8)
+        self.assertEqual(search.sizes(x)[0], [{"size": 8, "half": 2.0, "double": 0.01}])
+
+    def test_loops_are_written_before_they_are_confirmed(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / "out.json"
+            search, x = fresh(Formula(lambda used, turn: 5000), 1, out)
+            search.judge((0,), x.before, [x.tail])
+            row, _ = json.loads(out.read_text())
+            self.assertEqual((row["who"], row["call"], row["per_byte"], row["rounds"]), ("person", "Give", 500, loops.MANY))
+            self.assertEqual(row["program"]["steps"], x.before + x.tail)
+            search.sums["written"] = 0
+            search.keep(x)
+            row, _ = json.loads(out.read_text())
+            self.assertIn("share", row)
+
+    def test_lean_removes_what_a_loop_does_not_need(self):
+        search = loops.Loops(Toy(), 4e4, 9)
+        look, leave = {"c": "Look", "a": {"p": 3}, "n": 1}, {"c": "Leave", "a": {"p": 1}, "n": 1}
+        need = [{"c": "Give", "a": {"t": {"k": [1]}, "p": 1}, "n": 20}, {"c": "Give", "a": {"t": {"k": [1]}, "p": 2}, "n": 20}]
+        refill = {"c": "Point", "a": {"t": {"k": [1]}, "p": 1}, "n": 20}
+        search.judge((0,), [*need, look], [[leave, look, refill, look]])
+        x, = search.ranked()["person", "Leave", 0]
+        small = search.lean(x)
+        self.assertNotIn("Look", json.dumps([small.before, small.tail]))
+        self.assertGreaterEqual(small.value, loops.SAME * x.value)
+
+    def test_a_setup_that_adds_nothing_lasting_goes(self):
+        class Fades(Formula):
+            def answer(self, steps, loop, seed, start=0):
+                a = super().answer(steps, loop, seed, start)
+                extra = 4500 * bool(loop["from"])
+                a["loop"]["ins"] = [500 + int(extra * 0.97 ** (start + i)) for i in range(loop["rounds"])]
+                a["loop"].update(shape=a["loop"]["ins"], meters=[[x] for x in a["loop"]["ins"]])
+                return a
+        search, x = fresh(Fades(lambda used, turn: 1))
+        x.values = 290, 2.9e9
+        self.assertEqual(search.lean(x).before, x.before)
+        x.rows = [{"per_byte": 50}]
+        small = search.lean(x)
+        self.assertEqual((small.before, small.tail), ([], x.tail))
+
+    def test_brought_uses_calls_on_what_a_definition_names(self):
+        class Maker:
+            jobs, journal = 1, Journal()
+            schema = Schema({**RAW, "calls": RAW["calls"] + [
+                {"name": "Make", "trigger": ["build"], "args": [{"name": "t", "of": "unit", "hi": 999, **ID}, {"name": "from", "kind": "list", "of": "unit", "lo": 0, "hi": 999, "max_len": 9}]},
+                {"name": "Judge", "trigger": ["person"], "args": [{"name": "t", "of": "unit", "hi": 999, **ID}, {"name": "how", "kind": "choice", "options": ["a", "b", "c"]}]}]})
+
+            def ask(self, program, cap):
+                return {"digest": min(1, program["steps"][0]["a"].get("how", 0))}
+        search = loops.Loops(Maker(), 1, 9)
+        make, give = {"c": "Make", "a": {"t": {"k": [1]}, "from": {"b": 50, "k": [3], "n": 3, "e": 1}}, "n": 2}, {"c": "Give", "a": {"t": {"k": [1]}, "p": 7}, "n": 2}
+        got = [list(expand(setup[-1])) for setup, tail in search.brought(random.Random(1), [make, give], [give], search.calls)]
+        self.assertEqual({c for calls in got for c, _ in calls}, {"Give", "Point", "Judge"})
+        self.assertTrue(all([a["t"] for _, a in calls] == list(range(50, 56)) for calls in got))
+        self.assertEqual({a["how"] for calls in got for c, a in calls if c == "Judge"}, {0, 1})
+        self.assertEqual({a["p"] for calls in got for c, a in calls if c == "Give"}, {7})
+
+    def test_renewed_uses_new_objects_every_round(self):
+        search, x = fresh(Formula(lambda used, turn: 1), 4)
+        tail = [{"c": "Give", "a": {"t": 3, "p": 1}, "n": 1}, {"c": "Leave", "a": {"p": 1}, "n": 1}]
+        got = [[[c for s in t for c in expand(s, turn)] for turn in (0, 1)] for t in search.renewed(x.before, tail)]
+        self.assertEqual({(a[0][0], a[0][1]["t"] != b[0][1]["t"]) for a, b in got if "t" in a[0][1]}, {("Give", False), ("Give", True)})
+        self.assertIn("Leave", {a[0][0] for a, b in got})
+
+    def test_seeds_refill_with_other_calls_and_undo(self):
+        give, leave = {"c": "Give", "a": {"t": {"k": [1]}, "p": 1}, "n": 4}, {"c": "Leave", "a": {"p": 1}, "n": 1}
+        tails = [t for _, group in loops.Loops(Toy(), 1, 9).seeds([give], leave, leave) for t in group]
+        point = {**give, "c": "Point"}
+        for tail in ([leave, give], [leave, point], [leave, give, leave], [give, leave]):
+            self.assertIn([c for s in tail for c in expand(s)], [[c for s in t for c in expand(s)] for t in tails])
+
+    def test_changes_leave_a_loop(self):
+        engine = Formula(lambda used, turn: 1)
+        engine.schema = Schema({**RAW, "calls": RAW["calls"] + [{"name": "Tick", "trigger": ["clock"], "args": []}, {"name": "Set", "trigger": ["person"], "args": [
+            {"name": "many", "kind": "list", "of": "unit", "lo": 0, "hi": 999, "max_len": 5}, {"name": "sizes", "kind": "list", "of": "int", "lo": 0, "hi": 9, "max_len": 5},
+            {"name": "kinds", "kind": "list", "of": "int", "options": ["a", "b"], "max_len": 5}, {"name": "x", "kind": "int", "lo": 2, "hi": 90}]}]})
+        search, r = loops.Loops(engine, 1, 9), random.Random(1)
+        start = [{"c": "Tick", "a": {}, "n": 1}], [{"c": "Tick", "a": {}, "n": 2}, {"n": 2, "s": [{"c": "Set", "a": {"many": [3, 5, 6], "sizes": [1]}, "n": 1}, {"c": "Give", "a": {"t": {"k": [1, 2]}, "p": 1}, "n": 3}]}]
+        for _ in range(300):
+            got = start
+            for _ in range(6):
+                old = json.dumps(got)
+                new = search.change(r, *got)
+                self.assertEqual(json.dumps(got), old)
+                got = new or got
+                self.assertTrue(got[1])
+                self.assertTrue(all(n.get("n", 1) > 0 for s in got[0] + got[1] for n in loops.nodes(s)))
+
+    def combed(self, tail):
+        search = loops.Loops(Pile(), 4e9, 99)
+        search.until(1)
+        search.judge(0, [], [tail])
+        first = max(l[0].value for k, l in search.pool.items() if not k[2])
+        jobs, search.aside = [job for l in search.aside.values() for job in l], {}
+        self.assertTrue(jobs)
+        for _, origin, _, args in jobs:
+            search.comb(origin, *loops.pickle.loads(args))
+        return first, max((l[0] for k, l in search.pool.items() if not k[2]), key=lambda x: x.value)
+
+    def test_jobs_from_the_results_get_their_part_while_there_is_other_work(self):
+        def ran(given, late):
+            search, done = loops.Loops(Toy(), 1000, 1, given=given), []
+            search.judge = lambda origin, *args: done.append(origin) or loops.time.sleep(0.01)
+            for i in range(200):
+                search.soon(1, "first", "judge", ())
+                if late:
+                    search.soon(loops.LAST, "late", "judge", ())
+            search.work(0)
+            return done
+        both = ran(0.5, True)
+        self.assertEqual(both[0], "first")
+        self.assertAlmostEqual(both.count("first") / len(both), 0.5, delta=0.1)
+        self.assertEqual(set(ran(1, True)), {"first"})
+        self.assertGreater(len(ran(0.5, False)), 0.9 * len(both))
+
+    def test_a_program_is_tried_before_the_next_one_is_made_smaller(self):
+        search, order = loops.Loops(Toy(), 1000, 1), []
+        search.unfold = lambda origin, program, share: order.append((origin[0], share)) or search.soon(10 * share, origin, "judge", (program, []))
+        search.judge = lambda origin, *args: order.append((origin[0], "tried"))
+        search.e.map, search.until = lambda f, items, *rest: [f(i) for i in items], lambda share: None
+        search.late = lambda share: not search.todo
+        search.search([([], "a"), ([], "b")])
+        least, most = loops.SHARES
+        self.assertEqual(order, [(0, least), (0, "tried"), (1, least), (1, "tried"), (0, most), (0, "tried"), (1, most), (1, "tried")])
+
+    def test_a_loop_gives_way_only_to_one_that_makes_do_with_its_calls(self):
+        search, x = fresh(Formula(lambda used, turn: 1))
+        planned = []
+        search.soon = lambda price, origin, what, args, kind=None: planned.append((args[0].value, kind[3:]))
+
+        def tried(value, *calls, first=0):
+            planned.clear()
+            steps = [{"c": c, "a": {}, "n": 1} for c in calls]
+            y = loops.Loop(steps[:first], steps[first:], x.key, (value, value), {"setup": 0, "paid": [0] * 5, "loop": {"ins": [1]}})
+            search.pool.setdefault(y.key, []).append(y)
+            search.combed(y)
+            return {kind for v, kind in planned if v == value}
+        self.assertEqual(tried(100, "Give"), {("Give",)})
+        self.assertEqual(tried(60, "Point", "Leave"), {("Leave", "Point")})
+        self.assertEqual(tried(99, "Give", "Leave"), set())
+        self.assertEqual(tried(61, "Point", "Leave"), set())
+        self.assertEqual(tried(110, "Give", "Leave"), set())
+        self.assertEqual(tried(130, "Give", "Leave"), {("Give", "Leave")})
+        self.assertEqual(tried(125, "Give"), {("Give",)})
+        self.assertEqual(tried(50, "Look", "Point", first=1), {("Look", "Point")})
+
+    def test_a_long_job_goes_on_later_where_it_stopped(self):
+        def done(slice_):
+            search, x = fresh(Formula(lambda used, turn: 1))
+            search.id = x.id = b"1"
+            left, seen, search.seconds = [(1, (None, 0, 1, 0, 1))], [], 1e9
+            search.judge = lambda origin, before, tails, parent: seen.extend(json.dumps(t) for t in tails) or loops.time.sleep(2e-3)
+            search.soon = lambda price, origin, what, args, kind=None: left.append((price, args[2:]))
+            search.together = lambda steps: ([{"c": "Look", "a": {"p": i}, "n": 1}] for i in range(300))
+            with unittest.mock.patch.object(loops, "SLICE", slice_):
+                prices = [(left[-1][0], search.comb(0, x, 1, *left.pop()[1]))[0] for _ in range(99) if left]
+            return seen, prices
+        (whole, one), (parts, prices) = done(99), done(1e-3)
+        self.assertEqual((parts, one), (whole, [1]))
+        self.assertGreater(len(prices), 2)
+        self.assertEqual(prices, [i + 1 for i in range(len(prices))])
+
+    def test_a_slice_does_something_however_heavy_a_try_is(self):
+        search, x = fresh(Formula(lambda used, turn: 1))
+        left, seen, search.seconds = [(None, 0, 1, 0, 1)], [], 1e9
+        search.judge = lambda origin, before, tails, parent: seen.append(len(tails))
+        search.soon = lambda price, origin, what, args, kind=None: left.append(args[2:])
+        search.together = lambda steps: ([{"c": "Look", "a": {"p": i}, "n": 1}] for i in range(300))
+        with unittest.mock.patch.object(loops, "SLICE", -1):
+            for _ in range(3):
+                search.comb(0, x, 1, *left.pop())
+        self.assertEqual(seen, [8 * loops.TRIES] * 3)
+
+    def test_a_call_shares_its_time_among_its_kinds_of_loops(self):
+        search = loops.Loops(Toy(), 4e6, 9)
+        one, other = ("person", "Give", 0), ("person", "Leave", 0)
+        for kind in ((*one, "Give"), (*one, "Give", "Look"), (*other, "Leave")):
+            for i in range(9):
+                heapq.heappush(search.aside.setdefault(kind, []), (1, (0, i), "comb", b""))
+        spent = {}
+        for _ in range(12):
+            search.combs[None] = 1e9
+            how, kind = search.turn()
+            search.paid_for(None, (*one, "Give"), 50)
+            search.paid_for(how, kind, 1)
+            spent[kind] = spent.get(kind, 0) + 1
+        self.assertEqual(spent, {(*one, "Give"): 3, (*one, "Give", "Look"): 3, (*other, "Leave"): 6})
+
+    def test_what_was_not_confirmed_in_time_stays_and_is_started_from(self):
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder) / "out.json"
+            search, x = fresh(Formula(lambda used, turn: 1), out=out)
+            for call, found, confirmed, failed in (("Give", 100, 95, False), ("Look", 100, 80, False), ("Leave", 100, None, False), ("Point", 100, None, True)):
+                key = ("person", call, 0, (0,))
+                y = loops.Loop(x.before, x.tail, key, (found, found), {"setup": 0, "paid": [0] * 5, "loop": {"ins": [1]}})
+                search.pool[key] = [y]
+                if confirmed:
+                    search.done[key[:3]] = SimpleNamespace(rows=[{"per_byte": confirmed, "per_second": 1, "visits": 0, "list": "per_byte", "call": call, "share": {}, "program": looped_once(x)}] * 2, key=key)
+                if failed:
+                    search.fail(y.id)
+            search.open, search.pool = search.unconfirmed(), {}
+            search.write()
+            rows = json.loads(out.read_text())
+        self.assertEqual([(r["call"], r.get("unconfirmed", False)) for r in rows], [("Give", False), ("Look", False), ("Look", True), ("Leave", True)])
+        plain = Schema({**RAW, "calls": [{**c, "trigger": ["person"]} for c in RAW["calls"]]})
+        self.assertEqual(len(loops.remembered(plain, [], rows[2:], [])[1]), 1)
+
+    def test_a_loop_fails_only_if_there_was_time_for_it(self):
+        for seconds, failed in ((60, True), (1e-5, False)):
+            search, x = fresh(Formula(lambda used, turn: 1))
+            search.pool[x.key] = [x]
+            search.e.until = loops.time.time() + seconds
+            with mock.patch.object(search, "proved", lambda *_: None):
+                search.tested(x)
+            self.assertEqual((x.id in search.failed, bool(search.unconfirmed())), (failed, not failed))
+
+    def test_every_call_gets_its_turn_of_the_systematic_changes(self):
+        search = loops.Loops(Toy(), 4e9, 99)
+        search.until(1)
+        for price, kind in ((0.1, "a"), (0.2, "a"), (9, "b")):
+            search.soon(price, 0, "comb", (), kind)
+        self.assertEqual(search.turn(), (loops.EVEN, "a"))
+        search.tell("paid_for", loops.EVEN, "a", 5)
+        self.assertEqual(search.turn(), (None, "a"))
+        search.tell("paid_for", None, "a", 5)
+        self.assertEqual(search.turn(), (loops.EVEN, "b"))
+        search.tell("take", "b")
+        self.assertEqual(sorted(search.aside), ["a"])
+
+    def test_a_copy_and_the_call_that_uses_it_come_together(self):
+        step = lambda name, n=1, **a: {"c": name, "a": a, "n": n}
+        first, best = self.combed([step("Put"), step("Take")])
+        self.assertGreater(best.value, 1.8 * first)
+        self.assertEqual([z["c"] for z in best.tail].count("Take"), 2)
+
+    def test_a_count_and_the_number_that_names_it_move_together(self):
+        step = lambda name, n=1, **a: {"c": name, "a": a, "n": n}
+        first, best = self.combed([step("Put"), step("Name", v=1)])
+        self.assertGreater(best.value, 10 * first)
+        self.assertEqual([(z["n"], z["a"].get("v")) for z in best.tail], [(20, None), (1, 20)])
+
+    def test_two_seeds_draw_differently(self):
+        def drawn(*seed):
+            search = loops.Loops(Toy(), 4e9, 99, None, *seed)
+            search.until(1)
+            before, tail = [{"c": "Look", "a": {"p": 1}, "n": 1}], [{"c": "Give", "a": {"t": {"r": 1, "k": [1]}, "p": 1}, "n": 4}]
+            return [json.dumps([search.change(search.drawn(process), before, tail) for _ in range(9)]) for process in range(20)]
+        self.assertEqual(drawn(), drawn(0))
+        self.assertEqual(drawn(3), drawn(3))
+        self.assertTrue(all(sum(a != b for a, b in zip(drawn(*one), drawn(*other))) > 10 for one, other in (((), (1,)), ((1,), (2,)))))
+        self.assertEqual(loops.Loops(Toy(), 4e9, 99).drawn(7).random(), random.Random(7).random())
+
+    def test_the_seed_is_in_every_row(self):
+        with tempfile.TemporaryDirectory() as folder:
+            search = loops.Loops(Pile(), 4e9, 99, Path(folder) / "out", 5)
+            search.until(1)
+            search.judge((0,), [], [[{"c": "Put", "a": {}, "n": 1}, {"c": "Take", "a": {}, "n": 1}]])
+            search.write()
+            rows = json.loads((Path(folder) / "out").read_text())
+        self.assertTrue(rows and all(row["seed"] == 5 for row in rows))
+
+    def test_climb_improves_a_loop(self):
+        search, x = fresh(Formula(lambda used, turn: 100 * len(used) ** 2 if len(used) < 99 else 0), 8)
+        search.judge(0, x.before, [x.tail])
+        r = random.Random(1)
+        for _ in range(60):
+            search.climb(r, search.pool)
+        self.assertGreater(max(l[0].value for l in search.pool.values()), 200)
+
+    def test_an_assumed_price_does_not_decide_the_order(self):
+        search, _ = fresh(Formula(lambda used, turn: 1))
+        row = lambda who, call, value, visits: {"who": who, "call": call, "per_byte": value, "per_second": value, "visits": visits}
+        rows = [row("person", "a", 5, 0), row("person", "b", 9, 1), row("person", "c", 7, 0), row("batch", "a", 4, 0), row("batch", "c", 8, 0)]
+        search.done = {(r["who"], r["call"], i): SimpleNamespace(rows=[r, r]) for r in rows for i in (0, 1)}
+        self.assertEqual(search.results(), [rows[4], rows[2], rows[0], rows[1], rows[1], rows[4], rows[2], rows[0]])
+
+    def test_search_finds_the_cheaper_refill(self):
+        give = {"n": 2, "s": [{"c": "Give", "a": {"t": {"k": [0, 1]}, "p": {"k": [1, 0]}}, "n": 20}]}
+        search = loops.Loops(Toy(), 4e4, 4)
+        out = search.search([([give, {"c": "Leave", "a": {"p": 0}, "n": 1}, {"c": "Leave", "a": {"p": 9}, "n": 3}], "Leave")], hand=[0])
+        best = out[0]
+        self.assertTrue(all(row["hand"] for row in out))
+        given = sum(c == "Give" for s in best["program"]["steps"][:best["program"]["loop"]["from"]] for c, _ in expand(s))
+        self.assertEqual([best[k] for k in ("tokens", "toll", "setup_tokens", "setup_toll")], [0, 0, given, 3 * given])
+        self.assertEqual((best["who"], best["call"], best["period"]), ("person", "Leave", 1))
+        self.assertGreater(best["per_byte"], 4 * 5000 / 200)
+        tail = best["program"]["steps"][best["program"]["loop"]["from"]:]
+        self.assertIn("Point", json.dumps(tail))
+        self.assertNotIn("Give", json.dumps(tail))
+        self.assertTrue(best["sizes"])
+        self.assertEqual((best["measured"]["runs"], best["measured"]["misses"] / 2, len(best["seeds"])), (measure.RUNS, best["ins"], 2))
+
+    def test_a_loop_of_an_inner_component_becomes_one_of_this(self):
+        inner = Schema({**RAW, "component": "inner", "calls": [{"name": "Put", "trigger": ["person"], "args": RAW["calls"][0]["args"][::-1]}, {"name": "Mark", "trigger": ["person"], "args": RAW["calls"][0]["args"]},
+                                         {"name": "Drop", "trigger": ["person"], "args": RAW["calls"][2]["args"]}]})
+        program = loops.looped([{"c": "Put", "a": {"t": {"k": [1]}, "p": 1}, "n": 20}], [{"c": "Mark", "a": {"t": {"k": [1]}, "p": 0}, "n": 20}, {"c": "Drop", "a": {"p": 0}, "n": 1}], 30)
+        best = loops.Loops(Toy(), 4e4, 6).search([], [program], [inner])[0]
+        self.assertEqual((best["who"], best["call"]), ("person", "Leave"))
+        self.assertNotIn("hand", best)
+        self.assertGreater(best["per_byte"], 4 * 5000 / 200)
+
+    def test_programs_that_no_search_found_are_by_hand(self):
+        row = lambda name, cost=9: {"target": "call:Leave", "claim": cost, "program": {"steps": [name]}}
+        loop = lambda name, value, **more: {"per_byte": value, "program": loops.looped([], [name], 3), **more}
+        files = [{"seed": 1, "results": [row("a"), row("low", 1)]}, {"results": [row("a"), row("b")]}, [loop("c", 1, hand=True), loop("d", 2)], [loop("c", 3), loop("e", 0, hand=True)]]
+        programs, known, hand = loops.given(files, Schema(RAW), 5)
+        self.assertEqual(programs, [(["a"], "Leave"), (["b"], "Leave")])
+        self.assertEqual([p["steps"] for p in known], [["c"], ["d"], ["e"]])
+        self.assertEqual(hand, [1, 4])
+
+    def test_saved_loops_come_first_and_are_marked(self):
+        give, leave = {"c": "Give", "a": {"t": {"k": [1]}, "p": 1}, "n": 20}, {"c": "Leave", "a": {"p": 1}, "n": 1}
+        loop, other = loops.looped([], [give, leave], 30), loops.looped([], [{"c": "Gone", "a": {}, "n": 1}], 30)
+        saved = [{"program": loop, "costs": {"loop": 9}}, {"program": other, "costs": {"loop": 9}}, {"program": {"steps": [give]}, "costs": {"Give": 3}}]
+        self.assertEqual(loops.remembered(Schema(RAW), saved, [{"program": loop, "share": {}}, {"program": other}], []), ([([give], "Give")], [loop]))
+        self.assertEqual(loops.remembered(Schema(RAW), saved, [], [loop])[1], [])
+        look = {"program": loops.looped([], [{"c": "Look", "a": {"p": 1}, "n": 1}, leave], 30), "costs": {"loop": 9}}
+        self.assertEqual(loops.remembered(Schema(RAW), [look], [], []), ([], []))
+        rows = loops.Loops(Toy(), 4e4, 4).search([], saved=([], [loop]))
+        self.assertTrue(rows and all(row["saved"] for row in rows))
+
+    def test_the_best_saved_and_the_best_new_loop_are_both_shown(self):
+        search, x = fresh(Formula(lambda used, turn: 1))
+        search.first = 7
+        for origin, value in ((7, 12), (0, 5), (7, 9), (0, 6)):
+            y = loops.Loop(x.before, x.tail, (*x.key[:3], (origin,)), (value, value), {"setup": 0, "paid": [0] * 5, "loop": {"ins": [1]}})
+            y.rows = [{"list": name, "per_byte": value, "per_second": value, "visits": 0, "toll": 0, "origin": origin} for name in search.rates]
+            search.keep(y)
+        self.assertEqual([(row["list"], row["per_byte"], row["origin"]) for row in search.results()], [(name, value, origin) for name in search.rates for value, origin in ((12, 7), (6, 0))])
+
+    def test_a_loop_found_again_is_shown_beside_the_saved_one(self):
+        give, leave = {"c": "Give", "a": {"t": {"k": [1]}, "p": 1}, "n": 20}, {"c": "Leave", "a": {"p": 1}, "n": 1}
+        loop = loops.looped([], [give, leave], 30)
+        rows = loops.Loops(Toy(), 4e4, 8).search([], [loop], saved=([], [loop]))
+        self.assertEqual({row.get("saved", False) for row in rows if row["list"] == "per_byte" and row["call"] == rows[0]["call"]}, {True, False})
+
+    def test_sizes_that_are_better_are_kept(self):
+        steps = [{"c": "Give", "a": {"t": {"k": [1]}, "p": 1}, "n": 8}], [{"c": "Point", "a": {"t": {"k": [1]}, "p": 0}, "n": 8}, {"c": "Leave", "a": {"p": 0}, "n": 1}]
+        search = loops.Loops(Toy(), 4e4, 2)
+        search.until(1)
+        a, = search.run(steps[0], [steps[1]])
+        x = loops.Loop(*steps, ("person", "Leave", 0, (0,)), search.valued(*steps, a), a)
+        search.keep(x)
+        first = search.done["person", "Leave", 0].rows[0]["per_byte"]
+        search.polish(("person", "Leave", 0))
+        self.assertGreater(search.done["person", "Leave", 0].rows[0]["per_byte"], 1.02 * first)
+
+    def test_a_loop_that_pays_does_not_hide_a_free_one(self):
+        search, x = fresh(Formula(lambda used, turn: 1))
+        answer = lambda toll: {"loop": {"paid": {"toll": toll}, "calls": {"Give": 5}}}
+        for toll, who in (([0] * 6, "person"), ([9, 9, 0, 0, 0, 0], "person"), ([0, 0, 0, 5, 0, 0], "payer"), ([0, 0, 0, 5, -5, 0], "person"), ([0, 0, 0, -5, 0, 0], "person")):
+            self.assertEqual(search.name(x.tail, answer(toll)), (who, "Give"))
+        self.assertEqual(search.payer("batch", {"toll": 5}), "batch")
+
+        def shown(*loops_):
+            search.done = {}
+            for value, toll, who in loops_:
+                y = loops.Loop(x.before, x.tail, (who, *x.key[1:]), (value, value), {"setup": 0, "paid": [0] * 5, "loop": {"ins": [1]}})
+                y.rows = [{"per_byte": value, "per_second": value, "visits": 0, "toll": toll, "value": (value, toll)} for _ in search.rates]
+                search.keep(y)
+            return [row["value"] for row in search.results()][: len(search.done) // 2]
+        self.assertEqual(shown((9, 0, "person"), (20, 7, "payer"), (8, 0, "person"), (15, 7, "payer")), [(20, 7), (9, 0)])
+        self.assertEqual(shown((9, 0, "person"), (5, 7, "payer"))[:1], [(9, 0)])
+        self.assertEqual(len([row for row in search.results()]), 2)
+        shown((20, 7, "person"), (9, 0, "person"))
+        self.assertEqual({k: y.rows[0]["value"] for k, y in search.done.items() if not k[2]}, {("payer", "Give", 0): (20, 7), ("person", "Give", 0): (9, 0)})
+
+    def test_what_no_call_shows_is_a_second_number(self):
+        search, x = fresh(Formula(lambda used, turn: 1))
+        row, l = {"ins": 16000, "bytes": 48, "wait_s": 0}, {"ins": [16000] * 6, "paid": {"notes": [9, 9, 9, 2, 2, 2]}}
+        self.assertEqual(search.turned(x, row, l), {})
+        with mock.patch.object(search.s, "prices", [{"name": "notes", "ins": 702000, "what": "a look at everyone"}]):
+            got = search.turned(x, row, l)["turns"]
+        ins = 16000 + 2 * 702000
+        self.assertEqual({k: got[k] for k in ("notes", "what", "ins", "per_byte")}, {"notes": 2, "what": "a look at everyone", "ins": ins, "per_byte": ins / 48})
+        self.assertAlmostEqual(got["per_second"], ins / (48 / 1e7 + ins / loops.SPEED))
+
+    def test_a_better_earlier_result_stays(self):
+        search, x = fresh(Formula(lambda used, turn: 1))
+        for value, best in ((9, 9), (5, 9), (12, 12)):
+            y = loops.Loop(x.before, x.tail, x.key, (value, value), {"setup": 0, "paid": [0] * 5, "loop": {"ins": [1]}})
+            y.rows = [{"per_byte": value, "per_second": value, "visits": 0, "toll": 0}] * 2
+            self.assertEqual(search.keep(y), [0, 1] if value == best else [])
+            self.assertEqual(search.done["person", "Give", 0].rows[0]["per_byte"], best)
+
+    def test_a_run_ends_in_time(self):
+        for late in (False, True):
+            e = engine.Engine.__new__(engine.Engine)
+            e.workers, e.until = {}, time.time() + (0.2 if late else 4)
+            e.start = lambda exe: subprocess.Popen(["sleep", "9"] if late else ["sh", "-c", "read x; echo '{\"ok\": true}'; sleep 9"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+            start = time.time()
+            self.assertEqual(e._send("worker", {})["ok"], not late)
+            self.assertLess(time.time() - start, 6)
+            e.renew()
+
+    def test_loops_with_and_without_a_setting_are_printed(self):
+        row = {"list": "per_second", "who": "person", "call": "unit", "per_byte": 1198.0, "per_second": 2.4e9, "ins": 117407, "bytes": 98, "tokens": 0.0, "toll": 0.0, "visits": 0.0, "wait_s": 0.0, "period": 1, "rounds": 240, "lasts": None,
+               "pass_s": 0, "pass_ins": 0, "seeds": [1, 1], "setup_bytes": 98, "setup_tokens": 1, "setup_toll": 8, "share": {"unit": 0.42}, "paces": [], "sizes": [], "breaks": []}
+        with contextlib.redirect_stdout(io.StringIO()) as text:
+            loops.print_loops([row, {**row, "call": "clear", "settings": ["cache"]}], Schema(RAW))
+        lines = {n: next(x for x in text.getvalue().split("\n") if f" {n} " in x and "per byte" in x) for n in ("unit", "clear")}
+        self.assertNotIn("setting", lines["unit"])
+        self.assertIn("with the setting cache", lines["clear"])
+
+
+if __name__ == "__main__":
+    unittest.main()

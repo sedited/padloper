@@ -1,0 +1,66 @@
+# Adapters
+
+What a project has to bring so that padloper can search its components. `example/` is a small one that is complete.
+
+## A project
+All tools run in the folder of the project. It has a file `padloper.json`, whose paths count from there:
+```
+{"adapters": "adapters",     a folder for each component, and `common` for headers that several share
+ "corpus": "corpus",         the saved programs, one file for each component; `replay.py --take` makes it
+ "out": "out",               where the workers are built
+ "settings": "settings.sh"}  how they are compiled and linked
+```
+Then, in that folder:
+
+    python3 padloper/search/find.py COMPONENT                      search for expensive calls
+    python3 padloper/search/loops.py COMPONENT RESULTS...          search for loops, from what find.py found
+    python3 padloper/search/replay.py                              run the saved programs again and report changed costs
+    python3 padloper/search/replay.py --take RESULTS...            save what is worth it, on a branch of its own
+    python3 padloper/search/rounds.py NAME=FOLDER... --memory DIR --log FILE
+                                                                   search for hours; each round starts from what is known
+
+`--help` lists the options, [RESULTS.md](RESULTS.md) says how to read what they print.
+
+An optional entry `build` names a script of the project's own that is called in place of `build.sh`, with the same arguments; what it has to leave is in [FORMAT.md](FORMAT.md). Then `settings` is not needed.
+
+`settings.sh` is read by `build.sh` and sets `CXX` (clang++, for the counters of code paths), `FLAGS` and `LIBS`, both arrays. `SRC` is the source tree as it was given to `build.sh`; it may be empty, then the file sets the usual one.
+
+`build.sh COMPONENT SRC OUTDIR` builds `worker`, `worker_cov` (counts code paths), `worker_full` (also time, cache misses and memory) and `schema.json`. It builds again only if something changed that the last build read.
+
+## What an adapter brings
+A folder with the name of the component, with `adapter.cpp` and `sources`. Each line of `sources` is one of
+- `FILE`: a source file of the component, below `SRC`
+- `@FILE`: a file of the adapter that is compiled with access to private members, for example one that includes a source file and adds a view of its inside
+- `=SYMBOL`: calls of this function from other files go to `__wrap_SYMBOL` in the adapter, which may call `__real_SYMBOL`. So a part of a call gets a name and a cost of its own (`part.h`)
+- `+NAME`: the sources of the adapter NAME
+
+`adapter.cpp` includes `worker_main.h`, derives from `padloper::Component` and ends with `PADLOPER_MAIN(ItsType)`:
+```
+static Schema schema();                                    what there is to call
+bool exec(int call, const Values& a, Meter& m, i64& ret);  runs one call; false: it is not valid now
+void meters(std::vector<i64>& out);                        the fill levels, in the order of the schema
+void digest(u64& exact, u64& shape);                       the visible state, and the same without object numbers and absolute time
+void pass(i64 seconds, Meter& m);                          optional: what the component does by itself after so much time
+static void random();                                      optional: fixes what the component draws at random, by g_seed
+```
+- **exec()** measures with `m.run([&] { one call of the component; })` and nothing else: what the adapter does around it is not counted. `m.run_as(other, ...)` is for a call that the component always makes with this one; the schema marks it `automatic`, no program can write it.
+- **A call that is not valid** in the state it meets returns false. It is skipped, costs nothing and is no error. An adapter never lets a call through that the component would not get in reality; if one is only unusual, it adds 1 to `odd`.
+- **What it costs to bring a call about** is said by exec(): `sent` is what the searches divide by, `waited` the time in microseconds, `paid[i]` the other prices of the schema, in their order. Without `sent` no loop can be listed, because loops are compared by instructions for each unit of it.
+- **Limits.** `use(LIMIT, used, floor, of)` says how far a call went toward a limit of the schema, so the search knows how far a number can still go up.
+- **Another seed** makes a second component in the same process, so the constructor must not do what may happen only once.
+- `digest()` must not change the component. If looking at it does, `in_copy()` looks in a copy of the process.
+
+## The schema
+- **Calls** have a name, triggers and arguments. An argument is an `id` (the number of an object; the same `of` is the same kind of object), an `int` or a `list`, with a lowest and a highest value, or a `choice` with its options. A list also has its greatest length. With every argument at its first option or lowest number a call that defines an object must be accepted: filling the component starts from there.
+- **`triggers`** names who outside can bring calls about, and how many seconds lie at least between one time and the next; 0 means as often as they like. The first that is 0 is the usual one. A call names one or more of them. Three words mean the same for every component: `clock` is time that goes by (every whole number of such a call is taken for seconds, and exec() says in `waited` how long it was), `build` a helper that only prepares an object and costs nothing (its first argument has to be the number of that object, an `id`), `setting` something that is chosen before the component begins. Every other word, for example `operator` or `query`, is for calls that nobody outside can bring about: the searches try them, but no loop has one.
+- **`sent`** names what the searches divide by, in the plural with an s (`bytes`), and how much of it can come in a second (`speed`).
+- **`prices`** names what is only listed beside that. `assumed`: it stands for an amount that is assumed, so loops that pay it come after the others. `payer`: loops that pay it are listed apart, under this word. `ins` and `what`: each of it costs the component so many instructions more that no call shows, and what for; loops then have a second number with them.
+- **`waits`** are the spans of time to which waiting in saved programs is cut, the first of them with which a program costs as much.
+- **A call with `finish`** carries out what the calls before it only wrote down. Every try then ends with it.
+- **Meters** are the fill levels of the component. Those with a greatest value matter most: the search fills the component up to them before it tries the calls.
+- **`limits`** are the numbers that hold in the component, **`excluded`** what the adapter leaves out and why, **`choices`** what was decided by hand.
+
+A worker takes at most 128 calls, 4 prices, and 12 limits in one step.
+
+## search/price.json
+How many instructions of time one cache miss is worth (`miss`), and the raw event of the processor that counts them (`event`), for the processor named in `cpu`. The price is a fit of measured times to instructions and misses of finds that mostly compute and finds that mostly wait for memory; for another machine it has to be measured again, and the event looked up in the manual of the processor. The worker has it built in: `0x0964` in `Meter::open()`, `worker/worker_main.h`.

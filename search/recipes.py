@@ -1,0 +1,317 @@
+from __future__ import annotations
+
+import collections
+import itertools
+import json
+import math
+import random
+
+from engine import PLACES, Shared, bounds, is_object, whole
+
+STEPS, CAP, MORE, WALKS, GROUP = 60, 30_000_000, 4, 0.35, 16
+NEED, LENGTH, SEEN, TAKEN = range(4)
+SMALL = 1000
+
+
+def number(schema, r, a):
+    lo, hi = a["lo"], a["hi"]
+    m = r.random()
+    if m < 0.35:
+        return lo
+    if m < 0.55:
+        return min(hi, lo + 1)
+    if m < 0.8:
+        return min(hi, lo + int(math.exp(r.random() * math.log(min(hi - lo, 1000) + 1))))
+    if m < 0.93:
+        return r.choice([v for v in schema.limits if lo <= v <= hi] or [lo])
+    return hi
+
+
+def value(schema, r, a, few, big):
+    if a["kind"] == "id":
+        return a["lo"] + r.randrange(few[a["of"]])
+    if a["kind"] == "choice":
+        return r.randrange(len(a["options"]))
+    if a["kind"] == "int":
+        v = number(schema, r, a)
+        return v if big or v - a["lo"] <= 100 else a["lo"]
+    n = min(a["max_len"], r.choice([1, 1, 2, 3]))
+    if a.get("options"):
+        return [r.randrange(len(a["options"]))] * n
+    return [a["lo"] + r.randrange(3 if a["of"] == "int" else few[a["of"]]) for _ in range(n)]
+
+
+def walk(schema, r, known=()):
+    few = {k: r.choice([2, 3, 4]) for k in sorted(schema.top)}
+    calls = [c for c in schema.raw["calls"] if c["name"] not in schema.outside and not c.get("auto")]
+    weight = [r.choice([0, 1, 1, 3]) for _ in calls]
+    if not any(weight):
+        weight[0] = 1
+    big = r.random() < 0.05
+    share = r.choice([0, 0.2, 0.5, 1]) if known else 0
+    out = []
+    while len(out) < STEPS:
+        if r.random() < share:
+            out += varied(schema, r, r.choice(known)[1], few, big)
+            continue
+        c = r.choices(calls, weight)[0]
+        out.append({"c": c["name"], "a": {a["name"]: value(schema, r, a, few, big) for a in c["args"]}})
+    return out[:STEPS]
+
+
+def varied(schema, r, steps, few, big):
+    to = {}
+    steps = rename(schema, steps, lambda k, x: to.setdefault((k, x), r.randrange(few[k])))
+    for s in steps:
+        for a in schema.calls[s["c"]]["args"]:
+            if not is_object(a) and r.random() < 0.2:
+                s["a"][a["name"]] = value(schema, r, a, few, big)
+    return steps
+
+
+def objects(schema, steps):
+    out = {}
+    for s in steps:
+        for name, of, _ in schema.objects[s["c"]]:
+            v = s["a"].get(name)
+            for x in v if isinstance(v, list) else () if v is None else (v,):
+                out.setdefault((of, json.dumps(x, sort_keys=True) if isinstance(x, dict) else x), (of, x))
+    return list(out.values())
+
+
+def copied(steps):
+    return [{**s, "a": dict(s["a"])} for s in steps]
+
+
+def rename(schema, steps, f):
+    steps = copied(steps)
+    for s in steps:
+        for a in schema.calls[s["c"]]["args"]:
+            v = s["a"].get(a["name"])
+            if v is not None and is_object(a):
+                s["a"][a["name"]] = [f(a["of"], x) for x in v] if isinstance(v, list) else f(a["of"], v)
+    return steps
+
+
+class Recipes:
+    def __init__(self, engine, seed):
+        self.e, self.seed, self.table, self.journal = engine, seed, engine.places, engine.journal
+        self.row = {n: PLACES * i for i, n in enumerate(engine.schema.calls)}
+        self.cells = collections.defaultdict(dict)
+        self.sums = Shared({"ins": 0, "steps": 0, "turn": 0, "level": 0, "old": 0, "paid": 0, "money": engine.budget / 1000, "walks": 0, "walked": 0, "cuts": 0, "cut": 0, "apart": 0, **{(k, n): 0 for n in self.row for k in ("ins", "steps")}})
+        self.jobs, self.own, self.together = engine.jobs, 0, None
+        self.known, self.out, self.by, self.raising = set(), [], collections.defaultdict(list), {}
+        self.meters = {m: PLACES - 1 - i for i, (m, top) in enumerate(engine.schema.maxima.items()) if top <= SMALL}
+        self.journal.on.update(cells=self.open, recipe=self.keep)
+        for n, c in engine.schema.calls.items():
+            if not c.get("auto") and n not in engine.schema.build:
+                self.keep(n, [{"c": n, "a": {a["name"]: [bounds(a)[0]] if a["kind"] == "list" else bounds(a)[0] for a in c["args"]}}])
+
+    def keep(self, call, steps, raised=()):
+        key = json.dumps(steps)
+        for m in raised:
+            self.raising.setdefault(m, steps)
+        if key not in self.known:
+            self.known.add(key)
+            self.out.append((call, steps))
+            self.by[call].append(steps)
+
+    def open(self, steps, found):
+        for call, edge, need, length in found:
+            old = self.cells[call].get(edge)
+            if not old or need > old[0] or length < old[1]:
+                self.cells[call][edge] = (need, length, steps)
+
+    def at(self, call, edge):
+        return 4 * (self.row[call] + edge)
+
+    def need(self, call, edge):
+        return max(1, self.table[self.at(call, edge) + NEED])
+
+    def trace(self, programs, group):
+        programs = [{"digest": "none", "only": ["steps", "calls", "skipped", "ins", *["meters"] * bool(self.meters)], **p} for p in programs]
+        if group and len(programs) > 1:
+            a = self.e.ask({"group": [{**p, "max_ins": CAP} for p in programs]}, CAP * len(programs), exe="worker_cov")
+            answers = a["group"] if a else [None] * len(programs)
+        else:
+            answers = [self.e.ask(p, CAP, exe="worker_cov") for p in programs]
+        return [whole(a) if a and a["ok"] else None for a in answers]
+
+    def places(self, steps, i):
+        now, old = (steps[k].get("meters", {}) if k >= 0 else {} for k in (i, i - 1))
+        return [*steps[i].get("cov", ()), *[(at, now[m]) for m, at in self.meters.items() if now.get(m, 0) > old.get(m, 0)]]
+
+    def alike(self):
+        programs = [{"steps": self.random(turn), "cov": "each"} for turn in self.turns(GROUP)]
+        one, other = ([a and [[z["calls"], z["skipped"], sorted(z.get("cov", ()))] for z in a["steps"]] for a in self.trace(programs, group)] for group in (False, True))
+        return one == other
+
+    def grouped(self):
+        if self.together is None:
+            self.together = self.alike()
+            self.sums.add("apart", not self.together)
+            self.own = self.e.own
+        return self.together and not self.sums["apart"]
+
+    def pay(self, kind, least=0):
+        own, self.own = self.e.own - self.own, self.e.own
+        self.sums.add(kind, own)
+        self.sums.add("paid", max(own, least))
+
+    def wide(self, share, paid, done):
+        w = self.sums
+        return min(GROUP, max(1, int((share * w["money"] - w["paid"]) / self.jobs * w[done] / max(1, w[paid]))))
+
+    def random(self, turn):
+        return walk(self.e.schema, random.Random(f"{self.seed}/{turn}"), self.out)
+
+    def walk(self, turns):
+        group = [self.random(turn) for turn in turns]
+        for p, a in zip(group, self.trace([{"steps": p, "cov": "new"} for p in group], self.grouped())):
+            if not a:
+                continue
+            self.sums.add("ins", sum(z["ins"] for z in a["steps"]))
+            self.sums.add("steps", len(p))
+            for s, z in zip(p, a["steps"]):
+                self.sums.add(("ins", s["c"]), z["ins"])
+                self.sums.add(("steps", s["c"]), 1)
+            alive, found = [], []
+            for i, (s, z) in enumerate(zip(p, a["steps"])):
+                if z["calls"]:
+                    alive.append(s)
+                    found += [(s["c"], edge, need, len(alive)) for edge, n in self.places(a["steps"], i) for need in [self.need(s["c"], edge)] if n >= need]
+            if found:
+                self.journal.add("cells", alive, found)
+        self.sums.add("walks", len(group))
+
+    def rarest(self, turn):
+        while calls := sorted(c for c in self.cells if self.cells[c]):
+            call = calls[turn % len(calls)]
+            cells, order = self.cells[call], []
+            for edge, (need, *_) in list(cells.items()):
+                at = self.at(call, edge)
+                if self.table[at + TAKEN] or self.table[at + NEED] > need:
+                    del cells[edge]
+                else:
+                    order.append((need == 1, self.table[at + SEEN], edge))
+            with self.journal.lock:
+                for *_, edge in sorted(order):
+                    if not self.table[self.at(call, edge) + TAKEN]:
+                        self.table[self.at(call, edge) + TAKEN] = 1
+                        need, length, steps = cells.pop(edge)
+                        return call, edge, need, steps[:length]
+        return None
+
+    def weights(self, usual):
+        return {c: max(1, self.sums["ins", c] / max(1, self.sums["steps", c]) / usual) for c in self.row}
+
+    def each(self):
+        return self.sums["ins"] / max(1, self.sums["steps"])
+
+    def reduce(self, call, edge, need, steps):
+        schema = self.e.schema
+
+        def ok(steps):
+            return (yield steps, edge).get(edge, 0) >= need
+
+        def drop(steps, size):
+            while True:
+                i, cut = 0, False
+                while i < len(steps) - 1:
+                    n = steps[:i] + steps[min(i + size, len(steps) - 1):]
+                    if len(n) < len(steps) and (yield from ok(n)):
+                        steps, cut = n, True
+                    else:
+                        i += size
+                if size == 1 and not cut:
+                    return steps
+                size = max(1, size // 2)
+
+        if not (yield from ok(steps)):
+            return
+        steps = yield from drop(steps, max(1, (len(steps) - 1) // 2))
+        for p, q in itertools.combinations(objects(schema, steps), 2):
+            if p[0] == q[0]:
+                n = rename(schema, steps, lambda k, x: p[1] if (k, x) == q else x)
+                if n != steps and (yield from ok(n)):
+                    steps = n
+        for i, s in enumerate(steps):
+            for a in schema.calls[s["c"]]["args"]:
+                v = s["a"].get(a["name"])
+                w = None
+                if a["kind"] == "int" and v is not None and v != a["lo"]:
+                    w = a["lo"]
+                elif isinstance(v, list) and len(v) > 1:
+                    w = v[:1]
+                if w is not None:
+                    n = copied(steps)
+                    n[i]["a"][a["name"]] = w
+                    if (yield from ok(n)):
+                        steps = n
+        steps = (yield from drop(steps, 1)) if len(steps) > 2 else steps
+        num, count = {}, collections.Counter()
+
+        def first(k, x):
+            if (k, x) not in num:
+                num[k, x] = count[k]
+                count[k] += 1
+            return num[k, x]
+
+        n = rename(schema, steps, first)
+        steps = n if (yield from ok(n)) else steps
+        last = yield steps, "last"
+        for x, n in last.items():
+            at = self.at(call, x)
+            if MORE * n > self.table[at + NEED]:
+                self.table[at + NEED] = MORE * n
+                self.table[at + LENGTH] = self.table[at + TAKEN] = 0
+        self.journal.add("recipe", call, steps, [m for m, at in self.meters.items() if at in last])
+
+    def cut(self, cell):
+        going = []
+        while cell or going:
+            if cell:
+                work = self.reduce(*cell)
+                going.append([cell, work, next(work)])
+            answers = self.trace([{"steps": steps, "cov": cov} for *_, (steps, cov) in going], self.grouped())
+            for job, a in list(zip(going, answers)):
+                try:
+                    job[2] = job[1].send(dict(self.places(a["steps"], len(a["steps"]) - 1)) if a and a["steps"] else {})
+                except StopIteration:
+                    self.sums.add("cuts", 1)
+                    going.remove(job)
+            going = [job for job in going if job[2][1] == "last" or self.need(*job[0][:2]) <= job[0][2]]
+            self.pay("cut", 0 if any(answers) else self.sums["money"] / 1000)
+            cell = None
+            if len(going) < self.wide(1, "cut", "cuts") and self.sums["paid"] < self.sums["money"]:
+                self.journal.read()
+                cell = self.rarest(self.turns(1)[0])
+
+    def turns(self, n):
+        with self.sums.lock:
+            self.sums["turn"] += n
+            return range(int(self.sums["turn"]) - n + 1, int(self.sums["turn"]) + 1)
+
+    def learn(self, level, share):
+        w = self.sums
+        while w["level"] <= level:
+            self.own = self.e.own
+            self.journal.read()
+            cell = self.rarest(self.turns(1)[0]) if w["paid"] >= WALKS * w["money"] else None
+            if cell:
+                self.cut(cell)
+            else:
+                self.walk(self.turns(self.wide(WALKS, "walked", "walks")))
+                self.pay("walked", w["money"] / 1000)
+            if w["paid"] < w["money"]:
+                continue
+            with self.journal.lock:
+                if w["paid"] < w["money"] or w["level"] > level:
+                    continue
+                self.journal.read()
+                new, (each, left) = len(self.out) - w["old"], share()
+                going = w["paid"] < new * each
+                w["money"] = max(0, min(w["money"] * (2 if going else 0.5), left / 4))
+                w["paid"], w["old"] = 0, len(self.out)
+                w["level"] += not going
+                self.e.log(f"{new:.0f} new recipes, {len(self.out)} in all, spent {self.e.spent:.3g}")

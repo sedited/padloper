@@ -1,0 +1,373 @@
+from __future__ import annotations
+
+import fcntl
+import json
+import math
+import os
+import re
+import subprocess
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from types import SimpleNamespace
+
+import loops
+import replay
+from engine import INNER, Schema, count, names
+from project import place
+
+MOST, LEAST, SIZE, HOLDS = 2e11, 1e5, 20000, 0.98
+DEARER, NEAR = 1.1, 0.9
+FORMS, ROUNDS, WHOLE = (0, 2), 4, 20
+COUNTS = loops.FLOOR, loops.SPEED / 2
+DAY = 24 * 3600
+HIGH, SMALL, DEAR = 0.5, 8, 1e8
+
+
+def component(path, data, known):
+    if isinstance(data, dict):
+        return data.get("component")
+    named = {r["component"] for r in data if "component" in r}
+    if named:
+        return named.pop() if len(named) == 1 else None
+    parts = {p for part in Path(path).parts for p in (part, part.split(".")[0])}
+    return max(parts & set(known), key=len, default=None)
+
+
+def origin(path, row, seed):
+    remembered = ", which began with a saved one" if row.get("saved") else ""
+    return f"{'/'.join(Path(path).parts[-3:])}, seed {row.get('seed', seed)}{remembered}"
+
+
+def begun(schema, program, rounds):
+    at, tail = program["loop"]["from"], program["steps"][program["loop"]["from"]:]
+    if not rounds:
+        return program
+    steps = [*program["steps"][:at], {"n": rounds, "s": tail}, *loops.later(schema, tail, rounds)]
+    return {"steps": steps, "loop": {**program["loop"], "from": at + 1, "to": len(steps) - 1}}
+
+
+class Take:
+    def __init__(self, name, folder, saved):
+        self.name, self.worker = name, folder / "worker"
+        self.s = Schema(json.loads((folder / "schema.json").read_text()))
+        self.saved, self.told = [{**d} for d in saved], []
+        self.search = loops.Loops(SimpleNamespace(schema=self.s, jobs=1, journal=SimpleNamespace(on={}, lock=None, tell=None)), MOST, 1)
+
+        self.clock = {n: [a["name"] for a in c["args"] if a["kind"] == "int"] for n, c in self.s.calls.items() if "clock" in c["trigger"]}
+
+    def ticks(self, steps):
+        for s in steps:
+            for n in loops.nodes(s):
+                for a in self.clock.get(n.get("c"), ()):
+                    if isinstance(n["a"].get(a), int):
+                        yield n, a
+
+    def sooner(self, program, good):
+        for most in self.s.raw["waits"]:
+            p = json.loads(json.dumps(program))
+            for n, a in self.ticks(p["steps"]):
+                n["a"][a] = min(n["a"][a], most)
+            if p == program or good(p):
+                return p
+        return program
+
+    def unlikely(self, steps):
+        rare = {n: sum(count(s) for s in steps for s in loops.leaves(s) if n in names(s)) for n in self.search.rare}
+        idle = max((n["a"][a] * n.get("n", 1) for n, a in self.ticks(steps)), default=0)
+        return [f"{sum(rare.values()):,} times {' or '.join(n for n, k in rare.items() if k)}"] * (sum(k * self.search.rare[n] for n, k in rare.items()) > 7 * DAY) + [f"{idle / DAY:,.0f} days without anything else"] * (idle > DAY)
+
+    def ask(self, program):
+        a = replay.run(self.worker, {"digest": "none", **program, "max_ins": int(MOST)})
+        return a if a.get("ok") and not a.get("stopped") and not a.get("odd") else None
+
+    def dear(self, steps):
+        a = self.ask({"steps": steps})
+        return {n: c["max"] for n, c in a["calls"].items() if c["max"] > replay.FLOOR} if a else {}
+
+    def replayed(self, d):
+        a = replay.run(self.worker, d["program"])
+        return {t: v for t in d["costs"] if (v := replay.cost(a, t))}
+
+    def loop(self, program, rounds=loops.MANY):
+        a = self.ask({"steps": program["steps"], "loop": {**program["loop"], "rounds": rounds}, "digest": "end"})
+        now = (loops.settled(a["loop"]) or loops.left(a, len(a["loop"]["ins"]) // 2)) if a and a["loop"]["calls"] else None
+        if not now or now[1] <= 0:
+            return None
+        now, tail = now[:3], program["steps"][program["loop"]["from"]:]
+        return SimpleNamespace(key=self.search.name(tail, a), rates=self.search.load(*now, self.search.span(tail)), a=a["loop"])
+
+    def whole(self, program):
+        if set().union(*map(names, program["steps"])) & self.s.outside:
+            return 0
+        a = self.ask({"steps": program["steps"]})
+        sent = sum(s["sent"] for s in a["steps"]) if a else 0
+        return sum(s["ins"] for s in a["steps"]) / sent if sent else 0
+
+    def steady(self, row):
+        plain = {"steps": row["program"]["steps"], "loop": {**row["program"]["loop"], "rounds": ROUNDS}}
+        timed = {**plain, "loop": {**plain["loop"], "pass": row.get("pass_s") or 0}}
+        full = self.loop(timed)
+        for rounds in FORMS if full and full.rates[self.s.rates.index(row["list"])] >= loops.STEADY * row[row["list"]] else ():
+            for program in (plain, timed):
+                p = begun(self.s, program, rounds)
+                x = self.loop(p, ROUNDS)
+                if x and x.a["stable"] and x.key == full.key and all(v >= HOLDS * w for v, w in zip(x.rates, full.rates)):
+                    def good(q, least=x.rates):
+                        y = self.loop(q, ROUNDS)
+                        return y and y.a["stable"] and y.key == full.key and all(v >= HOLDS * w for v, w in zip(y.rates, least))
+                    return full, {"costs": {"loop": x.a["cost"]}, "program": self.sooner(p, good)}
+        return full, None
+
+    def put(self, d, what, row, instead=()):
+        text = json.dumps(d["program"]["steps"])
+        if len(json.dumps(d)) >= SIZE or any(json.dumps(s["program"]["steps"]) == text for s in self.saved):
+            return None
+        if why := self.unlikely(d["program"]["steps"]):
+            self.told.append((f"{what} needs {' and '.join(why)}, not taken", row["from"], None))
+            return None
+        costs = self.replayed(d)
+        if not costs:
+            return None
+        keep = [s for s in self.saved if not any(s is x for x in instead)]
+        self.told.append((what, row["from"], len(self.saved) - len(keep)))
+        self.saved = [*keep, {**d, "costs": costs, "from": row["from"]}]
+        return self.saved[-1]
+
+    def take_loops(self, rows, pool):
+        known = [(self.loop(d["program"]), d) for d in self.saved if "loop" in d["program"]]
+        for i, rate in enumerate(self.s.rates):
+            mine, best = [r for r in rows if r["list"] == rate and r[rate] >= COUNTS[i]], {}
+            for r in sorted(mine, key=lambda r: -r[rate]):
+                best.setdefault((r["who"], r["call"]), r)
+            had = {x.key: 0 for x, _ in known if x}
+            for x in (x for x, _ in known if x):
+                had[x.key] = max(had[x.key], x.rates[i])
+            most = max([*had.values(), *(r[rate] for r in best.values())], default=0)
+            best = {k: r for k, r in best.items() if r[rate] >= HOLDS * (had[k] if k in had else NEAR * most)}
+            new = [(x, d, r) for r, (x, d) in zip(best.values(), pool.map(self.steady, best.values()))]
+            self.told += [(f"{r['call']}: {rate} {r[rate]:,.4g} has no steady form", r["from"], None) for x, d, r in new if not d]
+            new = sorted(((x, d, r) for x, d, r in new if d), key=lambda t: -t[0].rates[i])
+            top = max([x.rates[i] for x, *_ in new] + [x.rates[i] for x, _ in known if x], default=0)
+            for x, d, r in new:
+                have = max(((y, old) for y, old in known if y and y.key == x.key), key=lambda t: t[0].rates[i], default=None)
+                value, before = x.rates[i], have[0].rates[i] if have else 0
+                if value > before * (1 if value == top else DEARER) and (have or value >= NEAR * top):
+                    worse = [have[1]] if have and all(v <= w for v, w in zip(have[0].rates, x.rates)) else []
+                    if put := self.put(d, f"{x.key[1]}: {rate} {before:,.4g} -> {value:,.4g}", r, worse):
+                        known = [(y, old) for y, old in known if not any(old is w for w in worse)] + [(x, put)]
+        return max((x.rates[0] for x, _ in known if x), default=0)
+
+    def take_finds(self, rows, pool, dense):
+        all_known, own = {False: {}, True: {}}, lambda p: bool(set().union(*map(names, p["steps"])) & self.s.settings)
+        for d in self.saved:
+            for t, v in d["costs"].items():
+                all_known[own(d["program"])][t] = max(v, all_known[own(d["program"])].get(t, 0))
+        for r in sorted(rows, key=lambda r: -r["claim"]):
+            t, known = r["target"][5:], all_known[own(r["program"])]
+            if not r["target"].startswith("call:") or r["claim"] < LEAST or r["claim"] <= replay.SLOWER * known.get(t, 0):
+                continue
+            first = self.dear(r["program"]["steps"])
+            if first.get(t, 0) > replay.SLOWER * known.get(t, 0):
+                steps = self.sooner({"steps": r["program"]["steps"]}, lambda p: self.dear(p["steps"]).get(t, 0) >= HOLDS * first[t])["steps"]
+                costs = self.dear(steps)
+                covered = [d for d in self.saved if "loop" not in d["costs"] and own(d["program"]) == own(r["program"]) and all(v <= costs.get(n, 0) for n, v in d["costs"].items() if v > replay.FLOOR)]
+                if self.put({"costs": costs, "program": {"steps": steps}}, f"{t}: cost {known.get(t, 0):,} -> {costs[t]:,}", r, covered):
+                    known.update({n: max(v, known.get(n, 0)) for n, v in costs.items()})
+        dearest = sorted((r for r in rows if r["target"].startswith("step:") and r["claim"] >= LEAST), key=lambda r: r["claim"])
+        distinct = list({json.dumps(r["program"]["steps"]): r for r in dearest}.values())[-WHOLE:]
+        had = max(pool.map(self.whole, [d["program"] for d in self.saved if "loop" not in d["program"]]), default=0)
+        value, r = max(zip(pool.map(lambda r: self.whole(r["program"]), distinct), distinct), key=lambda t: t[0], default=(0, None))
+        if value > DEARER * max(dense, had):
+            steps = self.sooner({"steps": r["program"]["steps"]}, lambda p: self.whole(p) >= HOLDS * value)["steps"]
+            self.put({"costs": self.dear(steps), "program": {"steps": steps}}, f"whole input: {self.s.rates[0]} {max(dense, had):,.4g} -> {value:,.4g}", r)
+
+
+def states_by_high_levels(states):
+    top, out = {}, {}
+    for d in states:
+        for m, v in d["meters"].items():
+            top[m] = max(top.get(m, 0), v or 0)
+    for d in sorted(states, key=lambda d: d["spent"]):
+        out.setdefault(frozenset(d.get("settings", ())) | frozenset(m for m, v in d["meters"].items() if top[m] > SMALL and (v or 0) >= HIGH * top[m]), []).append(d)
+    return out
+
+
+class Memory:
+    def __init__(self, folder, component):
+        self.component, self.path = component, Path(folder) / f"{component}.jsonl"
+
+    def lines(self):
+        return [json.loads(line) for line in self.path.read_text().splitlines()] if self.path.exists() else []
+
+    def of(self, what):
+        return [d for d in self.lines() if d["what"] == what]
+
+    def change(self, f):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        lock = os.open(self.path.parent, os.O_RDONLY)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            lines = self.lines()
+            out = f(lines)
+            new = self.path.with_suffix(".new")
+            new.write_text("".join(json.dumps(d, separators=(",", ":")) + "\n" for d in lines))
+            os.replace(new, self.path)
+            return out
+        finally:
+            os.close(lock)
+
+    def worker(self, key):
+        def f(lines):
+            old = next((d for d in lines if d["what"] == "worker"), None)
+            if old and old["key"] == key:
+                return False
+            for d in lines:
+                d.pop("crossed", None)
+                if d["what"] == "find" and old:
+                    d["old"] = True
+            lines[:] = [{"what": "worker", "key": key}, *(d for d in lines if d["what"] not in ("worker", "form"))]
+            return bool(old)
+        return self.change(f)
+
+    def add(self, new):
+        def f(lines):
+            number, gains, places = max((d.get("n", 0) for d in lines), default=0), [], {}
+            first, part = number, lambda d: (d["target"].split(":", 1)[1].split(INNER)[-1], bool(d.get("settings")))
+            known = {}
+            for d in lines:
+                if d["what"] == "find":
+                    known[part(d)] = max(known.get(part(d), 0), d["cost"])
+            for d in lines:
+                places.setdefault(self.place(d), d)
+            for d in new:
+                if len(json.dumps(d)) >= SIZE or d["what"] == "find" and d["cost"] < LEAST:
+                    continue
+                old = None if d["what"] == "state" else places.get(self.place(d))
+                if old is not None and not self.better(d, old):
+                    if old.get("old") and d["what"] == "find" and not d.get("old"):
+                        old.pop("old")
+                    continue
+                number += 1
+                line = {**d, "n": number}
+                if old is not None:
+                    lines[next(i for i, x in enumerate(lines) if x is old)] = line
+                else:
+                    lines.append(line)
+                places[self.place(line)] = line
+                if d["what"] != "state":
+                    gains.append((d["what"], self.place(d), known.get(part(d), 0) if d["what"] == "find" else 0, d.get("cost", 0), line))
+                if d["what"] == "find":
+                    known[part(d)] = max(known.get(part(d), 0), d["cost"])
+            for kind, l in states_by_high_levels([d for d in lines if d["what"] == "state"]).items():
+                had = any(d["n"] <= first or "crossed" in d for d in l)
+                for mark in {d["crossed"] for d in l if "crossed" in d}:
+                    l[0]["crossed"] = mark
+                if not had:
+                    gains.append(("state", " ".join(sorted(kind)), None, 0, l[0]))
+                for d in l[1:]:
+                    d["gone"] = True
+            lines[:] = [d for d in lines if not d.get("gone")]
+            return gains
+        return self.change(f)
+
+    @staticmethod
+    def place(d):
+        own = ["settings"] * bool(d.get("settings"))
+        return {"find": lambda: json.dumps([d["target"], d.get("a", ""), d.get("operator", False), *own]), "form": lambda: json.dumps([d["form"]["call"], d["form"]["name"]]),
+                "later": lambda: json.dumps([d["target"], d.get("a", ""), d.get("operator", False), "later", *own])}.get(d["what"], lambda: json.dumps(d.get("program", d["what"])))()
+
+    @staticmethod
+    def better(new, old):
+        return new.get("cost", 0) > (1 if old.get("old") else replay.SLOWER) * old.get("cost", 0)
+
+    def crossed(self, number, mark):
+        def f(lines):
+            for d in lines:
+                if d.get("n") == number:
+                    d["crossed"] = mark
+        self.change(f)
+
+    def drop(self, numbers):
+        self.change(lambda lines: lines.__setitem__(slice(None), [d for d in lines if d.get("n") not in numbers]))
+
+
+def lines_of_result(d, source):
+    out = []
+    for r in d.get("results", ()):
+        if r.get("claim"):
+            out.append({"what": "find", "target": r["target"], "a": r.get("a", "").split(" ")[0], "operator": r.get("operator", False), "cost": r["claim"], "program": {"steps": r["program"]["steps"]}, "from": source,
+                        **{k: r[k] for k in ("cut", "price", "alone", "sent") if r.get(k) is not None}})
+    for r in d.get("later", ()):
+        out.append({"what": "later", "target": r["target"], "a": r["a"].split(" ")[0], "operator": r["operator"], "cost": r["cost"], "price": r["price"], "cut": r["cut"], "program": {"steps": r["program"]["steps"]}, "from": source})
+    return out
+
+
+def doublings(gains):
+    return sum(math.log2(now / max(DEAR / 2, before or 0)) for what, _, before, now, _ in gains if what == "find" and now >= DEAR and now > max(DEAR / 2, before or 0))
+
+
+def branch(root, name, files, note):
+    def git(*args, **k):
+        return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, text=True, **k).stdout.strip()
+    with tempfile.TemporaryDirectory() as folder:
+        env = {**os.environ, "GIT_INDEX_FILE": str(Path(folder) / "index")}
+        git("read-tree", "HEAD", env=env)
+        for path, text in files.items():
+            git("update-index", "--add", "--cacheinfo", f"100644,{git('hash-object', '-w', '--stdin', input=text)},{path}", env=env)
+        commit = git("commit-tree", git("write-tree", env=env), "-p", "HEAD", input=note)
+    git("branch", name, commit)
+    return commit
+
+
+def take(paths, folder, saved, jobs):
+    data = {p: json.loads(Path(p).read_text()) for p in paths}
+    out = {}
+    for p, d in data.items():
+        c = component(p, d, saved)
+        if any(r.get("on") for r in ([d] if isinstance(d, dict) else d)):
+            raise SystemExit(f"{p}: found with an option of the worker on, saved programs are run without")
+        if not c:
+            raise SystemExit(f"{p}: it does not say of which component it is")
+        found, runs = out.setdefault(c, ([], []))
+        if isinstance(d, dict):
+            found += [{**r, "from": origin(p, r, d.get("seed"))} for r in [*d["results"], *d.get("variants", ())]]
+        else:
+            runs += [{**r, "from": origin(p, r, None)} for r in d if "share" in r and not r.get("hand")]
+    done = {}
+    with ThreadPoolExecutor(jobs) as pool:
+        for c, (found, runs) in sorted(out.items()):
+            t = done[c] = Take(c, folder(c), saved.get(c, []))
+            t.take_finds(found, pool, t.take_loops(runs, pool))
+            print(*told({c: t}), sep="\n", flush=True)
+    return done
+
+
+def told(done):
+    lines = []
+    for c, t in done.items():
+        for what, source, gone in t.told:
+            lines.append(f"{c}: {what} ({source})" + (f", instead of {gone} saved" if gone else ""))
+    return lines
+
+
+def main(paths, folder, entries, name, jobs):
+    place("corpus").mkdir(parents=True, exist_ok=True)
+    found = subprocess.run(["git", "-C", str(place("corpus")), "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    if found.returncode:
+        raise SystemExit(f"{place('corpus')} is in no git repository: what is taken goes on a branch of its own")
+    root = Path(found.stdout.strip())
+    if not re.fullmatch(r"[\w./-]+", name) or not subprocess.run(["git", "-C", str(root), "rev-parse", "-q", "--verify", f"refs/heads/{name}"], capture_output=True).returncode:
+        raise SystemExit(f"{name}: no name for a new branch")
+    if subprocess.run(["git", "-C", str(root), "status", "--porcelain", "--", str(place("corpus"))], check=True, capture_output=True, text=True).stdout:
+        raise SystemExit("the saved programs have changes that are not committed")
+    saved = {}
+    for _, d in entries:
+        saved.setdefault(d["component"], []).append({k: v for k, v in d.items() if k != "component"})
+    done = take(paths, folder, saved, jobs)
+    lines = told(done)
+    print(*[] if lines else ["nothing to take"], sep="\n")
+    files = {str((place("corpus") / f"{c}.jsonl").relative_to(root)): replay.text(t.saved) for c, t in done.items() if any(gone is not None for *_, gone in t.told)}
+    if files:
+        commit = branch(root, name, files, "saved programs from new results\n\n" + "\n".join(lines) + "\n")
+        print(f"\nbranch {name}, commit {commit[:10]}: to be read before it is merged; the files here are as they were")

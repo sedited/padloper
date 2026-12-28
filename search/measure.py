@@ -1,0 +1,86 @@
+from __future__ import annotations
+
+import collections
+import math
+import os
+import statistics
+from pathlib import Path
+
+from engine import INNER, caller
+
+RUNS, SHARE, LEAST, APART = 5, 0.15, 1e11, 8
+PARTS = ("ins", "ns", "kins", "l2", "allocs", "got", "freed", "peak", "alloc_ins")
+ONLY = ["steps", "meters", "sent", "paid", "calls", "max", "max_step", "whole", "loop", "parts", *PARTS, *("max_" + k for k in PARTS)]
+NAMES = {"l2": "misses", "kins": "kernel_ins", "allocs": "allocations", "got": "allocated_bytes", "freed": "freed_bytes", "peak": "peak_bytes"}
+
+
+def running():
+    return int(Path("/proc/loadavg").read_text().split()[3].split("/")[0])
+
+
+def parts(a, target, program=None, sent="sent"):
+    if a.get("rounds"):
+        late = a["rounds"][len(a["rounds"]) // 2:]
+        return {k: (max if k == "peak" else statistics.fmean)([r[k] for r in late]) for k in PARTS}
+    steps = a.get("whole", {}).get(caller(target), {})
+    c = a["calls"].get(target) if INNER not in target else steps.get(target.split(INNER)[1]) or max([*steps.values(), a["calls"].get(caller(target), {"max": 0})], key=lambda c: c["max"])
+    return {**{k: c["max" if k == "ins" else "max_" + k] for k in PARTS}, "parts": c.get("parts"), "state": prior(a, program, c.get("max_step", 0)) if program else None, "price": price(a.get("steps", ()), sent)} if c and c["max"] else None
+
+
+def price(steps, sent):
+    paid = collections.Counter()
+    for s in steps:
+        for k, v in {sent: s.get("sent", 0), **s.get("paid", {})}.items():
+            paid[k] += v
+    return dict(paid)
+
+
+def prior(a, program, at):
+    done = a.get("steps", ())
+    if at >= len(done):
+        return None
+    step = program["steps"][at]
+    end = at + ("s" in step or step.get("n", 1) > 1)
+    return {"steps": end, "meters": done[end - 1]["meters"], "spent": a["spent"]} if end and "meters" in done[end - 1] else None
+
+
+def shares(p):
+    return {n: {"time_s": q["ns"] / 1e9, "misses": q["l2"], **({"times": q["times"]} if q["times"] else {})} for n, q in sorted(p.items(), key=lambda t: -t[1]["ns"])}
+
+
+def measured(engine, rows, most):
+    programs = {}
+    for i, (target, program, cap) in enumerate(rows):
+        programs.setdefault(str(program), (program, cap, []))[2].append((i, target))
+
+    def run(job):
+        (program, cap, wanted), inside = job
+        engine.renew("worker_full")
+        others = running()
+        a = engine.ask({**program, "digest": "none", "only": ONLY, "inside": inside}, cap, most / engine.budget, "worker_full")
+        return [(i, inside, others, parts(a, target, program, engine.schema.sent)) for i, target in wanted] if a and not a.get("stopped") else []
+
+    jobs = [(p, False) for p in programs.values()] + [(p, inside) for p in programs.values() for inside in (True, *[False] * (RUNS - 1))]
+    found = [t for l in engine.map(run, jobs, math.ceil(engine.jobs * APART / (os.cpu_count() or 1))) for t in l if t[3]]
+    out = []
+    for i in range(len(rows)):
+        runs = [(others, p) for j, inside, others, p in found if j == i and not inside]
+        split = [p["alloc_ins"] / max(1, p["ins"]) for j, inside, _, p in found if j == i and inside]
+        times = [p["ns"] / 1e9 for _, p in runs]
+        best = min((p for _, p in runs), key=lambda p: p["ns"], default={}).get("parts")
+        out.append({"time_s": min(times), "time_median_s": statistics.median(times), "runs": len(times), **{name: round(min(p[k] for _, p in runs)) for k, name in NAMES.items()},
+                    **({"allocator": round(split[0], 3)} if split else {}), **({"parts": shares(best)} if best else {}), **({"state": runs[0][1]["state"]} if runs[0][1].get("state") else {}), **({"price": runs[0][1]["price"]} if runs[0][1].get("price") else {}), "running": round(statistics.median(others for others, _ in runs)), "cpus": os.cpu_count()} if runs else None)
+    return out
+
+
+def told(m):
+    dear = [f"{n} {q['time_s']:.2g} s, {q['misses']:.2g} misses" + (f", {q['times']:,} times" if q.get("times", 0) > 1 else "") for n, q in [*m.get("parts", {}).items()] if q["time_s"] > m["time_s"] / 50]
+    price = f"the program costs {', '.join(f'{v:,} {k}' for k, v in m['price'].items())}; " if "price" in m else ""
+    share = f" ({m['allocator']:.0%} of the instructions allocate and free)" if "allocator" in m else ""
+    return (price + f"{m['time_s']:.3g} s (median of {m['runs']}: {m['time_median_s']:.3g}), {m['misses']:.3g} cache misses, {m['kernel_ins']:.3g} kernel instructions, "
+            f"{m['allocations']:,} allocations, {m['allocated_bytes']:,} bytes allocated, {m['freed_bytes']:,} freed{share}, peak {m['peak_bytes']:,}" + (f"; {'; '.join(dear)}" if dear else ""))
+
+
+def loaded(rows):
+    busy = [m for m in rows if m and 2 * m["running"] > m["cpus"]]
+    return [f"THE MACHINE WAS LOADED: {min(m['running'] for m in busy)} to {max(m['running'] for m in busy)} processes running on {busy[0]['cpus']} CPUs in {len(busy)} of {sum(map(bool, rows))} measurements; their times and cache misses are too high"] if busy else []

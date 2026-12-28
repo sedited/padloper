@@ -1,0 +1,549 @@
+from __future__ import annotations
+
+import collections
+import contextlib
+import ctypes
+import functools
+import gc
+import hashlib
+import json
+import math
+import mmap
+import multiprocessing
+import os
+import pickle
+import select
+import signal
+import socket
+import subprocess
+import tempfile
+import time
+import traceback
+from pathlib import Path
+
+
+FIELDS = ["steps", "calls", "skipped", "ins", "max", "max_step", "max_at", "odd", "whole", "cut", "meters", "shape", "digest", "sent", "loop", "waited", "pass", "looks", "paid", "room"]
+COSTS = FIELDS[:10]
+SLOTS, PLACES, CELL = 1 << 16, 1 << 20, 16
+PR_SET_PDEATHSIG = 1
+INNER, ODD, PART, FLOOR, BESIDE = "+", 0.5, 0.1, 1e9, 4
+NOTED, CLASS, MORE = 1e8, 4, 1.05
+
+
+class Find(collections.namedtuple("Find", "cost spent text skip setup inner odd seeds at rest")):
+    def __new__(cls, cost, spent, program, skip=0, setup=0, inner=None, odd=(), seeds=(), at=(), rest=None):
+        return super().__new__(cls, cost, spent, json.dumps(program), skip, setup, inner, odd, seeds, at, rest)
+
+    def __reduce__(self):
+        return Find._make, (tuple(self),)
+
+    @property
+    def program(self):
+        return json.loads(self.text)
+
+
+class Schema:
+    known = {}
+
+    def __init__(self, raw):
+        Schema.known[raw["component"]] = self
+        self.raw = raw
+        self.calls = {c["name"]: c for c in raw["calls"]}
+        self.build = [n for n, c in self.calls.items() if "build" in c["trigger"]]
+        self.maxima = {m["name"]: m["max"] for m in raw["meters"] if m.get("max")}
+        self.tops = sorted(set(self.maxima.values()))
+        self.limits = sorted({v for v in raw.get("limits", {}).values() if isinstance(v, int) and v > 0})
+        self.sent, self.speed, self.prices, self.triggers = raw["sent"]["name"], raw["sent"]["speed"], raw["prices"], raw["triggers"]
+        self.one = self.sent.removesuffix("s")
+        self.rates = f"per_{self.one}", "per_second"
+        self.outside = {n for n, c in self.calls.items() if not {*self.triggers, "clock", "build"} & set(c["trigger"])}
+        self.settings = {n for n, c in self.calls.items() if "setting" in c["trigger"]}
+        for b in self.build:
+            if not self.calls[b]["args"] or self.calls[b]["args"][0]["kind"] != "id":
+                raise SystemExit(f"{raw['component']}: {b} has the trigger build, so its first argument has to be the number of the object that it makes (an id)")
+        self.owned = {self.calls[b]["args"][0]["of"] for b in self.build}
+        self.top = {}
+        for c in self.calls.values():
+            for a in c["args"]:
+                if is_object(a):
+                    self.top[a["of"]] = min(self.top.get(a["of"], 1 << 60), a["hi"])
+        self.finish = [{"c": n, "a": {}} for n, c in self.calls.items() if c.get("finish")][:1]
+        self.objects = {n: [(a["name"], a["of"], a["max_len"] if a["kind"] == "list" else 0) for a in c["args"] if is_object(a)] for n, c in self.calls.items()}
+
+    def apart(self, call):
+        return min(self.triggers[t] for t in self.calls[call]["trigger"] if t in self.triggers)
+
+    def __reduce__(self):
+        return recall, (self.raw["component"],)
+
+
+def recall(component):
+    return Schema.known[component]
+
+
+def is_object(a):
+    return a["kind"] == "id" or a["kind"] == "list" and not a.get("options") and a["of"] != "int"
+
+
+def bounds(a):
+    return (0, len(a["options"]) - 1) if a.get("options") else (a["lo"], a["hi"])
+
+
+def names(step):
+    return set().union(*map(names, step["s"])) if "s" in step else {step["c"]}
+
+
+def settings(schema, steps):
+    return sorted({n for s in steps for n in names(s)} & schema.settings)
+
+
+def later(a, setting):
+    if not setting or "calls" not in a:
+        return a
+    n, own = len(setting), set().union(*map(names, setting))
+    a["calls"] = {k: c for k, c in a["calls"].items() if k not in own}
+    if "whole" in a:
+        a["whole"] = {k: l for k, l in a["whole"].items() if k not in own}
+    for c in (*a["calls"].values(), *(c for l in a.get("whole", {}).values() for c in l.values())):
+        c.update({k: c[k] - n for k in ("max_step", "fair_step") if k in c})
+    if "steps" in a:
+        a["steps"] = a["steps"][n:]
+    if "cut" in a:
+        a["cut"] = [a["cut"][0] - n, *a["cut"][1:]]
+    return a
+
+
+def count(step):
+    return step.get("n", 1) * (sum(map(count, step["s"])) if "s" in step else 1)
+
+
+def finished(schema, steps):
+    return steps + schema.finish if steps and schema.finish and names(steps[-1]) != {schema.finish[0]["c"]} else steps
+
+
+def ended(step, at):
+    rounds, at = divmod(at, count(step) // step.get("n", 1))
+    if rounds or "s" not in step:
+        return {**step, "n": rounds + 1}
+    inner = []
+    for s in step["s"]:
+        if at < count(s):
+            return {**step, "n": 1, "s": [*inner, ended(s, at)]}
+        inner.append(s)
+        at -= count(s)
+
+
+def last_call(step):
+    return last_call(step["s"][-1]) if "s" in step else step
+
+
+def lists_of(schema, call):
+    sizes = [len(v) if isinstance(v, list) else (v or {}).get("n", 0) for a in schema.calls[call["c"]]["args"] if a["kind"] == "list" for v in [call["a"].get(a["name"])]]
+    return tuple(min(n, 2) for n in sizes)
+
+
+def until(program, call):
+    steps = program["steps"][: call["max_step"] + 1]
+    return {**program, "steps": [*steps[:-1], ended(steps[-1], call["max_at"])]}
+
+
+def dearest(a, odd=False):
+    calls = {**a["calls"], **{n + INNER + part: c for n, l in a.get("whole", {}).items() for part, c in l.items()}}
+    if odd:
+        calls = {n: c for n, c in calls.items() if c["max"] > c.get("fair", c["max"])}
+    else:
+        calls = {n: {"max": c["fair"], "max_step": c["fair_step"], "max_at": c["fair_at"]} if "fair" in c else c for n, c in calls.items()}
+    return {n: c for n, c in calls.items() if "cut" not in a or a["cut"] != [c["max_step"], c["max_at"]]}
+
+
+def shown(costs):
+    order = sorted(costs, key=lambda t: -costs[t])
+    near = [t for t in order if costs[t] >= PART * costs[order[0]]]
+    return {*near, *[t for t in order[len(near):] if costs[t] >= FLOOR][:BESIDE]}
+
+
+def caller(target):
+    return target.split(INNER)[0]
+
+
+def causes(a, made):
+    out = {n: c for n, c in a["calls"].items() if n not in a.get("whole", {}) and n in made}
+    return {**out, **{n if part == n else n + INNER + part: c for n, l in a.get("whole", {}).items() for part, c in l.items()}}
+
+
+def weighed(c):
+    return [(c["fair"], c["fair_step"]), (ODD * c["max"], c["max_step"])] if "fair" in c else [(c["max"], c.get("max_step"))]
+
+
+def whole(a):
+    return a if a and not a.get("stopped") else None
+
+
+def shared(n):
+    return memoryview(mmap.mmap(-1, 8 * n)).cast("d")
+
+
+class Shared:
+    def __init__(self, start=(), at=None):
+        self.at, self.values = dict.fromkeys(start) if at is None else at, shared(SLOTS)
+        self.lock = multiprocessing.get_context("fork").Lock()
+        for i, k in enumerate(start):
+            self.at[k] = i
+            self[k] = start[k]
+
+    def __getitem__(self, k):
+        return self.values[self.at[k]]
+
+    def __setitem__(self, k, v):
+        self.values[self.at[k]] = v
+
+    def add(self, k, v):
+        with self.lock:
+            self[k] += v
+
+    def grow(self, k):
+        self.at[k] = len(self.at)
+
+    def ready(self, *values):
+        for i, v in enumerate(values, len(self.at)):
+            self.values[i] = v
+
+
+class Journal:
+    def __init__(self):
+        self.agreed, self.file, self.end, self.seen = {}, tempfile.TemporaryFile(), shared(1), 0
+        self.on = {"agreed": self.agreed.__setitem__}
+        self.lock = multiprocessing.get_context("fork").RLock()
+
+    def add(self, what, *of):
+        raw = pickle.dumps((what, of), -1)
+        with self.lock:
+            at = int(self.end[0])
+            os.pwrite(self.file.fileno(), len(raw).to_bytes(8, "little") + raw, at)
+            self.end[0] = at + 8 + len(raw)
+
+    def tell(self, what, *of):
+        self.add(what, *of)
+        self.read()
+
+    def read(self):
+        end = int(self.end[0])
+        if end <= self.seen:
+            return
+        gc.disable()
+        raw, at = memoryview(os.pread(self.file.fileno(), end - self.seen, self.seen)), 0
+        self.seen = end
+        while at < len(raw):
+            n = int.from_bytes(raw[at:at + 8], "little")
+            what, of = pickle.loads(raw[at + 8:at + 8 + n])
+            self.on[what](*of)
+            at += 8 + n
+        gc.enable()
+
+    def once(self, key, f):
+        self.read()
+        if key not in self.agreed:
+            with self.lock:
+                self.read()
+                if key not in self.agreed:
+                    self.tell("agreed", key, f())
+        return self.agreed[key]
+
+
+def unit():
+    at = Path("/sys/fs/cgroup") / Path("/proc/self/cgroup").read_text().split("::")[-1].strip().lstrip("/")
+    limits = [(p / "memory.max").read_text().strip() for p in (at, *at.parents) if (p / "memory.max").is_file()]
+    return min((int(v) for v in limits if v != "max"), default=None)
+
+
+def room(part):
+    most = unit()
+    return {**os.environ, **({"PADLOPER_ROOM": str(max(1, int(most / part) >> 20))} if most else {})}
+
+
+class Keeper:
+    def __init__(self, worker):
+        with socket.socket(socket.AF_UNIX) as door:
+            door.bind("")
+            door.listen(4096)
+            self.at = door.getsockname()
+            self.process = subprocess.Popen([str(worker)], stdin=door, env=room(3))
+        self.there, self.owner = set(), os.getpid()
+
+    @staticmethod
+    @functools.lru_cache(1 << 14)
+    def name(state):
+        return hashlib.blake2b(repr(state).encode(), digest_size=8).hexdigest().encode()
+
+    def ask(self, state=None, reach=None, tries=None):
+        with socket.socket(socket.AF_UNIX) as s:
+            s.connect(self.at)
+            s.sendall(self.name(state) if tries else b"")
+            if not tries:
+                s.shutdown(socket.SHUT_WR)
+            with s.makefile("rb") as answer:
+                new, *there = answer.readline().split()
+                self.there = set(there)
+                if tries:
+                    a = {"ok": True, "stopped": True, "calls": {}, "spent": 0}
+                    with contextlib.suppress(ConnectionError, ValueError):
+                        for program in [reach, tries] if new == b"1" else [tries]:
+                            s.sendall(json.dumps(program, separators=(",", ":")).encode() + b"\n")
+                        s.shutdown(socket.SHUT_WR)
+                        a = json.loads(answer.read())
+                    (self.there.discard if a.get("stopped") or not a["ok"] else self.there.add)(self.name(state))
+                    return a
+
+    def has(self, state):
+        return self.name(state) in self.there
+
+    def close(self):
+        if os.getpid() == self.owner:
+            self.process.kill()
+            self.process.wait()
+
+
+class Engine:
+    setting = ()
+
+    def __init__(self, folder, budget, jobs, log=print, setting=()):
+        self.folder, self.budget, self.jobs, self.log, self.setting = folder, budget, jobs, log, list(setting)
+        self.schema = Schema(json.loads((folder / "schema.json").read_text()))
+        self.sums, self.env = Shared({"spent": 0, "held": 0, "runs": 0, "heap": 0, "full": 0}), room(jobs)
+        self.lock = multiprocessing.get_context("fork").RLock()
+        self.best, self.workers, self.slots, self.until, self.own, self.cheap = {}, {}, [], None, 0, budget / 1e3
+        self.keeper, self.journal = Keeper(folder / "worker"), Journal()
+        self.seen = {}
+        self.journal.on.update(best=self.keep, seen=self.see)
+        self.file = os.memfd_create("places")
+        os.ftruncate(self.file, len(self.schema.calls) * PLACES * CELL)
+        self.places = memoryview(mmap.mmap(self.file, 0)).cast("I")
+
+    @functools.cached_property
+    def on(self):
+        return json.loads(subprocess.run([str(self.folder / "worker"), "--schema"], capture_output=True, text=True, check=True).stdout).get("on", [])
+
+    def behind(self, program):
+        return {**program, "steps": [*self.setting, *program["steps"]]} if self.setting else program
+
+    def forget(self):
+        self.keeper.close()
+        self.keeper = Keeper(self.folder / "worker")
+
+    def check_seeds(self):
+        if not self.ask({"steps": [], "seed": 1}, 1e9):
+            raise SystemExit(f"{self.folder / 'worker'} cannot make its component a second time, which every other seed needs")
+
+    def start(self, exe):
+        more = [str(self.file)] if exe == "worker_cov" else []
+        return subprocess.Popen([str(self.folder / exe), *more], pass_fds=[self.file] * len(more), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=self.env)
+
+    @property
+    def spent(self):
+        return self.sums["spent"]
+
+    @property
+    def runs(self):
+        return int(self.sums["runs"])
+
+    def _send(self, exe, program):
+        group = program.get("group")
+        text = "".join(json.dumps(q, separators=(",", ":")) + "\n" for q in ([{"group": len(group)}, *map(self.behind, group)] if group else [self.behind(program)]))
+        for _ in range(2):
+            try:
+                p = self.workers.get(exe) or self.workers.setdefault(exe, self.start(exe))
+                p.stdin.write(text)
+                p.stdin.flush()
+                if self.until and not select.select([p.stdout], [], [], max(0, self.until - time.time()))[0]:
+                    self.renew(exe)
+                    break
+                answers = [later(json.loads(p.stdout.readline()), self.setting) for _ in group or [program]]
+                return {"ok": True, "spent": sum(a["spent"] for a in answers), "group": answers} if group else answers[0]
+            except (OSError, ValueError):
+                self.renew(exe)
+        return {"ok": False, "spent": 0}
+
+    def renew(self, exe="worker"):
+        p = self.workers.pop(exe, None)
+        if p:
+            if p.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(p.pid, signal.SIGKILL)
+            p.wait()
+            for pipe in (p.stdin, p.stdout):
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
+
+    def hold(self, cap, most):
+        while True:
+            with self.lock:
+                if self.spent + self.sums["held"] + cap <= most:
+                    self.sums["held"] += cap
+                    return True
+                if not self.sums["held"] or self.spent + cap > most:
+                    return False
+            time.sleep(0.005)
+
+    def ask(self, program, cap, limit=1.0, exe="worker", state=None):
+        cap = int(cap)
+        if self.until and time.time() > self.until or not self.hold(cap, limit * self.budget):
+            return None
+        a = {"ok": False, "spent": 0}
+        program = {"only": FIELDS, **program, "max_ins": cap}
+        try:
+            if state:
+                reach = {k: v for k, v in program.items() if k != "tries"}
+                a = later(self.keeper.ask(state, self.behind(reach), {"only": program["only"], "steps": [], "tries": program["tries"]}), self.setting)
+            else:
+                a = self._send(exe, program)
+        finally:
+            self.own += a.get("spent", 0)
+            with self.lock:
+                self.sums["held"] -= cap
+                self.sums["spent"] += a.get("spent", 0)
+                self.sums["runs"] += 1
+                for b in (a, *a.get("tries", ())):
+                    self.sums["heap"] = max(self.sums["heap"], b.get("heap", 0))
+                    self.sums["full"] += b.get("full", False)
+        if not a.get("ok"):
+            return None
+        if exe == "worker":
+            self.record(program, a, a.get("setup", a["spent"]))
+        return a
+
+    def record(self, program, a, spent, before=(), setup=0):
+        steps, own = [*before, *program["steps"]], [i for i, s in enumerate(a.get("steps", ())) if s.get("odd")]
+        own = [len(before) + i for i in own] if a.get("odd", 0) == sum(a["steps"][i]["odd"] for i in own) else ()
+        for (n, odd), c in [((n, odd), c) for odd in (False, True) for n, c in dearest(a, odd).items()]:
+            at = len(before) + c.get("max_step", 0)
+            kind = None if odd or c["max"] < NOTED or n in self.schema.build else (n, " ".join(sorted(names(steps[at - 1]))) if at else "", int(math.log(c["max"], CLASS)), lists_of(self.schema, last_call(ended(steps[at], c.get("max_at", 0)))))
+            new = kind and c["max"] > MORE * (self.seen[kind].cost if kind in self.seen else 0)
+            if new or n not in self.schema.build and c["max"] and self.worth((n, odd), c["max"], spent):
+                run = {"steps": steps, "digest": "none"}
+                if not any(names(s) & self.schema.outside for s in steps[:at]):
+                    short = until(run, {**c, "max_step": at}) if a.get("stopped") or a.get("odd") else run
+                    rest = json.dumps(steps[at]) if a.get("stopped") and not a.get("odd") and count(short["steps"][at]) < count(steps[at]) else None
+                    find = Find(c["max"], spent, short, len(before), setup, None, [i for i in own if i <= at] if odd else (), at=(at, c["max_at"]), rest=rest)
+                    self.note((n, odd), find)
+                    if new:
+                        self.journal.add("seen", kind, find)
+        for q, b in zip(program.get("tries", ()), a.get("tries", ())):
+            if b.get("ok"):
+                self.record(q, b, spent + b["spent"], steps, spent)
+
+    def finds(self, odd=False):
+        out, parts = {n: l for (n, x), l in self.best.items() if x == odd and l}, collections.defaultdict(dict)
+        for n, l in out.items():
+            if INNER in n:
+                parts[caller(n)][n] = l[0].cost
+        kept = {n for costs in parts.values() for n in shown(costs)}
+        return {n: l for n, l in out.items() if INNER not in n or n in kept}
+
+    def kept(self, finds):
+        l = sorted(finds, key=lambda t: -t.cost)
+        cheap = next((t for t in l if t.spent <= self.cheap), l[0])
+        return l[:4] if any(t is cheap for t in l[:4]) else [*l[:3], cheap]
+
+    def worth(self, call, cost, spent):
+        l = self.best.get(call, ())
+        if len(l) == 4 and cost <= l[-1].cost:
+            return spent <= self.cheap and all(t.spent > self.cheap for t in l)
+        new = Find(cost, spent, None)
+        return any(t is new for t in self.kept([*l, new]))
+
+    def note(self, call, new):
+        self.journal.read()
+        if self.worth(call, new.cost, new.spent):
+            self.journal.tell("best", call, new)
+
+    def see(self, kind, new):
+        if kind not in self.seen or new.cost > self.seen[kind].cost:
+            self.seen[kind] = new
+
+    def keep(self, call, new):
+        l = [t for t in self.best.get(call, ()) if t.text != new.text or t.cost >= new.cost]
+        if not any(t.text == new.text for t in l):
+            self.best[call] = self.kept([*l, new])
+
+    def child(self, f, n, to, at):
+        good, slot = False, self.slots[at]
+        ctypes.CDLL(None).prctl(PR_SET_PDEATHSIG, signal.SIGKILL)
+        try:
+            self.jobs, self.workers, self.slots = max(1, self.jobs // n), dict(slot), []
+            raw = pickle.dumps(f(), -1)
+            with open(to, "wb") as pipe:
+                pipe.write(raw)
+            good = True
+        except BaseException:
+            traceback.print_exc()
+        finally:
+            try:
+                self.workers = {k: p for k, p in self.workers.items() if p is not slot.get(k)}
+                self.close()
+            finally:
+                os._exit(not good)
+
+    def fork(self, f, n):
+        parts, out = [], []
+        self.slots += [{} for _ in range(n - len(self.slots))]
+        for i, slot in enumerate(self.slots[:n]):
+            if "worker" not in slot or slot["worker"].poll() is not None:
+                slot["worker"] = self.start("worker")
+            source, to = os.pipe()
+            pid = os.fork()
+            if not pid:
+                self.child(f, n, to, i)
+            os.close(to)
+            parts.append((pid, source))
+        for pid, source in parts:
+            with open(source, "rb") as pipe:
+                raw = pipe.read()
+            if not raw:
+                raise RuntimeError("a process of the search ended early")
+            gc.disable()
+            out.append(pickle.loads(raw))
+            gc.enable()
+        for pid, _ in parts:
+            os.waitpid(pid, 0)
+        self.journal.read()
+        return out
+
+    def map(self, f, items, each=1):
+        items = list(items)
+        n = min(max(1, self.jobs // each), len(items))
+        if n < 2:
+            return [f(x) for x in items]
+        left = turns(range(len(items)))
+        done = {i: x for part in self.fork(lambda: [(i, f(items[i])) for i in left], n) for i, x in part}
+        return [done[i] for i in range(len(items))]
+
+    def aside(self, f, items):
+        def one(item):
+            self.renew()
+            return f(item)
+        return self.map(one, items)
+
+    def told(self):
+        return f"highest heap of one run {self.sums['heap'] / 1e6:,.0f} MB" + (f"; {self.sums['full']:.0f} RUNS WERE STOPPED BECAUSE THE UNIT HAD HARDLY ANY MEMORY LEFT" if self.sums["full"] else "")
+
+    def close(self):
+        for self.workers in (*self.slots, self.workers):
+            for exe in list(self.workers):
+                self.renew(exe)
+        self.keeper.close()
+
+
+def turns(items):
+    items, at, lock = list(items), shared(1), multiprocessing.get_context("fork").Lock()
+
+    def left():
+        while True:
+            with lock:
+                i = int(at[0])
+                at[0] += 1
+            if i >= len(items):
+                return
+            yield items[i]
+    return left()

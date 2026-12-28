@@ -1,0 +1,211 @@
+import json
+import math
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "search"))
+
+import measure
+import transfer
+import engine
+from engine import Engine, Find
+
+OUTSIDE = {"sent": {"name": "bytes", "speed": 10**7}, "prices": [], "triggers": {"person": 0, "batch": 700}, "waits": [60, 3000, 86400]}
+
+
+def Schema(raw):
+    return engine.Schema({**OUTSIDE, **raw})
+
+THING = {"name": "thing", "kind": "id", "of": "thing", "lo": 0, "hi": 999}
+OLD = {"name": "parents", "kind": "list", "of": "thing", "lo": 0, "hi": 999, "max_len": 9}
+SIZE, WAIT = ({"name": n, "kind": "int", "lo": 0, "hi": hi} for n, hi in (("size", 50), ("s", 70)))
+FILL = {"name": "fill", "kind": "choice", "options": ["a", "b"]}
+
+
+def schema(component, calls):
+    return Schema({"component": component, "calls": [{"name": n, "trigger": [t], "args": args} for n, t, args in calls], "limits": {}, "meters": [{"name": "many", "max": 100}, {"name": "waiting", "max": None}]})
+
+
+INNER = schema("inner", [("Add", "person", [THING, OLD, SIZE, {**FILL, "options": ["a", "b", "c"]}]), ("Wait", "clock", [WAIT]), ("Look", "operator", [THING]), ("Undo", "batch", [{"name": "depth", "kind": "int", "lo": 1, "hi": 6}])])
+OUTER = schema("outer", [("send", "person", [THING, OLD, {"name": "type", "kind": "choice", "options": ["x", "y"]}, SIZE, FILL]), ("again", "person", [THING]), ("time", "clock", [WAIT])])
+
+
+class TransferTest(unittest.TestCase):
+    def test_calls_correspond_by_their_arguments(self):
+        self.assertEqual(transfer.pairs(INNER, OUTER), {"Add": "send", "Wait": "time"})
+        plain = schema("plain", [("put", "person", [THING, OLD, SIZE]), ("other", "person", [THING, SIZE, FILL]), ("choose", "person", [FILL])])
+        self.assertEqual(transfer.pairs(INNER, plain), {"Add": "put"})
+
+    def test_a_call_that_defines_is_followed_by_one_that_sends(self):
+        person = {"name": "person", "kind": "id", "of": "person", "lo": 0, "hi": 9}
+        wide = schema("wide", [("define", "build", [THING, OLD, SIZE]), ("thing", "person", [person, THING]), ("ask", "person", [person, OLD]), ("mode", "person", [FILL]), ("found", "person", [person, THING, WAIT])])
+        inner = schema("low", [("Add", "person", [THING, OLD, SIZE]), ("Set", "person", [SIZE, FILL])])
+        ways = transfer.pairs(inner, wide)
+        self.assertEqual(ways, {"Add": "define"})
+        add = {"thing": {"b": 1, "k": [64, 1]}, "size": 3}
+        got = transfer.carried([{"n": 5, "s": [{"c": "Add", "a": add, "n": 7}]}, {"c": "Add", "a": {"thing": 9}}], ways, wide)
+        self.assertEqual(got, [{"n": 5, "s": [{"n": 7, "s": [{"c": "define", "a": add}, {"c": "thing", "a": {"thing": add["thing"]}}]}]}, {"n": 1, "s": [{"c": "define", "a": {"thing": 9}}, {"c": "thing", "a": {"thing": 9}}]}])
+        self.assertEqual(transfer.sizes(wide, got), {"thing": (64 * 4 + 1 + 6 + 1, 64)})
+
+    def test_steps_become_calls_of_the_outer_component(self):
+        add = {"c": "Add", "a": {"thing": {"k": [8, 1]}, "parents": {"k": [8], "n": 1}, "size": {"b": 3, "k": [1]}, "fill": 2}, "n": 7}
+        steps = [{"n": 5, "s": [add, {"c": "Look", "a": {"thing": 1}}]}, {"n": 2, "s": [{"c": "Undo", "a": {"depth": 1}}]}, {"c": "Wait", "a": {"s": 60}, "n": 1}]
+        got = transfer.carried(steps, transfer.pairs(INNER, OUTER), OUTER)
+        self.assertEqual(got, [{"n": 5, "s": [{"c": "send", "a": {**add["a"], "fill": 1}, "n": 7}]}, {"c": "time", "a": {"s": 60}, "n": 1}])
+
+    def test_the_last_call_is_not_part_of_the_state(self):
+        one, many = {"c": "Add", "a": {}}, {"c": "Add", "a": {}, "n": 3}
+        self.assertEqual([transfer.before(s) for s in ([many, one], [one, many], [{"n": 1, "s": [one]}], [])], [[many], [one, many], [{"n": 1, "s": [one]}], []])
+
+    def test_a_find_says_which_steps_led_to_its_dear_one(self):
+        one, many = {"c": "Add", "a": {}}, {"c": "Add", "a": {}, "n": 3}
+        answer = {"spent": 70, "steps": [{"meters": {"many": i}} for i in range(3)]}
+        for steps, at, want in (([many, one, one], 1, (1, 0)), ([many, one, one], 2, (2, 1)), ([many, many, one], 1, (2, 1)), ([many, one, one], 0, (1, 0))):
+            self.assertEqual(measure.prior(answer, {"steps": steps}, at), {"steps": want[0], "meters": {"many": want[1]}, "spent": 70})
+        self.assertIsNone(measure.prior(answer, {"steps": [one, one, one]}, 0))
+
+    def test_sizes_count_the_objects_and_see_groups(self):
+        send = lambda n, **a: {"c": "send", "a": a, "n": n}
+        self.assertEqual(transfer.sizes(OUTER, [{"n": 5, "s": [send(1, thing={"k": [8, 1]}), send(7, thing={"b": 1, "k": [8, 1]}, parents={"k": [8], "n": 1})]}]), {"thing": (40, 8)})
+        self.assertEqual(transfer.sizes(OUTER, [send(30, thing={"k": [1]}, parents={"b": 4, "n": 3, "e": 5}), send(1, thing={"k": [1], "m": 9}, parents=[31])]), {"thing": (32, 1)})
+
+    def test_dear_finds_come_first_and_the_same_fill_levels_only_once(self):
+        row = lambda claim, name, spent=9, **meters: (claim, spent, [{"c": name}], meters)
+        rows = [row(50, "full", many=100), row(90, "dear", many=60, waiting=40), row(80, "alike", many=60, waiting=41), row(70, "cheap", many=1), row(60, "more", many=60, waiting=90), row(95, "few", other=1), row(4, "others", other=900, many=1), (5, None, [{"c": "unknown"}], None)]
+        got = transfer.wanted(rows, transfer.highest([{"many": 100}]))
+        self.assertEqual([s[0]["c"] for _, s, _ in got], ["dear", "more", "others", "unknown"])
+
+    def test_every_call_is_tried_with_new_and_old_objects_and_after_a_wait(self):
+        got = transfer.tries(OUTER, {"thing": (40, 8)})
+        last = [(s[-1]["c"], s[-1]["a"].get("thing"), len(s)) for s in got]
+        for want in (("send", 40, 1), ("send", 0, 1), ("send", 40, 2), ("again", 0, 1), ("time", None, 1)):
+            self.assertIn(want, last)
+        self.assertNotIn(("time", None, 2), last)
+        self.assertTrue(any(s[-1]["a"].get("size") == 50 for s in got))
+
+    def test_a_new_object_is_defined_before_it_is_sent(self):
+        s = schema("outer", [("make", "build", [THING, OLD, SIZE, FILL]), ("send", "person", [THING, SIZE]), ("time", "clock", [WAIT])])
+        dear = [{"c": "send", "a": {"thing": 7}}]
+        got = transfer.tries(s, {"thing": (40, 8)}, [dear])
+        self.assertEqual(got[0], dear)
+        both = [t for t in got if t[0]["c"] == "make"]
+        self.assertEqual({(t[0]["a"]["thing"], len(t), t[1]["c"], t[1]["a"]["thing"]) for t in both}, {(40, 2, "send", 40)})
+        self.assertEqual([(t[0]["a"]["size"], t[0]["a"]["fill"], t[0]["a"]["parents"]["n"]) for t in both], [(0, 0, 1), (0, 0, 4), (50, 0, 1), (0, 1, 1)])
+
+    def test_the_dear_step_of_every_find_with_the_same_state_is_tried_on_it(self):
+        class Aside:
+            budget, schema, best, asked = 1e12, OUTER, {}, []
+
+            def ask(self, program, cap, state):
+                self.asked.append(program["tries"])
+
+            def log(self, line):
+                pass
+
+        add = lambda size, n=1: {"c": "Add", "a": {"thing": 0, "size": size}, "n": n}
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "inner").mkdir()
+            (Path(d) / "inner" / "schema.json").write_text(json.dumps(INNER.raw))
+            f = Path(d) / "finds.json"
+            f.write_text(json.dumps({"component": "inner", "results": [{"claim": 9, "program": {"steps": [add(1, 2), last]}, "measured": {"state": {"steps": 1, "meters": {"many": 9}, "spent": 5}}} for last in (add(7), {"c": "Look", "a": {"thing": 0}}, add(8), add(7))]}))
+            e = Aside()
+            e.folder = Path(d) / "outer"
+            transfer.states(e, [f], [])
+        self.assertEqual([[z["a"].get("size") for z in t["steps"]] for t in e.asked[0][:2]], [[7], [8]])
+        self.assertEqual(len(e.asked[0]), 2 + len(transfer.tries(OUTER, {"thing": (1, 1)})))
+
+    def test_a_try_ends_with_the_call_that_carries_it_out(self):
+        s = Schema({**OUTER.raw, "calls": [*OUTER.raw["calls"], {"name": "run", "trigger": ["person"], "args": [], "finish": True}]})
+        ends = {tuple(z["c"] for z in t if z["c"] != "time") for t in transfer.tries(s, {"thing": (40, 8)})}
+        self.assertEqual(ends, {("send", "run"), ("again", "run"), ("run",)})
+
+    def test_a_part_of_a_call_that_is_known_is_nothing_new(self):
+        class Known:
+            budget, schema, lines, finds, folder = 1000, OUTER, [], Engine.finds, Path()
+            best = {(t, odd): [Find(cost, 1, None)] for t, odd, cost in (("send+Rest", False, 9e9), ("send+Check", False, 5e8), ("send+Rare", True, 9e9))}
+
+            def __init__(self, rare):
+                self.rare = rare
+
+            def ask(self, program, cap, state=None):
+                parts = {"Check": {"max": 5e8, "max_step": 0, "max_at": 0}, "Rare": {"max": self.rare, "max_step": 0, "max_at": 0}}
+                return {"ok": True, "odd": 0, "setup": 10, "spent": 20, "meters": {"many": 1}, "tries": [{"ok": True, "odd": 0, "calls": {}, "whole": {"send": parts}} for _ in program["tries"]]}
+
+            def log(self, line):
+                self.lines.append(line)
+
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "inner").mkdir()
+            (Path(d) / "inner" / "schema.json").write_text(json.dumps(INNER.raw))
+            f = Path(d) / "finds.json"
+            f.write_text(json.dumps({"component": "inner", "results": [{"claim": 9, "program": {"steps": [{"c": "Add", "a": {"thing": 0, "size": 1}, "n": 2}]}, "measured": {"state": {"steps": 1, "meters": {"waiting": 9}, "spent": 5}}}]}))
+            for rare, kept in ((1e6, []), (3e8, [0])):
+                Known.folder = Path(d) / "outer"
+                self.assertEqual(transfer.states(Known(rare), [f], [])[1], kept)
+
+    def test_finds_set_aside_are_known_too(self):
+        class Aside:
+            budget, schema, best = 1e12, OUTER, {("send+Part", False): [Find(3e7, 0, None)]}
+
+            def ask(self, program, cap, state):
+                tries = [{"ok": True, "odd": 0, "calls": {"send": {"max": 9e8, "max_step": 0, "max_at": 0}}} for _ in program["tries"]]
+                return {"ok": True, "odd": 0, "setup": 10, "spent": 20, "meters": {}, "tries": tries}
+
+            def log(self, line):
+                pass
+
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "inner").mkdir()
+            (Path(d) / "inner" / "schema.json").write_text(json.dumps(INNER.raw))
+            f = Path(d) / "finds.json"
+            f.write_text(json.dumps({"component": "inner", "results": [{"claim": 9, "program": {"steps": [{"c": "Add", "a": {"thing": 0, "size": 1}, "n": 2}, {"c": "Look", "a": {"thing": 0}}]}}]}))
+            e = Aside()
+            e.folder = Path(d) / "outer"
+            for known, kept in (({}, [0]), ({("send", False): [Find(8e9, 0, None)]}, []), ({("send", True): [Find(8e9, 0, None)]}, [0])):
+                self.assertEqual(transfer.states(e, [f], [], known)[1], kept)
+
+    def test_a_small_copy_shows_what_does_not_fill(self):
+        send = lambda n, **a: {"c": "send", "a": a, "n": n}
+        got = transfer.smaller([{"n": 640, "s": [send(1, thing={"k": [8, 1]}), send(300, thing={"k": [8, 1]})]}, {"n": 1, "s": [send(3200)]}, send(1, parents={"b": 1, "n": 320, "e": 1}), send(9, parents=[*range(320)])])
+        self.assertEqual(got, [{"n": 20, "s": [send(1, thing={"k": [8, 1]}), send(300, thing={"k": [8, 1]})]}, {"n": 1, "s": [send(100)]}, send(1, parents={"b": 1, "n": 10, "e": 1}), send(9, parents=[*range(10)])])
+        for levels, good in (((100, 90), True), ((100, 2), True), ((3, 2), False)):
+            e = type("E", (), {"ask": lambda self, program, cap: {"ok": True, "spent": 7, "meters": {"many": levels[-1]}, "steps": [{"meters": {"many": v}} for v in levels]}})()
+            self.assertEqual(transfer.fills_up(e, [send(1)], {"many": 3200, "few": 9, "gone": 5000}, 50), (good, 7))
+
+    def test_a_state_is_kept_where_a_call_is_dearer_than_known(self):
+        class Engine:
+            budget, schema, lines = 1000, OUTER, []
+
+            def __init__(self, folder):
+                self.folder, self.asked = folder / "outer", []
+
+            best = {("send", False): [type("F", (), {"cost": 3e7})], ("send", True): [type("F", (), {"cost": 9e9})]}
+
+            def ask(self, program, cap, state):
+                self.asked.append(state)
+                cost = {1: 2.9e7, 2: 9e7, 3: 5e7}[program["steps"][0]["a"]["size"]]
+                tries = [{"ok": True, "odd": 0, "calls": {"send": {"max": cost * (not i), "max_step": 0, "max_at": 0}}} for i, _ in enumerate(program["tries"])]
+                return {"ok": True, "odd": 0, "setup": 10, "spent": 20, "meters": {"many": 1, "waiting": 5}, "tries": tries}
+
+            def log(self, line):
+                self.lines.append(line)
+
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "inner").mkdir()
+            (Path(d) / "inner" / "schema.json").write_text(json.dumps(INNER.raw))
+            add = lambda size: {"c": "Add", "a": {"thing": 0, "size": size}, "n": 2}
+            rows = [{"claim": 10 - size, "program": {"steps": [add(size), {"c": "Look", "a": {"thing": 0}}]}, "measured": {"state": {"steps": 1, "meters": {"waiting": size * 10}, "spent": 5}}} for size in (1, 2, 3)]
+            f = Path(d) / "finds.json"
+            f.write_text(json.dumps({"component": "inner", "results": rows}))
+            e = Engine(Path(d))
+            made, kept = transfer.states(e, [f], [object()] * 4)
+        self.assertEqual((len(made), kept, e.asked[0]), (3, [5, 6], ((4, 0, True), transfer.ROWS)))
+        self.assertEqual(made[1].steps((1, 1)), ([], [{"c": "send", "a": {"thing": 0, "size": 2}, "n": 2}]))
+        self.assertTrue(math.isfinite(made[1].known((1, 1))))
+
+
+if __name__ == "__main__":
+    unittest.main()

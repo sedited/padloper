@@ -1,0 +1,557 @@
+from __future__ import annotations
+
+import argparse
+import collections
+import functools
+import itertools
+import json
+import math
+import os
+import sys
+import time
+from pathlib import Path
+
+import fill
+import shapes
+from engine import COSTS, INNER, Engine, caller, causes, count, finished, is_object, settings
+
+FIELDS = [*COSTS, "sent", "ret"]
+TIMES, NEW, APART, LIGHT, ALL, LONG, FAR, DEAR, SURE, RISE, SOME, EACH, LIGHTS = 16, 200, 100, 1e7, 1e13, 2e10, 5e9, 2e11, 1e11, 1000, 0.01, 4, 0.45
+ALIVE, FIRST = 0.05, 0.35
+ROWS, NUMBERS = 60, 1 << 21
+
+
+def text(x):
+    return json.dumps(x, sort_keys=True)
+
+
+def leaves(steps, above=()):
+    for z in steps:
+        if "s" in z:
+            yield from leaves(z["s"], (*above, z.get("n", 1)))
+        else:
+            yield (*above, z.get("n", 1)), z
+
+
+def value(v, at):
+    if isinstance(v, int):
+        return v
+    x = sum(k * i for k, i in zip(v.get("k", ()), at))
+    return v.get("b", 0) + (x % v["m"] if v.get("m") else x)
+
+
+def numbers(levels, v):
+    if isinstance(v, int):
+        return {v}
+    out = {0}
+    for k, n in zip(v.get("k", ()), levels):
+        if k:
+            out = {x + k * i for x in out for i in range(min(n, NUMBERS // len(out)))}
+    return {v.get("b", 0) + (x % v["m"] if v.get("m") else x) for x in out}
+
+
+class ObjectNumbers:
+    def __init__(self, schema, steps):
+        used, self.ways = collections.defaultdict(set), collections.defaultdict(list)
+        for levels, z in leaves(steps):
+            for a in schema.calls[z["c"]]["args"]:
+                v = z["a"].get(a["name"])
+                if v is None or not is_object(a):
+                    continue
+                if a["kind"] != "list":
+                    used[a["of"]] |= numbers(levels, v)
+                    self.ways[a["of"]].append((levels, v))
+                elif isinstance(v, list):
+                    used[a["of"]] |= {x for x in v if isinstance(x, int)}
+                else:
+                    one = {k: x for k, x in v.items() if k not in "ne"}
+                    for i in {0, v.get("n", 0) - 1} if v.get("n") else ():
+                        used[a["of"]] |= numbers(levels, {**one, "b": v.get("b", 0) + i * v.get("e", 0)})
+        self.used = {q: sorted(x) for q, x in used.items()}
+        self.free = {q: self.first_free(self.used.get(q, []), top) for q, top in schema.top.items()}
+
+    @staticmethod
+    def first_free(used, top):
+        inside = [x for x in used if x <= top]
+        for a, b in zip([*reversed(inside), -1], [top + 1, *reversed(inside)]):
+            if b - a > NEW:
+                return a + 1
+        return used[-1] + 1 if used else 0
+
+    def old(self, q, i):
+        l = self.used.get(q)
+        return l[i % len(l)] if l else None
+
+    def new(self, q, i):
+        return self.free[q] + i
+
+    def all(self, q, longest):
+        l = self.used.get(q)
+        return {"b": l[0], "k": [0], "n": longest, "e": functools.reduce(math.gcd, (b - a for a, b in zip(l, l[1:])), 0) or 1} if l else None
+
+    def groups(self, q, longest):
+        for levels, v in self.ways.get(q, ()):
+            if isinstance(v, dict) and sum(n > 1 for n in levels) > 1 and v.get("k") and v["k"][0] and levels[0] > 1:
+                return {"b": v.get("b", 0), "k": [0], "n": min(longest, levels[0]), "e": v["k"][0]}
+        return None
+
+
+class Form:
+    def __init__(self, name, call, args, make, own, key, simple=False):
+        self.simple = simple
+        self.name, self.call, self.args, self.make, self.own, self.keys = name, call, args, list(make), own, [key]
+
+    @property
+    def steps(self):
+        return [*self.make, {"c": self.call, "a": self.args}]
+
+
+def forms(schema, state, missing, apart=0, given=None):
+    out, shapes = {}, {b: a for b, a in reversed(fill.shapes(schema))}
+    every = collections.defaultdict(list)
+    for b, a in fill.shapes(schema):
+        every[b].append(a)
+    maker = {schema.calls[b]["args"][0]["of"]: b for b in reversed(schema.build)}
+
+    def made(q, numbers, shape=None, n=1):
+        b = maker[q]
+        args = {}
+        for a in schema.calls[b]["args"][1:]:
+            v = (shape or shapes[b])[a["name"]]
+            if is_object(a):
+                v = [] if a["of"] in schema.owned or a["kind"] != "list" else {"b": state.new(a["of"], 50), "k": [1], "n": 1} if v["n"] == 1 else {**v, "b": state.new(a["of"], 50), "k": [v["n"]]}
+            args[a["name"]] = v
+        return {"c": b, "n": n, "a": {schema.calls[b]["args"][0]["name"]: {"b": numbers, "k": [1]}, **args}}
+
+    def add(name, call, how, change=None, shape=None, twin=None):
+        seen, taken, args, make, own = collections.Counter(), collections.Counter(), {}, [], collections.Counter()
+        for a in schema.calls[call]["args"]:
+            low = 0 if a.get("options") else a["lo"]
+            if not is_object(a):
+                args[a["name"]] = [low] if a["kind"] == "list" else low
+                continue
+            q, kind = a["of"], how.get(a["name"], how["list" if a["kind"] == "list" else "id"])
+            if kind == "given" and q not in given:
+                kind = "old"
+            i = seen[q]
+            seen[q] += 1
+            if kind == "empty":
+                args[a["name"]] = []
+                continue
+            if kind == "groups" and not state.groups(q, a["max_len"]):
+                return
+            if kind in ("all", "groups", "many"):
+                v = getattr(state, kind)(q, a["max_len"]) if kind != "many" else {"b": state.new(q, apart), "k": [0], "n": a["max_len"], "e": 1}
+                if v is None:
+                    missing[call].add(q)
+                    return
+                if kind == "many":
+                    own[q] += a["max_len"]
+                if kind == "many" and q in maker:
+                    make.append(made(q, state.new(q, apart), shape, a["max_len"]))
+                args[a["name"]] = v
+                continue
+            if kind == "last":
+                v = state.old(q, -1 - i)
+            elif kind == "given":
+                v = given[q][1] - taken[q]
+                taken[q] += 1
+                if v < given[q][0]:
+                    kind = "new"
+            if kind == "each given":
+                args[a["name"]] = {"b": given[q][0], "k": [0], "n": min(a["max_len"], given[q][1] - given[q][0] + 1), "e": 1}
+                continue
+            if kind in ("last", "given"):
+                pass
+            elif kind == "new":
+                v = state.new(q, apart + i)
+                own[q] += 1
+                if q in maker:
+                    make.append(made(q, v, shape))
+            else:
+                v = state.old(q, i)
+            if v is None and kind == "old" and q not in maker:
+                v = state.new(q, apart + i)
+            if v is None:
+                missing[call].add(q)
+                return
+            args[a["name"]] = [v] if a["kind"] == "list" else v
+        args.update(change or {})
+        key, new = twin or (call, text(how), text(change or {})), text([make, call, args])
+        if new in out:
+            out[new].keys.append(key)
+        else:
+            out[new] = Form(name, call, args, make, own, key, shape is None and (not change or sum(not is_object(a) for a in schema.calls[call]["args"]) == 1))
+
+    for call, c in schema.calls.items():
+        if c.get("auto") or call in schema.build or call in schema.settings or c.get("finish"):
+            continue
+        plain, objects = [("", {})], [a for a in c["args"] if is_object(a)]
+        for a in c["args"]:
+            if not is_object(a):
+                for v in range(1, len(a["options"])) if a.get("options") else {a["hi"]} - {a["lo"]}:
+                    plain.append((f" {a['name']}={v}", {a["name"]: [v] if a["kind"] == "list" else v}))
+        if given is not None:
+            lists = [a for a in objects if a["kind"] == "list"]
+            for q in sorted({a["of"] for a in objects} & set(given)):
+                ids, own = [a["name"] for a in objects if a["kind"] != "list" and a["of"] == q], [a for a in lists if a["of"] == q]
+                new = (call, text({"id": "new", "list": "empty"}))
+                for what, change in plain:
+                    if ids:
+                        add(f"{call}{what} (the {q} just made)", call, {"id": "new", "list": "empty", **dict.fromkeys(ids, "given")}, change, twin=(*new, text(change)))
+                    for a in own:
+                        add(f"{call}{what} (new, {a['name']} just made)", call, {"id": "new", "list": "empty", a["name"]: "given"}, change, twin=(*new, text(change)))
+                for a in own if given[q][1] > given[q][0] else ():
+                    add(f"{call} (new, {a['name']} all just made)", call, {"id": "new", "list": "empty", a["name"]: "each given"}, twin=(*new, text({})))
+            continue
+        ways = [("old", {"id": "old", "list": "old"}), ("new", {"id": "new", "list": "old"}), ("new, lists empty", {"id": "new", "list": "empty"}), ("new, lists new", {"id": "new", "list": "new"})] if objects else [("", {})]
+        for word, how in ways:
+            for what, change in plain:
+                add(f"{call}{what} ({word})" if word else call + what, call, how, change)
+        if objects:
+            add(f"{call} (last)", call, {"id": "last", "list": "last"})
+            add(f"{call} (old, lists empty)", call, {"id": "old", "list": "empty"})
+        for a in objects:
+            if a["kind"] == "list":
+                for kind, word in (("all", "all"), ("groups", "one of each group"), ("many", "many")):
+                    for ids in ("new", "old"):
+                        add(f"{call} ({ids}, {a['name']} {word})", call, {"id": ids, "list": "empty", a["name"]: kind})
+            if a["of"] in maker:
+                for i, shape in enumerate(every[maker[a["of"]]][1:], 1):
+                    add(f"{call} (new {a['of']}, shape {i})", call, {"id": "old", "list": "empty", a["name"]: "new"}, shape=shape)
+    return list(out.values())
+
+
+def shaped(schema, state, found, apart=0):
+    out, make = {}, shapes.Shapes(schema)
+    for f in found:
+        steps = make.steps(f["call"], {(p, n): v for p, n, v in f["chosen"]}, lambda q: state.new(q, apart))
+        own = collections.Counter({q: n for z in steps[:-1] for q, n in [(schema.calls[z["c"]]["args"][0]["of"], z["n"])]})
+        for a in schema.calls[f["call"]]["args"]:
+            if is_object(a) and a["of"] not in own:
+                own[a["of"]] += 1
+        out.setdefault(text(steps), Form(f"{f['call']} ({f['name']})", f["call"], steps[-1]["a"], steps[:-1], own, (f["call"], "shaped", f["name"])))
+    return list(out.values())
+
+
+def ways_to_repeat(schema, state, f):
+    out, had, width = [], set(), f.own
+
+    def moved(v, step, depth):
+        k = [0] * depth + [step]
+        return {**v, "k": k} if isinstance(v, dict) else [{"b": x, "k": k} for x in v] if isinstance(v, list) and len(v) != 1 else {"b": v[0], "k": k, "n": 1} if isinstance(v, list) else {"b": v, "k": k}
+
+    objects = {a["name"]: a for a in schema.calls[f.call]["args"] if is_object(a)}
+    if f.own or not objects or all(isinstance(f.args[n], dict) or f.args[n] == [] for n in objects):
+        new = {n: moved(f.args[n], width[a["of"]], 0) if a["of"] in f.own and f.args[n] != [] and not isinstance(f.args[n], dict) else f.args[n] for n, a in objects.items()}
+        make = [{**z, "a": {**z["a"], **{x["name"]: {**z["a"][x["name"]], "k": [z["a"][x["name"]]["k"][0] * z["n"], z["a"][x["name"]]["k"][0]]} for x in schema.calls[z["c"]]["args"] if is_object(x) and isinstance(z["a"][x["name"]], dict)}}} for z in f.make]
+        return [(f"{TIMES} times", [{"n": TIMES, "s": [*make, {"c": f.call, "a": {**f.args, **new}}]}] if not any(z["n"] > 1 for z in f.make) else [*f.make, {"c": f.call, "n": TIMES, "a": f.args}])]
+    old = [(n, a) for n, a in objects.items() if f.args[n] != [] and not isinstance(f.args[n], dict)]
+    first = next((q for n, a in old for q in [a["of"]] if state.ways.get(q)), None)
+    if first is None:
+        return []
+    for levels, v in state.ways[first][:2]:
+        args = dict(f.args)
+        for i, n in enumerate(n for n, a in old if a["of"] == first):
+            x = {**v, "b": v.get("b", 0) + i} if isinstance(v, dict) else v + i
+            args[n] = {**x, "n": 1} if objects[n]["kind"] == "list" and isinstance(x, dict) else [x] if objects[n]["kind"] == "list" else x
+        most = max(range(len(levels)), key=lambda i: levels[i])
+        for word, size in ((f"{TIMES} times", [min(n, TIMES) if i == most else 1 for i, n in enumerate(levels)]), ("for each group", [levels[0], *[1] * (len(levels) - 1)]), ("for each object", levels)):
+            step = {"c": f.call, "a": args, "n": size[-1]}
+            for n in reversed(size[:-1]):
+                step = {"n": n, "s": [step]}
+            if math.prod(size) > 1 and text(step) not in had:
+                had.add(text(step))
+                out.append((word, [step]))
+    return out
+
+
+def cost_by_part(a, call, inner=()):
+    out = {}
+    for n, c in {**{n: c for n, c in a["calls"].items() if n in inner}, **causes(a, {call})}.items() if a.get("ok") else ():
+        if caller(n) in (call, *inner):
+            at = [c.get("fair_step", c.get("max_step")), c.get("fair_at", c.get("max_at"))]
+            out[n] = c.get("fair", c["max"]) if a.get("cut") != at else 0
+    return out
+
+
+def step_ran(a, at):
+    z = (a.get("steps") or [])[at:at + 1]
+    return bool(a.get("ok") and z and z[0].get("calls", 0) > z[0].get("skipped", 0))
+
+
+def last_call_of(a, f, inner):
+    z = (a.get("steps") or [{}])[len(f.make):len(f.make) + 1]
+    how = "skipped" if not step_ran(a, len(f.make)) else f"ret {z[0]['ret']}" if "ret" in z[0] else "ran"
+    return cost_by_part(a, f.call, inner), how, z[0].get("sent") if z else None, a.get("spent", 0)
+
+
+def in_turns(items, key):
+    turns = collections.defaultdict(list)
+    for x in items:
+        turns[key(x)].append(x)
+    return [x for l in itertools.zip_longest(*turns.values()) for x in l if x]
+
+
+class PairsBehindState:
+    def __init__(self, engine, steps, log, found=(), since=None, money=math.inf, price=None, key=None):
+        self.since, self.end, self.stop = since, engine.spent + money, engine.spent + money
+        self.long, self.cap = min(LONG, money / 10), ALL if price is None else 2 * price + 1e9
+        self.found_forms = found
+        self.e, self.s, self.steps, self.log, self.key = engine, engine.schema, steps, log, key or text(steps)
+        self.state, self.inner = ObjectNumbers(self.s, steps), {n for n, c in self.s.calls.items() if c.get("auto")}
+        self.spent, self.last, self.tried, self.price = {}, engine.spent, 0, {}
+
+    def paid(self, name):
+        self.spent[name] = self.spent.get(name, 0) + self.e.spent - self.last
+        self.last = self.e.spent
+
+    def tries(self, jobs, only=COSTS):
+        a = self.e.ask({"steps": self.steps, "digest": "none", "only": only, "tries": jobs}, self.cap, state=self.key) if self.e.spent < self.stop else None
+        return a["tries"] if a and a.get("tries") else [{} for _ in jobs]
+
+    def many(self, jobs, each):
+        parts = [jobs[i:i + each] for i in range(0, len(jobs), each)]
+        return [x for l in self.e.map(self.tries, parts) for x in l]
+
+    def run(self):
+        ask = lambda steps, most, tries=None: {"steps": finished(self.s, steps), "digest": "none", "only": FIELDS, "max_ins": int(most), **({"tries": tries} if tries else {})}
+        self.tries([ask([], 1e9)])
+        self.paid("state")
+        start = time.time()
+        self.missing = collections.defaultdict(set)
+        first = [*forms(self.s, self.state, self.missing), *shaped(self.s, self.state, self.found_forms)]
+        second = [*forms(self.s, self.state, self.missing, APART), *shaped(self.s, self.state, [f for f in self.found_forms if f["costs"]], APART)]
+        alone = self.many([ask(f.steps, FAR) for f in second], 8)
+        self.alone = [last_call_of(a, f, self.inner) for f, a in zip(second, alone)]
+        ran = {i for i, (f, a) in enumerate(zip(second, alone)) if step_ran(a, len(f.make))}
+        self.best = {}
+        for f, (c, *_) in zip(second, self.alone):
+            for t, v in c.items():
+                self.best[t] = max(self.best.get(t, (0, "")), (v, f.name))
+        plain = {k: x for f, x in zip(second, self.alone) for k in f.keys}
+        light = [i for i, x in enumerate(self.alone) if x[3] <= LIGHT]
+        few = self.end < math.inf
+        if few and len(ran) < ALIVE * len(second):
+            self.log(f"only {len(ran)} of {len(second)} forms of a call run here, nothing more is tried")
+            return self
+        before = in_turns([(f, "once", f.steps) for f in first if f.simple or not few], lambda x: x[0].call)
+        self.stop = self.e.spent + FIRST * (self.end - self.e.spent) if few else self.end
+        got = self.many([ask(steps, self.long) for _, _, steps in before], 8)
+        again = [(f, word, steps) for (f, _, _), a in zip(before, got) for word, steps in ways_to_repeat(self.s, self.state, f) if word == f"{TIMES} times" or a.get("spent", 0) * sum(map(count, steps)) / sum(map(count, f.steps)) <= self.long / (1 if self.end == math.inf else TIMES)]
+        again = in_turns(again, lambda x: (x[0].call, x[1]))
+        got += self.many([ask(steps, self.long) for _, _, steps in again], EACH)
+        before += again
+        self.paid("every call alone")
+        once = {f.name: last_call_of(a, f, self.inner) for (f, word, _), a in zip(before, got) if word == "once"}
+        self.rows, live = [], []
+        for (f, word, steps), a in zip(before, got):
+            if a.get("stopped") or not step_ran(a, len(steps) - 1):
+                continue
+            live.append((f, word, steps))
+            self.price[text(steps)] = a["spent"]
+            if word != "once":
+                for t, v in cost_by_part(a, f.call, self.inner).items():
+                    self.note_rise(t, v, once[f.name], (v, "again", None, a["spent"]), f"{f.name} {word}", "the same call", steps, [])
+        self.log(f"{len(second)} forms of a call, {len(light)} of them light, {len(before)} ways to go before, {len(live)} of them do something; {time.time() - start:.0f}s")
+
+        dear_ones = [i for i in range(len(second)) if i not in set(light)]
+        nothing, made = ({}, "not tried alone", None, 0), {}
+
+        def forms_that_use_what(f, word):
+            n = TIMES if word == f"{TIMES} times" and not any(z["n"] > 1 for z in f.make) else 1
+            given = {q: (self.state.new(q, 0), self.state.new(q, c * n - 1)) for q, c in f.own.items() if c}
+            k = text(given)
+            if k not in made:
+                made[k] = [(g, plain.get(g.keys[0], nothing)) for g in forms(self.s, self.state, self.missing, APART, given)] if given else []
+            return made[k]
+
+        def behind(live, some, dear, simple=None):
+            each = [[*((second[i], self.alone[i], i) for i in some[text(steps)]), *((g, x, None) for g, x in forms_that_use_what(f, word) if dear is not None and (x[3] > LIGHT) == dear and simple in (None, g.simple))] for f, word, steps in live]
+            jobs = [ask(steps, 1.1 * LONG, [ask(g.steps, FAR) for g, _, _ in l]) for (_, _, steps), l in zip(live, each)]
+            for (f, word, steps), l, a in zip(live, each, self.many(jobs, EACH if self.end == math.inf else 1)):
+                raised = {}
+                for (g, x, i), b in zip(l, a.get("tries", ())):
+                    now = last_call_of(b, g, self.inner)
+                    if i is not None and now[1] != "skipped":
+                        ran.add(i)
+                    for t, v in now[0].items():
+                        if self.note_rise(t, v, x, now, f"{f.name} {word}", g.name, steps, g.steps):
+                            raised[t] = max(raised.get(t, 0), v - x[0].get(t, 0))
+                self.tried += sum(bool(b.get("ok")) for b in a.get("tries", ()))
+                yield (f, word, steps), raised
+
+        live = in_turns(live, lambda x: (x[0].call, x[1]))
+        self.stop = self.e.spent + LIGHTS * (self.end - self.e.spent)
+        late = {f"{f['call']} ({f['name']})" for f in self.found_forms if self.since is not None and f.get("n", 0) > self.since}
+        fresh = lambda some: some if self.since is None else [i for i in some if second[i].name in late]
+        old_ways = [x for x in live if self.since is not None and x[0].name not in late]
+        new_ways = [x for x in live if self.since is None or x[0].name in late]
+        easy = [i for i in light if second[i].simple] if few else light
+        raised = list(behind(new_ways, {text(steps): easy for _, _, steps in new_ways}, False, True if few else None))
+        if few:
+            order = [x for x, r in sorted(raised, key=lambda t: -max(t[1].values(), default=0)) if r]
+            ways, effects = {}, {}
+            for x, r in raised:
+                if r:
+                    effects.setdefault(frozenset(r), x)
+            for x in order:
+                ways.setdefault((x[0].call, x[1]), x)
+            leading = list({text(x[2]): x for x in (*ways.values(), *effects.values())}.values())
+            rest = [i for i in light if not second[i].simple]
+            raised += list(behind(leading, {text(steps): rest for _, _, steps in leading}, False, False))
+        if old_ways and fresh(light):
+            raised += list(behind(old_ways, {text(steps): fresh(light) for _, _, steps in old_ways}, None))
+        dear_ones, self.stop = fresh(dear_ones), self.end
+        self.paid("pairs")
+        self.log(f"{self.tried} pairs; {time.time() - start:.0f}s")
+        order = [(x, r) for x, r in sorted(raised, key=lambda t: -max(t[1].values(), default=0)) if r]
+        ways, effects, parts = {}, {}, collections.defaultdict(list)
+        for x, r in order:
+            ways.setdefault((x[0].call, x[1]), x)
+            effects.setdefault(frozenset(r), x)
+            for t, v in r.items():
+                parts[t.split(INNER)[-1]].append((v, x))
+        common = list({text(x[2]): x for x in (*ways.values(), *effects.values())}.values())
+        dear = min(DEAR, max(0, self.end - self.e.spent))
+        some, left = [], dear / 2
+        for x in common if self.since is None else [x for x in common if x[0].name in late]:
+            price = self.price[text(x[2])] + sum(y[3] for _, y in forms_that_use_what(*x[:2]) if y[3] > LIGHT)
+            if price <= left:
+                some.append(x)
+                left -= price
+        collections.deque(behind(some, collections.defaultdict(list), True), 0)
+        plan, lists, left = {}, {}, dear / 2 + left
+        for i in dear_ones:
+            own = [x for q in {t.split(INNER)[-1] for t in self.alone[i][0]} for _, x in sorted(parts[q], key=lambda t: -t[0])[:3]]
+            lists[i] = list({text(x[2]): x for l in itertools.zip_longest(common, own) for x in l if x}.values())
+        for k in range(len(live)):
+            for i in dear_ones:
+                if k < len(lists[i]):
+                    x = lists[i][k]
+                    price = self.alone[i][3] + (self.price[text(x[2])] if text(x[2]) not in plan else 0)
+                    if price <= left:
+                        plan.setdefault(text(x[2]), (x, []))[1].append(i)
+                        left -= price
+        if plan:
+            collections.deque(behind([x for x, _ in plan.values()], {k: l for k, (_, l) in plan.items()}, None), 0)
+        self.paid("expensive calls behind some")
+        self.idle = [f.name for i, f in enumerate(second) if i not in ran]
+        self.log(f"no object of this kind in the state: { {c: sorted(q) for c, q in self.missing.items()} }")
+        self.log(f"skipped alone and behind everything: {'; '.join(self.idle)}")
+        self.log(f"{len(dear_ones)} expensive forms behind {sum(len(l) for _, l in plan.values()) / max(1, len(dear_ones)):.0f} ways each, {len(plan)} of {len(order)} that raise something, and those that use what was made behind {len(some)}; {time.time() - start:.0f}s")
+        return self
+
+    def note_rise(self, target, cost, alone, now, a, b, before, after):
+        old = alone[0].get(target, 0)
+        if cost - old < max(RISE, SOME * old):
+            return False
+        same = "" if old and alone[1] == now[1] or now[1] == "again" else "skipped" if alone[1] == "skipped" else f"other end {alone[1]}, now {now[1]}" if alone[1] != now[1] else "part not reached"
+        self.rows.append({"target": target, "cost": cost, "alone": old, "alone_was": same, "sent": now[2], "price": now[3] + (self.price[text(before)] if after else 0), "a": a, "b": b, "before": len(before), "steps": [*before, *after]})
+        return True
+
+    def rows_for_table(self):
+        for r in self.rows:
+            r["best"], r["rise"] = self.best.get(r["target"], (0, ""))[0], r["cost"] - r["alone"]
+            r["operator"] = any(caller(x.split(" ")[0]) in self.s.outside for x in (r["target"], r["a"]))
+        high = [r for r in self.rows if r["cost"] - r["best"] >= max(RISE, SOME * r["best"])]
+        orders = {"above every call alone": (high, lambda r: r["cost"] - r["best"]), "by the rise": (self.rows, lambda r: r["rise"]),
+                  f"by the cost of b for each {self.s.one}": ([r for r in self.rows if r["sent"]], lambda r: r["cost"] / r["sent"])}
+        out = {}
+        for name, (rows, by) in orders.items():
+            first = {}
+            for r in sorted(rows, key=by, reverse=True):
+                first.setdefault((r["target"].split(INNER)[-1], r["a"].split(" ")[0], r["alone_was"].split(" ")[0], r["operator"]), r)
+            out[name] = list(first.values())[:ROWS]
+        return out
+
+    def confirm(self, rows):
+        left, all_rows, rows = SURE, rows, []
+        for r in all_rows:
+            if r["price"] <= left:
+                rows.append(r)
+                left -= r["price"]
+        for seed in (1,):
+            self.e.forget()
+
+            def ask(some, seed=seed):
+                tries = [{"steps": finished(self.s, r["steps"]), "digest": "none", "only": COSTS, "max_ins": int(3 * LONG)} for r in some]
+                a = self.e.ask({"steps": self.steps, "seed": seed, "digest": "none", "only": COSTS, "tries": tries}, ALL, state=(self.key, seed))
+                return a["tries"] if a and a.get("tries") else [{} for _ in some]
+            ask([])
+            got = [b for l in self.e.map(ask, [rows[i:i + EACH] for i in range(0, len(rows), EACH)]) for b in l]
+            for r, b in zip(rows, got):
+                r.setdefault("seeds", [r["cost"]]).append(cost_by_part(b, caller(r["target"])).get(r["target"], 0))
+        self.paid("confirming")
+        for r in all_rows:
+            r["claim"] = min(r["seeds"]) if "seeds" in r else None
+
+
+def cross_states(engine, states, money, log):
+    end, taken, left, any_pairs = engine.spent + money, [], list(states), False
+    while left := [s for s in left if not any(s[0] < kind for kind in taken)]:
+        widest = [s for s in left if not any(s[0] < other[0] for other in left)]
+        kind, steps, price, key = widest[0]
+        left.remove(widest[0])
+        share = (end - engine.spent) / len(widest)
+        said = lambda m: log(f"pairs behind a state with {', '.join(sorted(kind))} high: {m}")
+        tried = share > 2 * price and PairsBehindState(engine, steps, said, money=share, price=price, key=key).run().tried
+        any_pairs |= bool(tried)
+        if tried or share <= 2 * price:
+            taken.append(kind)
+    return any_pairs
+
+
+def read_states(path):
+    for line in Path(path).read_text().splitlines():
+        if line.strip():
+            d = json.loads(line)
+            steps = d["steps"] if "steps" in d else json.loads(d["fill"]) if isinstance(d["fill"], str) else d["fill"]
+            yield d, steps if isinstance(steps, list) else [steps]
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="pairs")
+    ap.add_argument("component", help="name of the adapter")
+    ap.add_argument("states", help="file with a program for each state, one on a line")
+    ap.add_argument("--adapter", required=True, help="folder of the worker")
+    ap.add_argument("--jobs", type=int, default=max(1, len(os.sched_getaffinity(0)) // 3), help="processes")
+    ap.add_argument("--only", type=int, nargs="*", help="numbers of the lines to do")
+    ap.add_argument("--shapes", help="forms of calls that shapes.py found, to try them too")
+    ap.add_argument("--rises", action="store_true", help="keep every pair that raised something")
+    ap.add_argument("--since", type=int, help="cross only the forms with a higher number, the others were crossed with these states before")
+    ap.add_argument("--out", required=True, help="file for the results")
+    a = ap.parse_args()
+    results, missing, states, later = [], [], [], []
+    for n, (d, steps) in enumerate(read_states(a.states)):
+        if a.only and n not in a.only:
+            continue
+        start = time.time()
+        e = Engine(Path(a.adapter), 1e18, a.jobs, print)
+        e.record = lambda *_: None
+        own, on = settings(e.schema, steps), e.on
+        try:
+            p = PairsBehindState(e, steps, lambda m: print(f"[{time.time() - start:.0f}s] state {n}: {m}", file=sys.stderr, flush=True), json.loads(Path(a.shapes).read_text())["forms"] if a.shapes else (), a.since).run()
+            lists = p.rows_for_table()
+            p.confirm(list({id(r): r for l in itertools.zip_longest(*lists.values()) for r in l if r}.values()))
+            print(f"\nstate {n}: {text(steps)[:120]}\n{len(p.rows)} pairs raise something; " + ", ".join(f"{k} {v:.2g}" for k, v in p.spent.items()) + f", together {e.spent:.3g} instructions, {time.time() - start:.0f}s; {e.told()}")
+            for name, rows in lists.items():
+                print(f"\n{name}\n{'after a':>9} {'b alone':>9} {'best alone':>10} {'for one':>7}  b's part; a; b (* only the operator can do this) [how b alone differs]; ? not run again, ! below half with another seed")
+                for r in rows:
+                    print(f"{r['cost']:9.2e}{'?' if r['claim'] is None else '!' if r['claim'] < r['cost'] / 2 else ' '}{r['alone']:9.2e} {r['best']:10.2e} {r['cost'] / r['sent'] if r['sent'] else 0:7.0f} {'*' if r['operator'] else ' '}{r['target']}; {r['a']}; {r['b']}" + (f" [{r['alone_was']}]" if r["alone_was"] else ""), flush=True)
+            for r in {id(r): r for l in lists.values() for r in l}.values():
+                row = {"target": "step:" + r["target"].removesuffix(INNER) if INNER in r["target"] else "call:" + r["target"], "program": {"steps": [*steps, *r["steps"]], "digest": "none"}, "cut": [len(steps), len(steps) + r["before"]], "state": n, **({"settings": own} if own else {}), **({"on": on} if on else {}),
+                       **{k: r[k] for k in ("alone", "alone_was", "best", "rise", "sent", "price", "a", "b", "operator")}}
+                if r["claim"]:
+                    results.append({**row, "claim": r["claim"], "seeds": r["seeds"]})
+                elif r["claim"] is None:
+                    later.append({**row, "cost": r["cost"]})
+            states.append({"state": n, "steps": steps, "spent": p.spent, **({"rises": [{k: r[k] for k in ("target", "cost", "alone", "alone_was", "best", "rise", "sent", "a", "b", "operator", "steps")} for r in p.rows]} if a.rises else {})})
+            missing.append({"state": n, "kinds": {c: sorted(q) for c, q in p.missing.items()}, "skipped": p.idle})
+        finally:
+            e.close()
+        Path(a.out).write_text(json.dumps({"component": a.component, "results": results, "later": later, "missing": missing, "states": states}))
+
+
+if __name__ == "__main__":
+    main()

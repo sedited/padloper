@@ -1,0 +1,81 @@
+# Reading the results
+
+Costs are instructions of the component alone, in one thread. What an adapter does around its calls is not counted.
+
+## find.py
+```
+Add                       93,201,400  saved      61,004,112  NEW HIGH
+        with 3 seeds 93,201,400 to 93,377,019; the program costs 4,120 bytes; 0.031 s (median of 5: 0.031), 2.1e+05 cache misses, ...
+Add                       97,800,512  in one step: Add 93,201,400, Sort 4,599,112
+```
+- The first number is the cost of one call, the most expensive that was found. `saved` is the most that a saved program has for it. `NEW HIGH`
+  means that the new one is at least a quarter more expensive.
+- `in one step` is the call together with all calls that the component makes inside it, and what each of these cost. One call can have
+  several such lines, one for each part that can be the most expensive.
+- Every find ran again with two other seeds. The number is the smallest of the three. A line `does not count` names a call that was expensive
+  with one seed only.
+- `the program costs` is the price of everything that has to be sent, the way to the state included.
+- Times and cache misses come from runs at the end. `THE MACHINE WAS LOADED` means that they are too high; instructions are not affected.
+- With `--places` the finds come a second time, grouped by cause. Two finds have the same cause if at least half of their work is in the
+  same functions. The number of causes says more about a search than its most expensive find.
+
+The file of `--out` has the same with the programs: in `results`, `target` is `call:NAME` for a call alone and `step:NAME` for one with
+everything inside. While a search runs, the most expensive calls so far are in `FILE.part`, not yet confirmed.
+
+A search finds what it finds: other seeds bring other things. That nothing was found does not show that nothing is there.
+
+## loops.py
+```
+most work per byte
+  client Add       12,400 per byte   3.1% busy     1,240,000 per round     100 bytes ... 0.0 s wait    8,000 bytes setup
+```
+There are two lists, one by work for each unit sent, one by work in a second. For a call each has the best loop, and a second one if a
+saved loop (`from a saved loop or program`) and one from this run are both good.
+- First comes who can keep the loop going: a trigger of the schema, or the word of a price if the rounds pay it.
+- `per round` is what one round costs and what has to be sent for it. `setup` is what is sent once, before the first round.
+- `busy` is the share of the time that the component works. A round takes the time that goes by in it, plus what is sent at the `speed` of
+  the schema, plus its instructions at 3,000 million a second, but at least the time that lies between two calls of a rare trigger. These
+  speeds are assumptions, not measured.
+- `N after CALL` says what is left of the load after this call: it stays there, or so much has to be sent to bring it back. Behind it is
+  the mean with such a call in between.
+- `mean of N rounds with the setup, not at its end`: the loop may use up what its setup built. How long it goes on is not known.
+- `size N doubled x0.7`: with this number doubled the value is 0.7 times as high.
+- `found but not confirmed in time`: these are no results. A further run with the same `--out`, or more `--seconds`, begins with them.
+
+One run is a start. The best loops come from giving results to further runs, also with other seeds.
+
+## replay.py
+It runs the saved programs and compares each cost with the saved one.
+
+| | |
+|---|---|
+| `same` | within the limits below |
+| `SLOWER` | more than a quarter more expensive, and above 5,000 instructions |
+| `cheaper` | more than a fifth cheaper, if it was above 5,000 |
+| `layout` | it differs, but with one of the seeds 0, 1 and 2 the saved cost comes back: only things in memory lie elsewhere. It counts as the same |
+| `ERROR` | the program did not run to its end |
+
+Without names it runs only the components whose worker or saved programs changed since their last clean replay, with `--every` all. It ends
+with an error number if something is `SLOWER` or `ERROR`. `--record` stores the new costs, except for `layout`. No finding means only that
+the saved programs did not get more expensive.
+
+**`--take RESULTS...`** puts what is worth saving from results of both searches on a branch of its own. The project has to be in a git
+repository, without uncommitted changes in the saved programs. Every candidate is measured again. It takes
+- a loop that is at least 10% better than the saved one of its call, or better at all if it is the best of its component; for a call
+  without a saved one, if it comes within 10% of the best;
+- a program for a call that costs a quarter more than in every saved one, from 100,000 instructions up;
+- a whole program that costs 10% more for each unit sent than every loop and every saved program.
+
+It leaves out loops from programs that were written by hand, loops that do not stay steady, and programs that need more than a week of
+rare calls or more than a day without anything else. What they replace is taken out. The branch is not merged: read it, replay it, then
+merge it.
+
+## rounds.py
+For runs of hours. It does one job after the other: `search` is an ordinary `find.py` with a new seed, `forms` looks for expensive arguments of
+single calls, `pairs` tries what one call changes for another in a full state, `waiting` runs what was too expensive when it came up. Most of
+the time goes to the kinds that found the most lately. If it is stopped, only the running job is lost: with the same `--log` it goes on.
+`--show` prints what it found and when.
+
+The memory (`--memory`) has a file for each component, a line for each find and each state with its program. Only the best for each place
+stays. It belongs to a worker: after a new build the finds run again before they count. `--fill` puts earlier results into it. What is
+worth saving does not go to the saved programs by itself: give the results of the jobs, `LOG.jobs/*.search.json`, to `replay.py --take`.
