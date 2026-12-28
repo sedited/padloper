@@ -20,10 +20,10 @@ def row(target, claim, where):
 class PlacesTest(unittest.TestCase):
     rows = [row("step:thing", 9e9, {"hash": 0.6, "sign": 0.4}), row("call:clear", 3e9, {"hash": 0.5, "copy": 0.5}), row("call:thing", 2e9, {"sort": 1.0}), row("step:thing+Sort", 5e7, {"sort": 0.7, "copy": 0.3}), row("call:old", 4e8, None)]
 
-    def test_what_is_alike_by_half_is_one_cause_and_the_dearest_comes_first(self):
+    def test_what_is_alike_by_half_is_one_cause_and_the_most_expensive_comes_first(self):
         found = places.causes(places.labelled(self.rows))
         self.assertEqual([[r["target"] for *_, r in c] for c in found], [["step:thing", "call:clear"], ["call:thing", "step:thing+Sort"]])
-        self.assertEqual(len(places.causes(places.labelled(self.rows, places.CAUSE))[1]), 1)
+        self.assertEqual(len(places.causes(places.labelled(self.rows, places.CAUSE_COST))[1]), 1)
         lines = "\n".join(places.listed(self.rows)).splitlines()
         self.assertEqual(len(lines), 4)
         self.assertIn("in 1 more: call:clear 3e+09", lines[1])

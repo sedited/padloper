@@ -107,14 +107,14 @@ class Toy:
         l = {"ins": [], "sent": [], "waited": [], "visits": [], "tokens": [], "toll": [], "meters": [], "shape": [], "pass": []}
         life = program.get("loop", {}).get("pass")
         first, rounds = program.get("loop", {}).get("from", len(program["steps"])), program.get("loop", {}).get("rounds", 0)
-        setup, last, dear, paid = 0, 0, {}, [0] * len(program["steps"])
+        setup, last, expensive, paid = 0, 0, {}, [0] * len(program["steps"])
         for i, s in enumerate(program["steps"][:first]):
             last = 0
             for at, (c, a) in enumerate(expand(s)):
                 ins, sent = self.call(held, c, a)
                 setup, last, paid[i] = setup + sent, last + ins, paid[i] + sent
-                if ins > dear.get(c, {"max": 0})["max"]:
-                    dear[c] = {"max": ins, "max_step": i, "max_at": at}
+                if ins > expensive.get(c, {"max": 0})["max"]:
+                    expensive[c] = {"max": ins, "max_step": i, "max_at": at}
         work = [last] * len(paid)
         for turn in range(rounds):
             ins = sent = given = 0
@@ -135,7 +135,7 @@ class Toy:
             for k, v in (("ins", ins), ("sent", sent), ("waited", (life or 0) * 10 ** 6 * (1 + sum(s["n"] for s in program["steps"][first:] if s.get("pass")))), ("visits", 0), ("tokens", given), ("toll", 3 * given), ("meters", [len(held)]), ("pass", 0), ("shape", str(sorted(counts.values())))):
                 l[k].append(v)
         l["calls"] = {n: v for n, v in calls.items() if v}
-        return {"ok": True, "odd": 0, "spent": setup + sum(l["sent"]), "loop": nested(l), "calls": dear, "steps": [{"sent": x, "ins": w} for x, w in zip(paid, work)]}
+        return {"ok": True, "odd": 0, "spent": setup + sum(l["sent"]), "loop": nested(l), "calls": expensive, "steps": [{"sent": x, "ins": w} for x, w in zip(paid, work)]}
 
     def renew(self, exe):
         self.fresh = exe
@@ -157,7 +157,7 @@ class Toy:
             a.update(setup=a["spent"], tries=[play(dict(held), t) for t in program.get("tries", [])])
         if exe == "worker_full":
             assert self.fresh == exe
-            a["rounds"] = [{**dict.fromkeys(measure.PARTS, 2 * ins), "ins": ins} for ins in a["loop"]["ins"]]
+            a["rounds"] = [{**dict.fromkeys(measure.COST_KINDS, 2 * ins), "ins": ins} for ins in a["loop"]["ins"]]
         return a
 
     def map(self, f, items, each=1):
@@ -167,7 +167,7 @@ class Toy:
 
 
 class Pile(Toy):
-    # Put and Copy leave a thing, Take is dear for each thing that is there, Name for the number of things there if it says it.
+    # Put and Copy leave a thing, Take is expensive for each thing that is there, Name for the number of things there if it says it.
     def __init__(self):
         super().__init__()
         self.schema = Schema({"component": "pile", "calls": [{"name": n, "trigger": ["person"], "args": a} for n, a in (
@@ -212,7 +212,7 @@ class Formula:
         if "tries" in program:
             loop = program.get("loop", {})
             start = loop["rounds"] if "pass" in loop else 0
-            return {"ok": True, "spent": 0, "setup": 0, "loop": nested({k: [0] for k in (*loops.TOTALS, *NAMES)}), "tries": [self.answer(t["steps"], t["loop"], 0, start) for t in program["tries"]]}
+            return {"ok": True, "spent": 0, "setup": 0, "loop": nested({k: [0] for k in (*loops.LOOP_TOTALS, *NAMES)}), "tries": [self.answer(t["steps"], t["loop"], 0, start) for t in program["tries"]]}
         return self.answer(program["steps"], program.get("loop", {"from": 0, "rounds": 1}), program.get("seed", 0))
 
     def map(self, f, items):
@@ -318,16 +318,16 @@ class LoopsTest(unittest.TestCase):
         self.assertIsNone(loops.settled({**l, "ins": list(range(31, 0, -1))}))
         for n, size in ((60, 1), (60, 7), (240, 80), (3840, 1000), (3840, 1280)):
             at = loops.looks(n)
-            turns = {**{k: [1] * n for k in loops.TOTALS}, "meters": [], "looks": at}
+            turns = {**{k: [1] * n for k in loops.LOOP_TOTALS}, "meters": [], "looks": at}
             self.assertLess(len(at), 6 * n ** 0.5)
             self.assertEqual(loops.period({**turns, "shape": [0 if t < n // 5 else t % size for t in at]}), size)
             self.assertEqual(loops.period({**turns, "shape": at}), 0)
             self.assertEqual(loops.period({**turns, "ins": [1] * (n * 4 // 5), "shape": [t % 5 for t in at]}), 5)
         never = {**l, "shape": list(range(31))}
         self.assertIsNone(loops.settled(never))
-        long = {**{k: v[1:3] * loops.LONG for k, v in l.items() if k != "paid"}, "paid": {k: v[1:3] * loops.LONG for k, v in l["paid"].items()}, "shape": range(2 * loops.LONG)}
+        long = {**{k: v[1:3] * loops.LONG_LOOP_ROUNDS for k, v in l.items() if k != "paid"}, "paid": {k: v[1:3] * loops.LONG_LOOP_ROUNDS for k, v in l["paid"].items()}, "shape": range(2 * loops.LONG_LOOP_ROUNDS)}
         self.assertEqual(loops.settled(long), [20, 4, 1e6, 1, 2, 7])
-        self.assertIsNone(loops.settled({**long, "meters": [[9 * loops.LONG - i] for i in range(2 * loops.LONG)]}))
+        self.assertIsNone(loops.settled({**long, "meters": [[9 * loops.LONG_LOOP_ROUNDS - i] for i in range(2 * loops.LONG_LOOP_ROUNDS)]}))
 
     def test_a_level_falls_when_its_highest_and_lowest_do(self):
         self.assertEqual(loops.drifts([[7, 9], [6, 8], [8, 7], [5, 6]]), [(0, 5), (-2, 6)])
@@ -530,7 +530,7 @@ class LoopsTest(unittest.TestCase):
             search, x = fresh(Formula(lambda used, turn: 5000), 1, out)
             search.judge((0,), x.before, [x.tail])
             row, _ = json.loads(out.read_text())
-            self.assertEqual((row["who"], row["call"], row["per_byte"], row["rounds"]), ("person", "Give", 500, loops.MANY))
+            self.assertEqual((row["who"], row["call"], row["per_byte"], row["rounds"]), ("person", "Give", 500, loops.LOOP_ROUNDS))
             self.assertEqual(row["program"]["steps"], x.before + x.tail)
             search.sums["written"] = 0
             search.keep(x)
@@ -546,7 +546,7 @@ class LoopsTest(unittest.TestCase):
         x, = search.ranked()["person", "Leave", 0]
         small = search.lean(x)
         self.assertNotIn("Look", json.dumps([small.before, small.tail]))
-        self.assertGreaterEqual(small.value, loops.SAME * x.value)
+        self.assertGreaterEqual(small.value, loops.SAME_RATE_SHARE * x.value)
 
     def test_a_setup_that_adds_nothing_lasting_goes(self):
         class Fades(Formula):
@@ -629,7 +629,7 @@ class LoopsTest(unittest.TestCase):
             for i in range(200):
                 search.soon(1, "first", "judge", ())
                 if late:
-                    search.soon(loops.LAST, "late", "judge", ())
+                    search.soon(loops.LAST_PRIORITY, "late", "judge", ())
             search.work(0)
             return done
         both = ran(0.5, True)
@@ -645,7 +645,7 @@ class LoopsTest(unittest.TestCase):
         search.e.map, search.until = lambda f, items, *rest: [f(i) for i in items], lambda share: None
         search.late = lambda share: not search.todo
         search.search([([], "a"), ([], "b")])
-        least, most = loops.SHARES
+        least, most = loops.UNFOLD_CAP_SHARES
         self.assertEqual(order, [(0, least), (0, "tried"), (1, least), (1, "tried"), (0, most), (0, "tried"), (1, most), (1, "tried")])
 
     def test_a_loop_gives_way_only_to_one_that_makes_do_with_its_calls(self):
@@ -677,7 +677,7 @@ class LoopsTest(unittest.TestCase):
             search.judge = lambda origin, before, tails, parent: seen.extend(json.dumps(t) for t in tails) or loops.time.sleep(2e-3)
             search.soon = lambda price, origin, what, args, kind=None: left.append((price, args[2:]))
             search.together = lambda steps: ([{"c": "Look", "a": {"p": i}, "n": 1}] for i in range(300))
-            with unittest.mock.patch.object(loops, "SLICE", slice_):
+            with unittest.mock.patch.object(loops, "COMB_SLICE_S", slice_):
                 prices = [(left[-1][0], search.comb(0, x, 1, *left.pop()[1]))[0] for _ in range(99) if left]
             return seen, prices
         (whole, one), (parts, prices) = done(99), done(1e-3)
@@ -691,10 +691,10 @@ class LoopsTest(unittest.TestCase):
         search.judge = lambda origin, before, tails, parent: seen.append(len(tails))
         search.soon = lambda price, origin, what, args, kind=None: left.append(args[2:])
         search.together = lambda steps: ([{"c": "Look", "a": {"p": i}, "n": 1}] for i in range(300))
-        with unittest.mock.patch.object(loops, "SLICE", -1):
+        with unittest.mock.patch.object(loops, "COMB_SLICE_S", -1):
             for _ in range(3):
                 search.comb(0, x, 1, *left.pop())
-        self.assertEqual(seen, [8 * loops.TRIES] * 3)
+        self.assertEqual(seen, [8 * loops.TAILS_PER_RUN] * 3)
 
     def test_a_call_shares_its_time_among_its_kinds_of_loops(self):
         search = loops.Loops(Toy(), 4e6, 9)
@@ -744,11 +744,11 @@ class LoopsTest(unittest.TestCase):
         search.until(1)
         for price, kind in ((0.1, "a"), (0.2, "a"), (9, "b")):
             search.soon(price, 0, "comb", (), kind)
-        self.assertEqual(search.turn(), (loops.EVEN, "a"))
-        search.tell("paid_for", loops.EVEN, "a", 5)
+        self.assertEqual(search.turn(), (loops.EVERY_CALL_ALIKE, "a"))
+        search.tell("paid_for", loops.EVERY_CALL_ALIKE, "a", 5)
         self.assertEqual(search.turn(), (None, "a"))
         search.tell("paid_for", None, "a", 5)
-        self.assertEqual(search.turn(), (loops.EVEN, "b"))
+        self.assertEqual(search.turn(), (loops.EVERY_CALL_ALIKE, "b"))
         search.tell("take", "b")
         self.assertEqual(sorted(search.aside), ["a"])
 
@@ -813,7 +813,7 @@ class LoopsTest(unittest.TestCase):
         self.assertIn("Point", json.dumps(tail))
         self.assertNotIn("Give", json.dumps(tail))
         self.assertTrue(best["sizes"])
-        self.assertEqual((best["measured"]["runs"], best["measured"]["misses"] / 2, len(best["seeds"])), (measure.RUNS, best["ins"], 2))
+        self.assertEqual((best["measured"]["runs"], best["measured"]["misses"] / 2, len(best["seeds"])), (measure.MEASURED_RUNS, best["ins"], 2))
 
     def test_a_loop_of_an_inner_component_becomes_one_of_this(self):
         inner = Schema({**RAW, "component": "inner", "calls": [{"name": "Put", "trigger": ["person"], "args": RAW["calls"][0]["args"][::-1]}, {"name": "Mark", "trigger": ["person"], "args": RAW["calls"][0]["args"]},
@@ -898,7 +898,7 @@ class LoopsTest(unittest.TestCase):
             got = search.turned(x, row, l)["turns"]
         ins = 16000 + 2 * 702000
         self.assertEqual({k: got[k] for k in ("notes", "what", "ins", "per_byte")}, {"notes": 2, "what": "a look at everyone", "ins": ins, "per_byte": ins / 48})
-        self.assertAlmostEqual(got["per_second"], ins / (48 / 1e7 + ins / loops.SPEED))
+        self.assertAlmostEqual(got["per_second"], ins / (48 / 1e7 + ins / loops.INSTRUCTIONS_PER_SECOND))
 
     def test_a_better_earlier_result_stays(self):
         search, x = fresh(Formula(lambda used, turn: 1))

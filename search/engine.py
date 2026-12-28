@@ -22,12 +22,23 @@ import traceback
 from pathlib import Path
 
 
-FIELDS = ["steps", "calls", "skipped", "ins", "max", "max_step", "max_at", "odd", "whole", "cut", "meters", "shape", "digest", "sent", "loop", "waited", "pass", "looks", "paid", "room"]
-COSTS = FIELDS[:10]
-SLOTS, PLACES, CELL = 1 << 16, 1 << 20, 16
+ANSWER_FIELDS = ["steps", "calls", "skipped", "ins", "max", "max_step", "max_at", "odd", "whole", "cut", "meters", "shape", "digest", "sent", "loop", "waited", "pass", "looks", "paid", "room"]
+COST_FIELDS = ANSWER_FIELDS[:10]
+SHARED_SLOTS, PLACES_PER_CALL, PLACE_BYTES = 1 << 16, 1 << 20, 16
 PR_SET_PDEATHSIG = 1
-INNER, ODD, PART, FLOOR, BESIDE = "+", 0.5, 0.1, 1e9, 4
-NOTED, CLASS, MORE = 1e8, 4, 1.05
+PART_SEPARATOR, ODD_COST_WEIGHT = "+", 0.5
+EXPENSIVE_PART_SHARE, EXPENSIVE_PART_COST, OTHER_EXPENSIVE_PARTS = 0.1, 1e9, 4
+CAUSE_COST, COST_CLASS_FACTOR = 1e8, 4
+NEGLIGIBLE_COST, USUAL_COST, LEAST_FIND_COST = 1000, 300, 2000
+CLEARLY_MORE, SLIGHTLY_MORE = 1.1, 1.05
+DEFAULT_BUDGET, UNLIMITED_BUDGET = 3e12, 1e18
+LARGEST_RUN_DIVISOR, LARGEST_BATCH_DIVISOR = 25, 10
+TRY_SLACK, STATE_SLACK = 1e7, 1e8
+SHORT_RUN_CAP, ANY_RUN_CAP = 1e9, 1e13
+COST_MARGIN, CAP_MARGIN, LOOSE_CAP_MARGIN, COST_GUESS_MARGIN = 1.1, 1.3, 1.5, 1.5
+CONFIRM_SEEDS = 1, 2
+HIGH_LEVEL_SHARE = 0.5
+PR_SET_PDEATHSIG = 1
 
 
 class Find(collections.namedtuple("Find", "cost spent text skip setup inner odd seeds at rest")):
@@ -147,8 +158,8 @@ def until(program, call):
     return {**program, "steps": [*steps[:-1], ended(steps[-1], call["max_at"])]}
 
 
-def dearest(a, odd=False):
-    calls = {**a["calls"], **{n + INNER + part: c for n, l in a.get("whole", {}).items() for part, c in l.items()}}
+def most_expensive(a, odd=False):
+    calls = {**a["calls"], **{n + PART_SEPARATOR + part: c for n, l in a.get("whole", {}).items() for part, c in l.items()}}
     if odd:
         calls = {n: c for n, c in calls.items() if c["max"] > c.get("fair", c["max"])}
     else:
@@ -158,21 +169,21 @@ def dearest(a, odd=False):
 
 def shown(costs):
     order = sorted(costs, key=lambda t: -costs[t])
-    near = [t for t in order if costs[t] >= PART * costs[order[0]]]
-    return {*near, *[t for t in order[len(near):] if costs[t] >= FLOOR][:BESIDE]}
+    near = [t for t in order if costs[t] >= EXPENSIVE_PART_SHARE * costs[order[0]]]
+    return {*near, *[t for t in order[len(near):] if costs[t] >= EXPENSIVE_PART_COST][:OTHER_EXPENSIVE_PARTS]}
 
 
 def caller(target):
-    return target.split(INNER)[0]
+    return target.split(PART_SEPARATOR)[0]
 
 
 def causes(a, made):
     out = {n: c for n, c in a["calls"].items() if n not in a.get("whole", {}) and n in made}
-    return {**out, **{n if part == n else n + INNER + part: c for n, l in a.get("whole", {}).items() for part, c in l.items()}}
+    return {**out, **{n if part == n else n + PART_SEPARATOR + part: c for n, l in a.get("whole", {}).items() for part, c in l.items()}}
 
 
 def weighed(c):
-    return [(c["fair"], c["fair_step"]), (ODD * c["max"], c["max_step"])] if "fair" in c else [(c["max"], c.get("max_step"))]
+    return [(c["fair"], c["fair_step"]), (ODD_COST_WEIGHT * c["max"], c["max_step"])] if "fair" in c else [(c["max"], c.get("max_step"))]
 
 
 def whole(a):
@@ -185,7 +196,7 @@ def shared(n):
 
 class Shared:
     def __init__(self, start=(), at=None):
-        self.at, self.values = dict.fromkeys(start) if at is None else at, shared(SLOTS)
+        self.at, self.values = dict.fromkeys(start) if at is None else at, shared(SHARED_SLOTS)
         self.lock = multiprocessing.get_context("fork").Lock()
         for i, k in enumerate(start):
             self.at[k] = i
@@ -316,7 +327,7 @@ class Engine:
         self.seen = {}
         self.journal.on.update(best=self.keep, seen=self.see)
         self.file = os.memfd_create("places")
-        os.ftruncate(self.file, len(self.schema.calls) * PLACES * CELL)
+        os.ftruncate(self.file, len(self.schema.calls) * PLACES_PER_CALL * PLACE_BYTES)
         self.places = memoryview(mmap.mmap(self.file, 0)).cast("I")
 
     @functools.cached_property
@@ -331,7 +342,7 @@ class Engine:
         self.keeper = Keeper(self.folder / "worker")
 
     def check_seeds(self):
-        if not self.ask({"steps": [], "seed": 1}, 1e9):
+        if not self.ask({"steps": [], "seed": 1}, SHORT_RUN_CAP):
             raise SystemExit(f"{self.folder / 'worker'} cannot make its component a second time, which every other seed needs")
 
     def start(self, exe):
@@ -391,7 +402,7 @@ class Engine:
         if self.until and time.time() > self.until or not self.hold(cap, limit * self.budget):
             return None
         a = {"ok": False, "spent": 0}
-        program = {"only": FIELDS, **program, "max_ins": cap}
+        program = {"only": ANSWER_FIELDS, **program, "max_ins": cap}
         try:
             if state:
                 reach = {k: v for k, v in program.items() if k != "tries"}
@@ -416,10 +427,10 @@ class Engine:
     def record(self, program, a, spent, before=(), setup=0):
         steps, own = [*before, *program["steps"]], [i for i, s in enumerate(a.get("steps", ())) if s.get("odd")]
         own = [len(before) + i for i in own] if a.get("odd", 0) == sum(a["steps"][i]["odd"] for i in own) else ()
-        for (n, odd), c in [((n, odd), c) for odd in (False, True) for n, c in dearest(a, odd).items()]:
+        for (n, odd), c in [((n, odd), c) for odd in (False, True) for n, c in most_expensive(a, odd).items()]:
             at = len(before) + c.get("max_step", 0)
-            kind = None if odd or c["max"] < NOTED or n in self.schema.build else (n, " ".join(sorted(names(steps[at - 1]))) if at else "", int(math.log(c["max"], CLASS)), lists_of(self.schema, last_call(ended(steps[at], c.get("max_at", 0)))))
-            new = kind and c["max"] > MORE * (self.seen[kind].cost if kind in self.seen else 0)
+            kind = None if odd or c["max"] < CAUSE_COST or n in self.schema.build else (n, " ".join(sorted(names(steps[at - 1]))) if at else "", int(math.log(c["max"], COST_CLASS_FACTOR)), lists_of(self.schema, last_call(ended(steps[at], c.get("max_at", 0)))))
+            new = kind and c["max"] > SLIGHTLY_MORE * (self.seen[kind].cost if kind in self.seen else 0)
             if new or n not in self.schema.build and c["max"] and self.worth((n, odd), c["max"], spent):
                 run = {"steps": steps, "digest": "none"}
                 if not any(names(s) & self.schema.outside for s in steps[:at]):
@@ -436,10 +447,10 @@ class Engine:
     def finds(self, odd=False):
         out, parts = {n: l for (n, x), l in self.best.items() if x == odd and l}, collections.defaultdict(dict)
         for n, l in out.items():
-            if INNER in n:
+            if PART_SEPARATOR in n:
                 parts[caller(n)][n] = l[0].cost
         kept = {n for costs in parts.values() for n in shown(costs)}
-        return {n: l for n, l in out.items() if INNER not in n or n in kept}
+        return {n: l for n, l in out.items() if PART_SEPARATOR not in n or n in kept}
 
     def kept(self, finds):
         l = sorted(finds, key=lambda t: -t.cost)

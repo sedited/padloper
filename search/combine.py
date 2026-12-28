@@ -5,10 +5,16 @@ import json
 import math
 import random
 
-from engine import COSTS, INNER, PART, Shared, bounds, caller, count, dearest, is_object, until
+from engine import CAP_MARGIN, COST_FIELDS, EXPENSIVE_PART_SHARE, NEGLIGIBLE_COST, PART_SEPARATOR, SLIGHTLY_MORE, TRY_SLACK, Shared, bounds, caller, count, is_object, most_expensive, until
 
-MOST, RERUN, PASS, SEEN, SOME, IDLE, GROUP, FITS, OTHERS, NEAR, MANY, PAIRS, PORTION, PAYS, SIZES, FIRST, CLIMB, WAVE = 64, 5, 5, 8, 2, 20, 3, 12, 3, 0.5, 1000, 60, 0.35, 1.05, (4, 64, 512, 2048), 2, 5, 8
-PRIOR = {"top": 0.3, "front": 0.2, "before": 0.2, "both": 0.2, "all": 0.05, "next": 0.05}
+TRIES_PER_ASK, RERUN_CAP_FACTOR = 64, 5
+VISIT_DIVISOR, IDLE_VISITS, OPEN_MONEY_SHARE = 5, 20, 0.35
+ALTERNATIVE_TARGETS, ALTERNATIVES_PER_TARGET, ALTERNATIVE_COST_SHARE = 8, 3, 0.5
+SEEN_VALUES, SAMPLED_VALUES = 8, 2
+MOVE_KEY_LENGTH, MOVE_PRIORS = 3, {"top": 0.3, "front": 0.2, "before": 0.2, "both": 0.2, "all": 0.05, "next": 0.05}
+FITTING_DRAWS, PAIRED_CHANGES, REPEATED_CALLS = 12, 60, 1000
+FORM_SIZES, FORMS_PER_CALL, SMALL_FORM_DIVISOR, GROWN_COST_SHARE = (4, 64, 512, 2048), 2, 1000, 0.5
+CLIMB_STEPS, JOBS_PER_WAVE = 5, 8
 
 
 def leaves(step):
@@ -30,7 +36,7 @@ def sizes(steps):
 
 
 def some(r, l):
-    return r.sample(l, min(SOME, len(l)))
+    return r.sample(l, min(SAMPLED_VALUES, len(l)))
 
 
 def first(v):
@@ -48,7 +54,7 @@ class Combine:
 
     def learn(self, place, rows):
         for key, gain in rows:
-            for k in {key, key[:GROUP]}:
+            for k in {key, key[:MOVE_KEY_LENGTH]}:
                 n, sum_ = self.moves.get(k, (0, 0))
                 self.moves[k] = n + 1, sum_ + gain
             self.tried.add((*place, key))
@@ -58,14 +64,14 @@ class Combine:
             self.others[target][option] = cost, steps
 
     def alternatives(self):
-        l = {t: sorted(v.values(), key=lambda x: -x[0])[:OTHERS] for t, v in self.others.items() if v}
-        top = sorted(l, key=lambda t: -l[t][0][0])[:SEEN]
+        l = {t: sorted(v.values(), key=lambda x: -x[0])[:ALTERNATIVES_PER_TARGET] for t, v in self.others.items() if v}
+        top = sorted(l, key=lambda t: -l[t][0][0])[:ALTERNATIVE_TARGETS]
         return [(t, cost, {"steps": steps, "digest": "none"}) for t in top for cost, steps in l[t]]
 
     def weight(self, key):
         n, gain = self.moves.get(key, (0, 0))
-        m, more = self.moves.get(key[:GROUP], (0, 0))
-        return (gain + (PRIOR.get(key[0], 0.1) + more) / (1 + m)) / (1 + n)
+        m, more = self.moves.get(key[:MOVE_KEY_LENGTH], (0, 0))
+        return (gain + (MOVE_PRIORS.get(key[0], 0.1) + more) / (1 + m)) / (1 + n)
 
     def values(self, r, call, a, seen):
         if a["kind"] == "choice":
@@ -81,7 +87,7 @@ class Combine:
         own = [z for s in steps for z in leaves(s)]
         calls = [c for c in sorted({z["c"] for z in own}) if c in self.calls and sum(not is_object(a) for a in self.s.calls[c]["args"]) > 1]
         counts = sizes(steps)
-        for _ in range(FITS * bool(calls)):
+        for _ in range(FITTING_DRAWS * bool(calls)):
             call = r.choice(calls)
             args = [a for a in self.s.calls[call]["args"] if not is_object(a)]
             chosen, new, put = r.sample(args, min(len(args), r.choice((2, 2, 3)))), steps, {}
@@ -180,24 +186,24 @@ class Combine:
 
         def ask(job):
             pairs, n, cap = job
-            a = self.e.ask({"steps": [], "digest": "none", "only": [*COSTS, "sent"], "tries": [{"steps": [*formed(helper, n), self.shaped(shape, n)], "digest": "none", "max_ins": int(cap)} for helper, shape in pairs]}, cap * len(pairs) + 1e7)
+            a = self.e.ask({"steps": [], "digest": "none", "only": [*COST_FIELDS, "sent"], "tries": [{"steps": [*formed(helper, n), self.shaped(shape, n)], "digest": "none", "max_ins": int(cap)} for helper, shape in pairs]}, cap * len(pairs) + TRY_SLACK)
             out = []
             for pair, t in zip(pairs, a["tries"] if a else ()):
-                calls = {**t["calls"], **{call + INNER + part: c for call, parts in t.get("whole", {}).items() for part, c in parts.items()}} if t.get("stopped") else dearest(t) if t.get("ok") else {}
+                calls = {**t["calls"], **{call + PART_SEPARATOR + part: c for call, parts in t.get("whole", {}).items() for part, c in parts.items()}} if t.get("stopped") else most_expensive(t) if t.get("ok") else {}
                 cost = max((c["max"] for target, c in calls.items() if caller(target) == pair[1][0] and c["max_step"] == (pair[0] is not None)), default=0) if t.get("ok") else 0
                 if cost:
                     out.append((pair, cost, cost / max(1, sum(s.get("sent", 0) for s in t["steps"]))))
             return out
 
-        def run(pairs, most, n=SIZES[0], cap=money / 1000):
-            cheap, dear, out = [], [], []
+        def run(pairs, most, n=FORM_SIZES[0], cap=money / SMALL_FORM_DIVISOR):
+            cheap, expensive, out = [], [], []
             for pair in pairs:
-                (dear if guess.get(text(pair), 0) > cap else cheap).append(pair)
-            jobs = [([pair], n, min(money / 8, 2 * guess[text(pair)]), min(money / 4, guess[text(pair)])) for pair in dear]
-            jobs += [(cheap[i:i + MOST], n, cap, max(4 * cap, sum(guess.get(text(pair), 0) for pair in cheap[i:i + MOST]))) for i in range(0, len(cheap), MOST)]
+                (expensive if guess.get(text(pair), 0) > cap else cheap).append(pair)
+            jobs = [([pair], n, min(money / 8, 2 * guess[text(pair)]), min(money / 4, guess[text(pair)])) for pair in expensive]
+            jobs += [(cheap[i:i + TRIES_PER_ASK], n, cap, max(4 * cap, sum(guess.get(text(pair), 0) for pair in cheap[i:i + TRIES_PER_ASK]))) for i in range(0, len(cheap), TRIES_PER_ASK)]
             while jobs:
                 wave, left = [], most - paid()
-                while jobs and len(wave) < WAVE:
+                while jobs and len(wave) < JOBS_PER_WAVE:
                     *job, price = jobs.pop(0)
                     if price <= left:
                         left -= price
@@ -218,23 +224,23 @@ class Combine:
         def climb(row, most):
             pair, cost, at = row
             end = paid() + (most - paid()) / 2
-            for _ in range(CLIMB):
+            for _ in range(CLIMB_STEPS):
                 ways = list(nearby(pair))
                 r.shuffle(ways)
                 ways.sort(key=lambda x: -known.get((pair[1][0], json.dumps(x[0])), 0))
                 guess.update((text(way), cost * max(1, more)) for _, more, way in ways)
                 best = max(run([way for *_, way in ways], end), key=lambda x: x[2], default=(pair, 0, 0))
-                if best[2] < PAYS * at:
+                if best[2] < SLIGHTLY_MORE * at:
                     break
                 pair, cost, at = best
             return pair, cost, at
 
         def grow(rows, most):
-            last, now, before = {text(pair): cost for pair, cost, _ in rows}, [pair for pair, *_ in rows], SIZES[0]
-            for n in SIZES[1:]:
+            last, now, before = {text(pair): cost for pair, cost, _ in rows}, [pair for pair, *_ in rows], FORM_SIZES[0]
+            for n in FORM_SIZES[1:]:
                 guess.update((text(pair), last[text(pair)] * n / before) for pair in now)
                 got = {text(pair): cost for pair, cost, _ in run(now, most, n, 0)}
-                now = [pair for pair in now if got.get(text(pair), 0) >= NEAR * guess[text(pair)]]
+                now = [pair for pair in now if got.get(text(pair), 0) >= GROWN_COST_SHARE * guess[text(pair)]]
                 last.update((k, max(v, last[k])) for k, v in got.items())
                 before = n
             return max(last.values(), default=0)
@@ -248,9 +254,9 @@ class Combine:
             for call in dict.fromkeys(call for call, *_ in shapes):
                 for at in (2, 1):
                     usual, best = max((x[at] for x in plain if x[0][1][0] == call), default=0), {}
-                    for x in sorted((x for x in rows if x[0][1][0] == call and x[at] > PAYS * usual), key=lambda x: x[at]):
+                    for x in sorted((x for x in rows if x[0][1][0] == call and x[at] > SLIGHTLY_MORE * usual), key=lambda x: x[at]):
                         best[json.dumps(x[0][1] if x[0][0] and x[0][0][0] is None else x[0])] = x
-                    chosen += [(i, x) for i, x in enumerate(sorted(best.values(), key=lambda x: -x[at])[:FIRST])]
+                    chosen += [(i, x) for i, x in enumerate(sorted(best.values(), key=lambda x: -x[at])[:FORMS_PER_CALL])]
             chosen = {text(x[0]): x for _, x in sorted(chosen, key=lambda t: t[0])}
             top = grow(list(chosen.values()), most)
             made = {text(x[0]): x for x in (climb(row, most) for row in chosen.values())}
@@ -267,16 +273,16 @@ class Combine:
             if base := change and alone.get(json.dumps((call, along, {}))):
                 key = call, json.dumps(change)
                 grown[key] = max(grown.get(key, 1), cost / base)
-        fine, uses = [x[0][1] for x in plain if x[1] <= money / 1000], {call: {of for _, of, _ in self.s.objects[call]} for call in self.calls}
+        fine, uses = [x[0][1] for x in plain if x[1] <= money / SMALL_FORM_DIVISOR], {call: {of for _, of, _ in self.s.objects[call]} for call in self.calls}
         larger(run(mixed([(helper, shape) for helper, of in self.helpers(r) for shape in fine if of is None or of in uses[shape[0]] and not shape[2]]), 0.4 * money), 0.65 * money)
-        pairs, dear = [], set()
+        pairs, expensive = [], set()
         for (_, (call, along, change)), cost, _ in plain:
             for both in self.doubled(call) if not change else ():
                 l = [alone.get(json.dumps((call, along, {name: v})), 0) for name, v in both.items()]
                 cost = l[0] * l[1] / alone[json.dumps((call, along, {}))]
-                twice = cost > money / 1000 and ((call, json.dumps(both)) in dear or cost <= 2 * max(l))
+                twice = cost > money / SMALL_FORM_DIVISOR and ((call, json.dumps(both)) in expensive or cost <= 2 * max(l))
                 if cost and not twice:
-                    dear.add((call, json.dumps(both)))
+                    expensive.add((call, json.dumps(both)))
                     pairs.append((None, (call, along, both)))
                     guess[text(pairs[-1])] = cost
         larger(run(mixed(pairs), 0.9 * money), money)
@@ -325,7 +331,7 @@ class Combine:
         for key, change in self.everywhere(r, steps, seen):
             yield ("all", *key), change(steps)
         both = [(x, y) for x in modes if len(x[0]) > 1 for y in options]
-        for (key, new), (own, change) in r.sample(both, min(PAIRS, len(both))):
+        for (key, new), (own, change) in r.sample(both, min(PAIRED_CHANGES, len(both))):
             yield ("both", " ".join(key[:2]), " ".join(own[:2]), key[2], own[2]), [new, *change(steps)]
 
     def late(self, r, last, finds, seen):
@@ -357,7 +363,7 @@ class Combine:
             for z in (z for s in g.program["steps"] for z in leaves(s)):
                 for k, v in z["a"].items():
                     v = first(v)
-                    if not isinstance(v, dict) and v not in seen[z["c"], k] and len(seen[z["c"], k]) < SEEN:
+                    if not isinstance(v, dict) and v not in seen[z["c"], k] and len(seen[z["c"], k]) < SEEN_VALUES:
                         seen[z["c"], k].append(v)
         return seen
 
@@ -373,27 +379,27 @@ class Combine:
     def visit(self, r, f, finds, share, money):
         steps, seen = self.steps(f), self.usual(finds)
         end, counts = len(steps) - 1, [count(z) for z in steps]
-        full = counts.index(max(counts)) + 1 if max(counts) > MANY else 0
+        full = counts.index(max(counts)) + 1 if max(counts) > REPEATED_CALLS else 0
         own = {0: f.spent, full: f.spent if not full else f.cost + f.spent / 10, end: min(f.spent, f.cost * counts[-1])}
-        places = [k for k, v in sorted(own.items()) if k <= end and (k or 1.3 * v < share)] or [end]
+        places = [k for k, v in sorted(own.items()) if k <= end and (k or CAP_MARGIN * v < share)] or [end]
         at = places[0] if r.random() < 0.5 else r.choice(places)
-        cap, state = int(1.3 * own[at] + 1e7), ("edits", json.dumps(steps[:at]))
-        reach = 1.3 * f.spent * (at > 0 and not self.e.keeper.has(state))
-        if reach > money / RERUN / 2:
+        cap, state = int(CAP_MARGIN * own[at] + TRY_SLACK), ("edits", json.dumps(steps[:at]))
+        reach = CAP_MARGIN * f.spent * (at > 0 and not self.e.keeper.has(state))
+        if reach > money / RERUN_CAP_FACTOR / 2:
             return False
         share = max(share, reach)
         rows = self.late(r, steps[-1], finds, seen) if at == end and end else self.early(r, steps[at:], seen)
         rows = sorted(((key, tail) for key, tail in rows if (f.text, at, key) not in self.tried), key=lambda t: (-self.weight(t[0]), r.random()))
-        rows = rows[:min(MOST, int(share / cap))]
-        rows = rows[:max(0, int((money - self.sums["paid"] - reach) / cap - RERUN))]
+        rows = rows[:min(TRIES_PER_ASK, int(share / cap))]
+        rows = rows[:max(0, int((money - self.sums["paid"] - reach) / cap - RERUN_CAP_FACTOR))]
         cost = reach + cap * len(rows)
-        if not rows or not self.reserve(cost, money - RERUN * cap):
+        if not rows or not self.reserve(cost, money - RERUN_CAP_FACTOR * cap):
             return False
         best, spent = {n: l[0].cost for n, l in self.e.finds().items()}, 0
 
         def ask(tails, cap):
             nonlocal spent
-            a = self.e.ask({"steps": steps[:at], "digest": "none", "only": COSTS, "tries": [{**tail, "digest": "none", "max_ins": int(cap)} for tail in tails]}, reach + cap * len(tails) + 1e7, state=state)
+            a = self.e.ask({"steps": steps[:at], "digest": "none", "only": COST_FIELDS, "tries": [{**tail, "digest": "none", "max_ins": int(cap)} for tail in tails]}, reach + cap * len(tails) + TRY_SLACK, state=state)
             spent += a["spent"] if a else 0
             return a if a and not a.get("stopped") else None
 
@@ -401,13 +407,13 @@ class Combine:
         gains, again = [(key, 0) for key, _ in rows], []
         if a:
             for i, ((key, tail), t) in enumerate(zip(rows, a["tries"])):
-                rise = self.ratio(best, dearest(t)) if t.get("ok") else 0
+                rise = self.ratio(best, most_expensive(t)) if t.get("ok") else 0
                 if key[0] == "own" and key[2] in self.options[key[1]] and t.get("ok"):
-                    for n, c in dearest(t).items():
-                        if n in best and c["max"] >= NEAR * best[n] and c["max"] > self.others[n].get(key[1:], (0,))[0]:
+                    for n, c in most_expensive(t).items():
+                        if n in best and c["max"] >= ALTERNATIVE_COST_SHARE * best[n] and c["max"] > self.others[n].get(key[1:], (0,))[0]:
                             self.e.journal.tell("other", n, key[1:], c["max"], [*steps[:at], *tail])
                 if t.get("cut"):
-                    inner = {n + INNER + p: c for n, l in t.get("whole", {}).items() for p, c in l.items()}
+                    inner = {n + PART_SEPARATOR + p: c for n, l in t.get("whole", {}).items() for p, c in l.items()}
                     far = self.ratio(best, {n: c for n, c in {**t["calls"], **inner}.items() if [c["max_step"], c["max_at"]] == t["cut"]})
                     rise = max(rise, far)
                     if far > 0.7:
@@ -415,33 +421,33 @@ class Combine:
                 gains[i] = key, max(0, min(1, math.log10(rise))) if rise else 0
         self.sums.add("paid", spent - cost)
         for _, _, tail in sorted(again, reverse=True)[:1]:
-            if self.reserve(RERUN * cap, money, True):
+            if self.reserve(RERUN_CAP_FACTOR * cap, money, True):
                 spent = 0
-                ask([tail], RERUN * cap)
-                self.sums.add("paid", spent - RERUN * cap)
+                ask([tail], RERUN_CAP_FACTOR * cap)
+                self.sums.add("paid", spent - RERUN_CAP_FACTOR * cap)
         self.sums.add("tries", len(rows))
         self.sums.add("better", sum(g > 0.02 for _, g in gains))
         self.e.journal.read()
-        dear = PART * max(best.values())
-        if any(l[0].cost > PAYS * max(dear, best.get(n, 0)) for n, l in self.e.finds().items()):
+        least_cost = EXPENSIVE_PART_SHARE * max(best.values())
+        if any(l[0].cost > SLIGHTLY_MORE * max(least_cost, best.get(n, 0)) for n, l in self.e.finds().items()):
             with self.sums.lock:
-                self.sums["open"] = max(self.sums["open"], self.sums["paid"] + money * PORTION)
+                self.sums["open"] = max(self.sums["open"], self.sums["paid"] + money * OPEN_MONEY_SHARE)
         self.e.journal.tell("edits", (f.text, at), gains)
         return True
 
     def work(self, money):
-        idle, self.sums["open"] = 0, max(self.sums["open"], money * PORTION)
-        while idle < IDLE:
+        idle, self.sums["open"] = 0, max(self.sums["open"], money * OPEN_MONEY_SHARE)
+        while idle < IDLE_VISITS:
             with self.sums.lock:
                 self.sums["turn"] += 1
                 turn = int(self.sums["turn"])
             r = random.Random(f"combine/{self.seed}/{turn}")
             self.e.journal.read()
-            found = {t: l for t, l in self.e.finds().items() if l[0].cost > 1000 and l[0].at}
+            found = {t: l for t, l in self.e.finds().items() if l[0].cost > NEGLIGIBLE_COST and l[0].at}
             if not found:
                 return
             order = sorted(found, key=lambda t: found[t][0].spent)
             worth = [(found[t][0].cost / found[t][0].spent ** 0.5) ** 0.7 for t in order]
             target = max(order, key=lambda t: worth[order.index(t)]) if turn == 1 else r.choices(order, worth)[0]
             f = min((f for f in found[target] if f.cost > 0.9 * found[target][0].cost), key=lambda f: f.spent)
-            idle = 0 if self.visit(r, f, list({l[0].text + str(l[0].at): l[0] for l in found.values()}.values()), money / PASS / 2, money) else idle + 1
+            idle = 0 if self.visit(r, f, list({l[0].text + str(l[0].at): l[0] for l in found.values()}.values()), money / VISIT_DIVISOR / 2, money) else idle + 1

@@ -8,17 +8,25 @@ import math
 import random
 import types
 
-from engine import bounds, is_object, whole
+from engine import COST_GUESS_MARGIN, LOOSE_CAP_MARGIN, NEGLIGIBLE_COST, SHORT_RUN_CAP, STATE_SLACK, TRY_SLACK, bounds, is_object, whole
 
-ROWS = ((1, 0, 0), (0, 1, 0), 0)
-COLUMNS = ((1, 0, 0), (0, 1, 0), 1)
-SHUFFLED = [("shuffle", k, 0) for k in range(2)]
-ORDERS = [ROWS, COLUMNS, *SHUFFLED]
-WRITTEN, HOWS = 20000, ("outer", "inner", "both")
-BATCH, STAGES, NICHES, DOUBLINGS, NEW, ALIKE, CHEAP, SMALL, PART, SLOWS = 64, (1, 8), 6, 20, 0.04, 0.95, 0.1, 1e7, 8, 0.9
-LEARN, STATE, ON, MUCH, DEARER, FULLER, SEEN, ROUNDS, FEW, LARGE = 0.015, 0.039, 0.03, 3e12, 4, 1.2, 0.05, 2, 8, 3e9
-TIED, TIES = 0.03, 2
-SIZES = 8, 16, 37, 61
+ROW_ORDER = ((1, 0, 0), (0, 1, 0), 0)
+COLUMN_ORDER = ((1, 0, 0), (0, 1, 0), 1)
+SHUFFLED_ORDERS = [("shuffle", k, 0) for k in range(2)]
+FILL_ORDERS = [ROW_ORDER, COLUMN_ORDER, *SHUFFLED_ORDERS]
+WRITTEN_OUT_CALLS, NUMBERING_WAYS = 20000, ("outer", "inner", "both")
+LEARN_SHARE, LEARN_BUDGET_CAP, STATE_SHARE, FURTHER_SHARE, FILL_ROUNDS = 0.015, 3e12, 0.039, 0.03, 2
+PHASES_PER_BATCH, PHASES_BEHIND_STATE, PHASES_PER_KIND = 64, 8, 6
+CAP_STAGES, PHASE_TRY_COST, ROUND_DOUBLINGS = (1, 8), 1e7, 20
+NEW_LEVEL_GAIN, NOTICED_LEVEL, NEARLY_FULL_LEVEL = 0.04, 0.05, 0.9
+SLIGHT_LEVEL_GAIN = NEW_LEVEL_GAIN / 5
+FULLER_FACTOR, MUCH_FULLER_FACTOR, SLOWED_RATE_SHARE, EQUAL_FILL_SHARE = 1.2, 1.5, 0.9, 0.9
+TIDIED_WORTH_SHARE, WORTH_TOLERANCE = 0.95, 0.01
+CHEAP_COST_SHARE, DISTINCT_COST_FACTOR = 0.1, 4
+STATE_CAP_MARGIN, CALL_OVERHEAD = 1.2, 1000
+SMALL_COPY_DIVISOR, SMALL_ROUNDS, SMALL_STATE_COST, LARGE_STATE_COST = 8, 8, 1e8, 3e9
+TIED_SHARE, TIED_WAYS, TIED_STATE_DIVISOR, TIED_RUN_DIVISOR = 0.03, 2, 200, 1000
+PROBED_SIZES = 8, 16, 37, 61
 
 
 def shapes(schema):
@@ -45,7 +53,7 @@ def shapes(schema):
     return out
 
 
-def dearest(schema, a):
+def most_expensive(schema, a):
     return max((c["max"] for n, c in a["calls"].items() if n not in schema.build), default=0)
 
 
@@ -126,7 +134,7 @@ class Way:
         first = phases[0]
         self.corners = [(first["rounds"], first["inner"])]
         even = round(math.prod(self.corners[0]) ** 0.5)
-        if crossed(engine.schema, first) and even <= min(self.most(first, how) for how in HOWS[:2]) and max(self.corners[0]) > 2 * even:
+        if crossed(engine.schema, first) and even <= min(self.most(first, how) for how in NUMBERING_WAYS[:2]) and max(self.corners[0]) > 2 * even:
             self.corners.append((even, even))
 
     def most(self, phase, how):
@@ -136,21 +144,21 @@ class Way:
         part = n[0] * n[1] / math.prod(self.corners[0])
         return [{**p, "rounds": max(1, round(p["rounds"] * part))} if i else {**p, "rounds": n[0], "inner": n[1]} for i, p in enumerate(self.phases)]
 
-    def program(self, n, order=ROWS):
+    def program(self, n, order=ROW_ORDER):
         used, before, body = {}, [], []
         for p in self.sized(n):
             now, alone = reach(self.e, p, p["rounds"], used), len(p["parts"]) == 1 and p["inner"] > 1
             before += defined(self.e, p, used, now)
             body.append(stretch(self.e, p, 0, p["rounds"], used, alone and order[2] and order[0] != "shuffle", 0))
             if order[0] == "shuffle":
-                if alone and p["rounds"] * p["inner"] <= WRITTEN:
+                if alone and p["rounds"] * p["inner"] <= WRITTEN_OUT_CALLS:
                     body += written([body.pop()], order[1])
                 elif not alone:
                     body[-1] = stretch(self.e, p, 0, p["rounds"], used, False, order[1] + 1)
             used = now
         return before, body, used
 
-    def steps(self, n, order=ROWS):
+    def steps(self, n, order=ROW_ORDER):
         return self.program(n, order)[:2]
 
     def holds(self, n):
@@ -188,12 +196,12 @@ class Climb:
                 return None
             by = r.choice([1, *[v for v in args.values() if isinstance(v, int) and v > 1]])
             n = {"n": r.choice([1, a["max_len"]])} if a["kind"] == "list" else {}
-            return {"how": r.choice(HOWS), "by": by, "new": int(r.random() < 0.7), **n} if n or r.random() < 0.75 else 0
+            return {"how": r.choice(NUMBERING_WAYS), "by": by, "new": int(r.random() < 0.7), **n} if n or r.random() < 0.75 else 0
         lo, hi = bounds(a)
         if a["kind"] == "list":
             return None
         if a["kind"] == "int" and r.random() < 0.2:
-            return {"how": r.choice(HOWS), "by": 1}
+            return {"how": r.choice(NUMBERING_WAYS), "by": 1}
         return r.randint(lo, hi) if a.get("options") else r.choice([lo, hi, r.choice([v for v in self.numbers if lo <= v <= hi] or [hi])])
 
     def part(self):
@@ -228,7 +236,7 @@ class Climb:
             part[0] = 1
             for v in part[2].values():
                 if isinstance(v, dict):
-                    v["how"] = self.r.choice(HOWS[1:])
+                    v["how"] = self.r.choice(NUMBERING_WAYS[1:])
         phase["inner"] = phase["rounds"]
         still = [(args, a["name"]) for _, call, args in phase["parts"] for a in self.s.calls[call]["args"] if a["kind"] == "id" and not isinstance(args.get(a["name"]), dict)]
         if still and self.r.random() < 0.6:
@@ -280,7 +288,7 @@ class Climb:
     def ask(self, phases, cap):
         tries = []
         for p in phases:
-            marks = sorted({n for n in (*(m << k for k in range(DOUBLINGS) for m in (2, 3)), 1, *(max(1, v // p["inner"]) for v in self.s.maxima.values())) if n < 1 << DOUBLINGS})
+            marks = sorted({n for n in (*(m << k for k in range(ROUND_DOUBLINGS) for m in (2, 3)), 1, *(max(1, v // p["inner"]) for v in self.s.maxima.values())) if n < 1 << ROUND_DOUBLINGS})
             steps, at, now, turns = [], {}, dict(self.used), [*(1 << k for k in range(p["inner"].bit_length()) if 1 << k < p["inner"]), p["inner"]]
             parts = [(0, 1, x) for x in zip([0, *turns], turns)] + [(a, b, None) for a, b in zip(marks, marks[1:])]
             for a, b, x in parts:
@@ -290,7 +298,7 @@ class Climb:
                 steps.append(stretch(self.e, p, a, b - a, self.used, turns=x))
             tries.append((at, {"steps": steps, "digest": "none", "max_ins": int(cap)}))
         if self.before:
-            a = whole(self.e.ask({"steps": self.before, "digest": "none", "tries": [t for _, t in tries]}, 1.2 * self.cost + 1.5 * cap * len(tries), state=named(self.before)))
+            a = whole(self.e.ask({"steps": self.before, "digest": "none", "tries": [t for _, t in tries]}, STATE_CAP_MARGIN * self.cost + LOOSE_CAP_MARGIN * cap * len(tries), state=named(self.before)))
             answers = a["tries"] if a else [None] * len(tries)
         else:
             answers = [self.e.ask(t, cap) for _, t in tries]
@@ -298,7 +306,7 @@ class Climb:
 
     def points(self, phase, at, t):
         out, cost, rate, steps = [], 0, sum(phase["inner"] if level else 1 for level, *_ in phase["parts"]), t["steps"]
-        weight = [s["ins"] + 1000 * (s["calls"] + s["skipped"]) for s in steps]
+        weight = [s["ins"] + CALL_OVERHEAD * (s["calls"] + s["skipped"]) for s in steps]
         per = t["spent"] / max(1, sum(weight))
         for i, s in enumerate(steps):
             cost += weight[i] * per
@@ -335,9 +343,9 @@ class Climb:
             top = dict.fromkeys(v, 1)
             for m in steady if n0 else ():
                 was = (before[m] - self.full[m]) / n0
-                if by[m] < SLOWS * was:
+                if by[m] < SLOWED_RATE_SHARE * was:
                     top[m] = min(1, ((v[m] + before[m]) * was - (before[m] + self.full[m]) * by[m]) / 2 / (was - by[m]))
-                    top[m] = 1 if top[m] > SLOWS else top[m]
+                    top[m] = 1 if top[m] > NEARLY_FULL_LEVEL else top[m]
             need = min([(1 - v[m]) / by[m] for m in steady if v[m] < 1 and top[m] == 1 and not (n < 1 and abs(n + (1 - v[m]) / by[m] - 1) < 0.2)], default=max([1 - n, 0, *(2 * (top[m] - v[m]) / by[m] for m in steady if top[m] < 1)]))
             need = need if cost + need * each <= self.most else max(0, self.most / 4 - cost) / each
             need = min(need, max(0, self.meets(phase) - n)) if n < self.meets(phase) else need
@@ -382,7 +390,7 @@ class Climb:
             for k, t in sorted(l.items(), key=lambda t: -t[1][0]):
                 kind = self.kind(t[1])
                 seen[kind] += 1
-                if seen[kind] <= NICHES:
+                if seen[kind] <= PHASES_PER_KIND:
                     self.table[m][k] = t
 
     def best(self, n):
@@ -400,16 +408,16 @@ class Climb:
         crossed = [(a["hi"] + 1, {**base, a["name"]: {"how": "inner", "by": 1, "new": 1}}) for a in args if a["kind"] == "id" and any(b["kind"] == "id" and b["of"] != a["of"] for b in args)]
         return [{"parts": [[int(n > 1), call, x]], "inner": n} for n, x in [(1, base), *((1, x) for x in others), *crossed]]
 
-    def climb(self, money, seeds=(), stages=STAGES, turns=0):
-        turns = turns or max(8, min(64, int(money / len(stages) / BATCH / SMALL)))
-        unit = money / len(stages) / BATCH / turns / stages[0]
+    def climb(self, money, seeds=(), stages=CAP_STAGES, turns=0):
+        turns = turns or max(8, min(64, int(money / len(stages) / PHASES_PER_BATCH / PHASE_TRY_COST)))
+        unit = money / len(stages) / PHASES_PER_BATCH / turns / stages[0]
         ways = [(p, q) for n in self.calls for i, p in enumerate(self.simple(n)) for k, q in enumerate(self.shapes) if not k or (not i or p["inner"] > 1) and self.s.owned & {of for _, of, _ in self.s.objects[n]}]
         seeds = [*seeds, *({**p, "shape": self.shapes[0]} for _, p in meetings(self.e, self.used)), *({**copy.deepcopy(p), "shape": q} for p, q in ways if q != self.shapes[0] or not self.best(1))]
         for k in stages:
-            end, first, left = self.e.spent + money / len(stages), [*seeds, *self.best(32)], BATCH * turns * 4 * stages[0] // k
-            seeds, self.cap, fit = (), unit * k, FEW if self.before else BATCH
+            end, first, left = self.e.spent + money / len(stages), [*seeds, *self.best(32)], PHASES_PER_BATCH * turns * 4 * stages[0] // k
+            seeds, self.cap, fit = (), unit * k, PHASES_BEHIND_STATE if self.before else PHASES_PER_BATCH
             while left > 0 and self.e.spent < end:
-                many, spent = min(BATCH, left, max(8, BATCH * turns * stages[0] // k), fit), self.e.spent
+                many, spent = min(PHASES_PER_BATCH, left, max(8, PHASES_PER_BATCH * turns * stages[0] // k), fit), self.e.spent
                 known = [list(l.values()) for l in self.table.values() if l]
                 more = [self.child(self.r.choice(self.r.choice(known))[1]) if known and self.r.random() < 0.85 else self.start() for _ in range(max(0, many - len(first)))]
                 self.tell((first + more)[:many], self.cap)
@@ -453,13 +461,13 @@ class Climb:
             for w in ways + other:
                 p = self.plain(copy.deepcopy(w))
                 t = rated(p, cap) if self.kind(p) == self.kind(phase) else None
-                if t and t[0] >= ALIKE ** 2 * first[0] and self.merit(t[3], t[2]) > (self.merit(value[3], value[2]) + NEW / 5 if w in other else self.merit(first[3], first[2]) - NEW / (2 if len(p["parts"]) < len(phase["parts"]) else 5)):
+                if t and t[0] >= TIDIED_WORTH_SHARE ** 2 * first[0] and self.merit(t[3], t[2]) > (self.merit(value[3], value[2]) + SLIGHT_LEVEL_GAIN if w in other else self.merit(first[3], first[2]) - NEW_LEVEL_GAIN / (2 if len(p["parts"]) < len(phase["parts"]) else 5)):
                     value = t
                     break
             else:
                 break
         value = value and rated(value[1], self.cap)
-        return value if value and old and value[0] > ALIKE ** 2 * old[0] else old
+        return value if value and old and value[0] > TIDIED_WORTH_SHARE ** 2 * old[0] else old
 
     def ways(self, many=4):
         jobs = {}
@@ -477,8 +485,8 @@ class Climb:
             new, cost, i = max((round(self.worth({m: max(0, x - top[m]) for m, x in v.items()}), 2), -cost, i) for i, (_, cost, v, _) in enumerate(ways))
             way = ways.pop(i)
             most = self.worth(way[2]) if not out else self.worth(out[0][2])
-            cheap = out and self.worth(way[2]) > most / 2 and way[1] < CHEAP * min(t[1] for t in out)
-            if cheap or new >= NEW and way[1] <= self.most * new / most:
+            cheap = out and self.worth(way[2]) > most / 2 and way[1] < CHEAP_COST_SHARE * min(t[1] for t in out)
+            if cheap or new >= NEW_LEVEL_GAIN and way[1] <= self.most * new / most:
                 out.append(way)
                 top = {m: max(top[m], x) for m, x in way[2].items()}
         return out
@@ -487,7 +495,7 @@ class Climb:
         return json.dumps([phase["shape"], crossed(self.s, phase)])
 
     def merit(self, v, cost):
-        return self.worth(v) - NEW / 3 * math.log2(self.cost + cost)
+        return self.worth(v) - NEW_LEVEL_GAIN / 3 * math.log2(self.cost + cost)
 
     def others(self, ways):
         kinds, most = collections.defaultdict(list), max((self.worth(v) for *_, v, _ in ways), default=0)
@@ -502,7 +510,7 @@ class Climb:
 
 
 def room(e, run, hi):
-    x, y, *more = ((n, run(n)) for n in SIZES)
+    x, y, *more = ((n, run(n)) for n in PROBED_SIZES)
     if not x[1] or not y[1]:
         return 0, 0
     (n, x), (k, y), tops = x, y, []
@@ -539,7 +547,7 @@ class Groups:
     def known(self, n):
         return self.cost.get(n, 0)
 
-    def steps(self, n, order=ROWS, level=None):
+    def steps(self, n, order=ROW_ORDER, level=None):
         (x, y), out = n, []
         level = self.fit(y) if level is None else level
         swap = order[2] and order[0] != "shuffle"
@@ -637,7 +645,7 @@ def linkers(e):
 def single(e, phase, shape, rounds, more=()):
     phase, steps = {**phase, "shape": shape}, []
     now = reach(e, phase, rounds, {})
-    return {"steps": [*defined(e, phase, {}, now), stretch(e, phase, 0, rounds, {})], "digest": "none", **({"tries": [{"steps": [p], "digest": "none", "max_ins": int(1e9)} for p in more]} if more else {})}
+    return {"steps": [*defined(e, phase, {}, now), stretch(e, phase, 0, rounds, {})], "digest": "none", **({"tries": [{"steps": [p], "digest": "none", "max_ins": int(SHORT_RUN_CAP)} for p in more]} if more else {})}
 
 
 def largest(e, phase, all_shapes):
@@ -697,12 +705,12 @@ def price(e, phases, all_shapes, probes):
         for m, x in e.schema.maxima.items():
             if a["meters"][m] > most.get(m, (0,))[0]:
                 most[m] = a["meters"][m], i, k
-            z = max((dearest(e.schema, t) for t in (a, *a["tries"]) if t.get("ok") and not t.get("stopped")), default=0) * x / a["meters"][m] if a["meters"][m] else 0
+            z = max((most_expensive(e.schema, t) for t in (a, *a["tries"]) if t.get("ok") and not t.get("stopped")), default=0) * x / a["meters"][m] if a["meters"][m] else 0
             if z > top.get((m, k), (0,))[0]:
                 top[m, k] = z, i
     out = {}
-    dear = {(i, k) for (_, k), (_, i) in top.items()}
-    for i, k in sorted(dear | {(i, k) for m, (x, i, k) in most.items() if x > max(use[job][0][m] for job in dear) / SLOWS}):
+    expensive = {(i, k) for (_, k), (_, i) in top.items()}
+    for i, k in sorted(expensive | {(i, k) for m, (x, i, k) in most.items() if x > max(use[job][0][m] for job in expensive) / EQUAL_FILL_SHARE}):
         u, spent = use[i, k]
         t = min((j for j in range(len(all_shapes)) if (j, k) in use and all(abs(use[j, k][0][q] - u[q]) <= 0.001 * u[q] for q in u)), key=lambda j: use[j, k][1])
         part = use[t, k][1] / spent
@@ -731,7 +739,7 @@ def named(steps):
 
 
 def filled(e, way, part=1, over=3):
-    (x, y), cap = way.corners[0], over * way.cost / part + 1e8
+    (x, y), cap = way.corners[0], over * way.cost / part + STATE_SLACK
     before, body, used = way.program((max(1, x // part), y if x >= part else max(1, x * y // part)))
     a = whole(e.ask({"steps": before + body, "digest": "none", "tries": [{"steps": [], "digest": "none"}]}, cap, state=named(before + body)))
     way.seen = a["meters"] if a and part == 1 else way.seen
@@ -753,20 +761,20 @@ def named_by(schema, shape):
 
 
 def alike(x, y, more=2):
-    return all(v <= more * max(SEEN, y.levels[m]) and y.levels[m] <= 2 * max(SEEN, v) for m, v in x.levels.items())
+    return all(v <= more * max(NOTICED_LEVEL, y.levels[m]) and y.levels[m] <= 2 * max(NOTICED_LEVEL, v) for m, v in x.levels.items())
 
 
 def different(ways, most):
     out = []
     for w in sorted(ways, key=lambda w: w.cost):
-        if not any(alike(w, f, FULLER) and (w.cost < DEARER * f.cost or w.cost > most) for f in out):
+        if not any(alike(w, f, FULLER_FACTOR) and (w.cost < DISTINCT_COST_FACTOR * f.cost or w.cost > most) for f in out):
             out.append(w)
     return out
 
 
 def cheaper(e, ways, climb, most):
-    dear = [f for f in ways if f.cost > most and f.phases[0]["shape"] and not any(alike(f, g) and g.cost < f.cost / DEARER for g in ways)]
-    few = [(f, Way(e, [{**p, "shape": q} for p in f.phases], f.cost / DEARER)) for f in dear for q in climb.shapes if q != f.phases[0]["shape"]]
+    expensive = [f for f in ways if f.cost > most and f.phases[0]["shape"] and not any(alike(f, g) and g.cost < f.cost / DISTINCT_COST_FACTOR for g in ways)]
+    few = [(f, Way(e, [{**p, "shape": q} for p in f.phases], f.cost / DISTINCT_COST_FACTOR)) for f in expensive for q in climb.shapes if q != f.phases[0]["shape"]]
     out = []
     for (f, w), a in zip(few, e.map(lambda t: filled(e, t[1], over=1), few)):
         if a:
@@ -797,7 +805,7 @@ def turned(e, ways, climb, money):
         return sorted(out, key=lambda w: w.cost)
 
     small = []
-    for w in tried(more, PART, money / 2):
+    for w in tried(more, SMALL_COPY_DIVISOR, money / 2):
         if not any(alike(w, f) for f in small) and any(x > 2 * w.old[m] for m, x in w.levels.items()):
             small.append(w)
     return tried(small, 1, money / 2)
@@ -809,10 +817,10 @@ def heavier(e, ways, climb, shapes):
         return []
     phase, out = full.phases[0], []
     side = "rounds" if any(reach(e, phase, 2, {})[k] > n for k, n in reach(e, phase, 1, {}).items() if k in e.schema.owned) else "inner"
-    few = [Way(e, [{**phase, "shape": q, side: min(FEW, phase[side])}], full.cost / 3) for q in shapes if q != phase["shape"]]
+    few = [Way(e, [{**phase, "shape": q, side: min(SMALL_ROUNDS, phase[side])}], full.cost / 3) for q in shapes if q != phase["shape"]]
     for w, a in zip(few, e.map(lambda w: filled(e, w), few)):
         many = int(full.cost * w.phases[0][side] / a[3]) if a else 0
-        if FEW < many < phase[side]:
+        if SMALL_ROUNDS < many < phase[side]:
             out.append(Way(e, [{**w.phases[0], side: min(many, phase[side] // 2)}], full.cost))
             out[-1].corners, out[-1].levels = out[-1].corners[:1], climb.levels(a[2])
     return out
@@ -859,18 +867,18 @@ def meet(e, job, only=None, least=1e7):
     marks = {id(p): [*(1 << k for k in range(p["rounds"].bit_length()) if 1 << k < p["rounds"]), p["rounds"]] for _, p in rows}
     for _, p in rows:
         tries.append({"steps": [stretch(e, p, x, y - x, used) for x, y in zip([0, *marks[id(p)]], marks[id(p)])], "digest": "none", "max_ins": int(price + least)})
-    a = whole(e.ask({"steps": before, "digest": "none", "tries": tries}, 1.2 * price + 2 * (price + least) * len(tries), state=named(before))) if tries else None
+    a = whole(e.ask({"steps": before, "digest": "none", "tries": tries}, STATE_CAP_MARGIN * price + 2 * (price + least) * len(tries), state=named(before))) if tries else None
     out = []
     for (name, p), t in zip(rows, a["tries"] if a else ()):
         done = 0
         for z, n in list(zip(t.get("steps", ()), marks[id(p)]))[:-1 if t.get("stopped") else None]:
-            done += z["ins"] + 1000 * (z["calls"] + z["skipped"])
+            done += z["ins"] + CALL_OVERHEAD * (z["calls"] + z["skipped"])
             out.append((name, n / p["rounds"], done / (n * p["inner"]), z["meters"]))
     return [x for x in out if x[-1]]
 
 
 def small(way):
-    return [{**p, "rounds": min(FEW, p["rounds"]), "inner": min(FEW, p["inner"])} for p in way.phases]
+    return [{**p, "rounds": min(SMALL_ROUNDS, p["rounds"]), "inner": min(SMALL_ROUNDS, p["inner"])} for p in way.phases]
 
 
 def dealt(e, way):
@@ -890,7 +898,7 @@ def tied(e, ways, climb, money, every=()):
     def state(job):
         _, phases, cost = job
         before, body, used = Way(e, phases, cost).program((phases[0]["rounds"], phases[0]["inner"]))
-        a = whole(e.ask({"steps": before + body, "digest": "none", "tries": [{"steps": [], "digest": "end"}]}, 3 * cost + 1e8, state=named(before + body)))
+        a = whole(e.ask({"steps": before + body, "digest": "none", "tries": [{"steps": [], "digest": "end"}]}, 3 * cost + STATE_SLACK, state=named(before + body)))
         return a and (before + body, used, a["setup"]), a and a["tries"][0]
 
     def kept(jobs):
@@ -906,11 +914,11 @@ def tied(e, ways, climb, money, every=()):
         return out
 
     end, bases, jobs = e.spent + money, {}, []
-    ways = [f for f in ways if f.cost < e.budget / 200 and not any(crossed(e.schema, p) for p in f.phases)]
+    ways = [f for f in ways if f.cost < e.budget / TIED_STATE_DIVISOR and not any(crossed(e.schema, p) for p in f.phases)]
 
     def lifting(phases):
         seen, most = [], {}
-        for p, (at, a) in zip(phases, e.map(state, [(None, small(Way(e, [p], 0)), 1e8) for p in phases])):
+        for p, (at, a) in zip(phases, e.map(state, [(None, small(Way(e, [p], 0)), SMALL_STATE_COST) for p in phases])):
             if at:
                 seen.append((climb.levels(a["meters"]), p))
         for m in e.schema.maxima:
@@ -921,20 +929,20 @@ def tied(e, ways, climb, money, every=()):
         return list(most.values())
 
     first = every[0] if every else None
-    simple = [{**p, "rounds": FEW, "shape": first} for n in climb.calls if len({of for _, of, longest in e.schema.objects[n] if not longest}) > 1 for p in climb.simple(n) if p["inner"] == 1]
+    simple = [{**p, "rounds": SMALL_ROUNDS, "shape": first} for n in climb.calls if len({of for _, of, longest in e.schema.objects[n] if not longest}) > 1 for p in climb.simple(n) if p["inner"] == 1]
     simple = [{**p, "shape": q} for p in lifting(simple) for q in every or [None]]
-    grown = [climb.stretch([[p]], e.budget / 1000)[:2] for p in lifting(simple)]
+    grown = [climb.stretch([[p]], e.budget / TIED_RUN_DIVISOR)[:2] for p in lifting(simple)]
     plain = [Way(e, [p], cost) for p, cost in grown if p]
     for f in [*plain, *ways, *(g for f in ways for g in dealt(e, f))]:
         bases.setdefault(json.dumps(f.phases), f)
     for g in bases.values():
-        jobs += [((g, label), p, 1e8) for label, p in brought(e, small(g))]
+        jobs += [((g, label), p, SMALL_STATE_COST) for label, p in brought(e, small(g))]
     few, jobs = kept(jobs), []
     later = lambda f: all(f is not g for g in plain)
     for (g, label), *_ in sorted(few, key=lambda t: (later(t[0][0]), t[0][0].cost)):
-        (x, y), part = g.corners[0], PART
+        (x, y), part = g.corners[0], SMALL_COPY_DIVISOR
         phases = dict(brought(e, g.sized((max(1, x // part), y if x >= part else max(1, x * y // part))))).get(label)
-        if phases and g.cost < e.budget / 200:
+        if phases and g.cost < e.budget / TIED_STATE_DIVISOR:
             jobs.append(((g, label), phases, g.cost / part + 1e6))
     states = kept([job for job, paid in zip(jobs, itertools.accumulate(job[2] for job in jobs)) if paid < money / 3])
     states = [x for x, paid in zip(states, itertools.accumulate(3 * at[2] for _, at, _ in states)) if e.spent + paid < end]
@@ -949,26 +957,26 @@ def tied(e, ways, climb, money, every=()):
     own = {(id(f), label): v for (f, label), _, v in states}
     best, free = collections.defaultdict(list), [m for m in top if m not in e.schema.maxima and top[m]]
     for (f, label), name, n, each, v in rows:
-        if all(any(x > 1.5 * w[m] for m, x in v.items()) for w in seen) and (not free or any(v[m] > 1.5 * own[id(f), label][m] for m in free)):
+        if all(any(x > MUCH_FULLER_FACTOR * w[m] for m, x in v.items()) for w in seen) and (not free or any(v[m] > MUCH_FULLER_FACTOR * own[id(f), label][m] for m in free)):
             best[id(f), label, name].append((climb.worth(climb.levels(v)), n, each, v, f))
-    best = [(max(rank(t[3], PART) for t in l), k, max((t for t in l if t[0] >= max(l, key=lambda t: t[0])[0] - 0.01), key=lambda t: t[1])) for k, l in best.items()]
+    best = [(max(rank(t[3], SMALL_COPY_DIVISOR) for t in l), k, max((t for t in l if t[0] >= max(l, key=lambda t: t[0])[0] - WORTH_TOLERANCE), key=lambda t: t[1])) for k, l in best.items()]
     for _, (at, label, name), (*_, f) in sorted(best, key=lambda t: (later(t[2][-1]), -t[0])):
-        if len(out) <= TIES + 2 and all(at != k for k, _ in out) and (e.spent < end or not later(f)):
+        if len(out) <= TIED_WAYS + 2 and all(at != k for k, _ in out) and (e.spent < end or not later(f)):
             phases = dict(brought(e, f.sized(f.corners[0])))[label]
-            now, _ = state((None, phases, 1.5 * f.cost))
+            now, _ = state((None, phases, COST_GUESS_MARGIN * f.cost))
             p = now and dict(meetings(e, now[1])).get(name)
-            l = [(climb.worth(climb.levels(v)), n, each, v) for _, n, each, v in meet(e, now, name, e.budget / 1000)] if p else []
+            l = [(climb.worth(climb.levels(v)), n, each, v) for _, n, each, v in meet(e, now, name, e.budget / TIED_RUN_DIVISOR)] if p else []
             if l:
-                _, n, each, v = max((t for t in l if t[0] >= max(l, key=lambda t: t[0])[0] - 0.01), key=lambda t: t[1])
+                _, n, each, v = max((t for t in l if t[0] >= max(l, key=lambda t: t[0])[0] - WORTH_TOLERANCE), key=lambda t: t[1])
                 rounds = round(p["rounds"] * n)
                 w = Way(e, [*phases, {**p, "rounds": rounds}], now[2] + each * p["inner"] * rounds)
                 w.corners, w.levels, w.meters = w.corners[:1], climb.levels(v), v
                 out.append((at, w))
     few = []
     for w in sorted((w for _, w in out), key=lambda w: -rank(w.meters)):
-        if all(max(w.cost, f.cost) > DEARER * min(w.cost, f.cost) or any(abs(x - f.meters[m]) > 0.1 * max(x, f.meters[m]) for m, x in w.meters.items()) for f in few):
+        if all(max(w.cost, f.cost) > DISTINCT_COST_FACTOR * min(w.cost, f.cost) or any(abs(x - f.meters[m]) > 0.1 * max(x, f.meters[m]) for m, x in w.meters.items()) for f in few):
             few.append(w)
-    return few[:TIES]
+    return few[:TIED_WAYS]
 
 
 def shared(e, ways):
@@ -977,14 +985,14 @@ def shared(e, ways):
         q = f.phases[0]["shape"]
         lists = [a for a, _, longest in s.objects[q[0]] if longest] if q else []
         if lists and f.cost < e.budget / 100:
-            (x, y), part = f.corners[0], PART
+            (x, y), part = f.corners[0], SMALL_COPY_DIVISOR
             for shape in (q, (q[0], {**q[1], **{a: {"b": 0, "k": [0], "n": 1, "e": 0} for a in lists}})):
                 jobs.append((f, [{**p, "shape": shape} for p in f.sized((max(1, x // part), y if x >= part else max(1, x * y // part)))], shape))
 
     def costs(job):
         f, phases, _ = job
         before, body, _ = Way(e, phases, f.cost).program((phases[0]["rounds"], phases[0]["inner"]))
-        a = whole(e.ask({"steps": before + body, "digest": "none", "tries": [{"steps": [z], "digest": "none", "max_ins": int(f.cost / PART + 1e7)} for z in probes(s)]}, 4 * f.cost + 1e9, state=named(before + body)))
+        a = whole(e.ask({"steps": before + body, "digest": "none", "tries": [{"steps": [z], "digest": "none", "max_ins": int(f.cost / SMALL_COPY_DIVISOR + TRY_SLACK)} for z in probes(s)]}, 4 * f.cost + 1e9, state=named(before + body)))
         out = collections.Counter()
         for t in a["tries"] if a else ():
             out |= collections.Counter({n: c["max"] for n, c in t.get("calls", {}).items() if n not in s.build})
@@ -992,9 +1000,9 @@ def shared(e, ways):
 
     got, best = e.map(costs, jobs), (2, None)
     for (f, _, _), (paid, old), (_, _, shape), (price, new) in zip(jobs[::2], got[::2], jobs[1::2], got[1::2]):
-        gain = max((c / max(1000, old[n]) for n, c in new.items()), default=0)
+        gain = max((c / max(NEGLIGIBLE_COST, old[n]) for n, c in new.items()), default=0)
         if price and paid and gain > best[0]:
-            best = gain, Way(e, [{**p, "shape": shape} for p in f.phases], 1.5 * f.cost), f
+            best = gain, Way(e, [{**p, "shape": shape} for p in f.phases], COST_GUESS_MARGIN * f.cost), f
     if best[1]:
         best[1].corners, best[1].levels = best[2].corners[:1], best[2].levels
     return [w for w in best[1:2] if w]
@@ -1002,13 +1010,13 @@ def shared(e, ways):
 
 def on(e, way, climb, money):
     end, most, shapes, seed = e.spent + money, climb.most, climb.shapes, climb.seed
-    dear = way.cost > min(most, money) / 2
-    phase, cost, _ = (None, 0, 0) if dear else climb.stretch([way.phases], min(most, money) / 2)
+    expensive = way.cost > min(most, money) / 2
+    phase, cost, _ = (None, 0, 0) if expensive else climb.stretch([way.phases], min(most, money) / 2)
     way = Way(e, [phase], cost) if phase else way
-    state = filled(e, way, over=1.5 if dear else 3)
+    state = filled(e, way, over=LOOSE_CAP_MARGIN if expensive else 3)
     if not state:
         return None
-    if dear:
+    if expensive:
         way.cost, way.levels = state[3], climb.levels(state[2])
         return way
     while state:
@@ -1016,9 +1024,9 @@ def on(e, way, climb, money):
         way.cost, best = state[3], climb.worth(climb.full)
         way.levels = climb.full
         others = [way, *spread(e, way)] if climb.table else []
-        part = 1 if len(others) * way.cost < (end - e.spent) / 4 else PART
+        part = 1 if len(others) * way.cost < (end - e.spent) / 4 else SMALL_COPY_DIVISOR
         got = [(climb.worth(climb.levels(s[2])) if s else 0, -i) for i, s in enumerate(e.map(lambda w: filled(e, w, part), others))]
-        better = filled(e, others[-max(got)[1]]) if got and max(got)[0] > got[0][0] + NEW / 5 else None
+        better = filled(e, others[-max(got)[1]]) if got and max(got)[0] > got[0][0] + SLIGHT_LEVEL_GAIN else None
         if better:
             way, state = others[-max(got)[1]], better
             continue
@@ -1026,11 +1034,11 @@ def on(e, way, climb, money):
             break
         ways = climb.tidied(sorted(climb.climb(money / 32, way.phases).ways(1), key=lambda t: -climb.worth(t[2]))[:2])
         phase, cost, v = climb.stretch(ways, min(most / 2, max(1.5 * way.cost, money / 64))) if ways else (None, 0, climb.full)
-        if not phase or climb.worth(v) < best + NEW / 5 or way.cost + cost > most:
+        if not phase or climb.worth(v) < best + SLIGHT_LEVEL_GAIN or way.cost + cost > most:
             break
         new = Way(e, [*way.phases, phase], way.cost + cost)
         state = filled(e, new)
-        if state and climb.worth(climb.levels(state[2])) > best + NEW / 5:
+        if state and climb.worth(climb.levels(state[2])) > best + SLIGHT_LEVEL_GAIN:
             way = new
         else:
             break
@@ -1038,8 +1046,8 @@ def on(e, way, climb, money):
 
 
 def solve(e, seed=0):
-    all_shapes, most = shapes(e.schema), STATE * e.budget
-    learn = LEARN * min(e.budget, MUCH)
+    all_shapes, most = shapes(e.schema), STATE_SHARE * e.budget
+    learn = LEARN_SHARE * min(e.budget, LEARN_BUDGET_CAP)
     empty = e.ask({"steps": [], "digest": "none"}, 1e8)["meters"]
     climb, twins = Climb(e, all_shapes[:1] or [None], most, seed, base=empty).climb(learn), {}
     owned = {}
@@ -1048,7 +1056,7 @@ def solve(e, seed=0):
             q = climb.plain({**p, "parts": [[0, part[1], {k: {**v, "by": 1} if isinstance(v, dict) else v for k, v in part[2].items()}]], "inner": 1})
             if any(n > 1 for k, n in reach(e, q, 2, {}).items() if k in e.schema.owned):
                 owned.setdefault(climb.key(q), (q, p))
-    runs = e.map(lambda x: whole(e.ask(single(e, x[0], all_shapes[0], 4), 1e9)), owned.values())
+    runs = e.map(lambda x: whole(e.ask(single(e, x[0], all_shapes[0], 4), SHORT_RUN_CAP)), owned.values())
     owned = {k: x for (k, x), a in zip(owned.items(), runs) if a and a["steps"][-1]["calls"] and not a["steps"][-1]["skipped"] and any(a["meters"][m] > empty[m] for m in e.schema.maxima)}
     if owned:
         single_parts, whole_phases = zip(*list(owned.values())[:8])
@@ -1059,20 +1067,20 @@ def solve(e, seed=0):
         climb.shapes = [all_shapes[i] for i in used]
         climb.table = {m: {k: t for k, t in l.items() if not set(reach(e, t[1], 1, {})) & e.schema.owned} for m, l in climb.table.items()}
         climb.climb(learn, [{**p, "shape": all_shapes[i]} for p in whole_phases for i in used], (1,), 1)
-    left, out = ON * e.budget, []
-    climb.sure(learn / 2, learn / BATCH)
+    left, out = FURTHER_SHARE * e.budget, []
+    climb.sure(learn / 2, learn / PHASES_PER_BATCH)
     ways = climb.chosen(climb.tidied(climb.chosen(climb.ways())))
     ways += climb.others(ways)
-    for again in range(ROUNDS):
+    for again in range(FILL_ROUNDS):
         for p, cost, *_ in ways:
             spent = e.spent
             out += [f for f in [on(e, Way(e, [p], cost), climb, 0.75 * left)] if f]
             left -= e.spent - spent
         tried = [*(tried if again else ()), *(p for p, *_ in ways)]
         top = {m: max([f.levels[m] for f in out], default=x) for m, x in climb.full.items()}
-        ways, left = climb.chosen([t for t in climb.ways(NICHES) if t[0] not in tried], top), max(left, ON * e.budget / 4)
-    most = max(e.budget / 100, LARGE)
-    out = different([*out, *cheaper(e, out, climb, most), *turned(e, out, climb, ON * e.budget / 4)], most)
+        ways, left = climb.chosen([t for t in climb.ways(PHASES_PER_KIND) if t[0] not in tried], top), max(left, FURTHER_SHARE * e.budget / 4)
+    most = max(e.budget / 100, LARGE_STATE_COST)
+    out = different([*out, *cheaper(e, out, climb, most), *turned(e, out, climb, FURTHER_SHARE * e.budget / 4)], most)
     for f in out:
         for i, (j, part) in twins.items():
             if i != j and f.phases[0]["shape"] == all_shapes[i] and not any(alike(f, g) and g.cost < f.cost for g in out):
@@ -1082,4 +1090,4 @@ def solve(e, seed=0):
                     f.twin, twin.cost = twin, state[3]
     named = [q for q in all_shapes if named_by(e.schema, q)] if owned else []
     large = [min(named, key=lambda q: named_by(e.schema, q))] if named else [all_shapes[i] for i in list(twins)[:1]]
-    return [*out, *heavier(e, out, climb, large), *tied(e, out, climb, TIED * e.budget, all_shapes), *shared(e, out), *linkers(e)]
+    return [*out, *heavier(e, out, climb, large), *tied(e, out, climb, TIED_SHARE * e.budget, all_shapes), *shared(e, out), *linkers(e)]

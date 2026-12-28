@@ -60,7 +60,7 @@ class TransferTest(unittest.TestCase):
         one, many = {"c": "Add", "a": {}}, {"c": "Add", "a": {}, "n": 3}
         self.assertEqual([transfer.before(s) for s in ([many, one], [one, many], [{"n": 1, "s": [one]}], [])], [[many], [one, many], [{"n": 1, "s": [one]}], []])
 
-    def test_a_find_says_which_steps_led_to_its_dear_one(self):
+    def test_a_find_says_which_steps_led_to_its_expensive_one(self):
         one, many = {"c": "Add", "a": {}}, {"c": "Add", "a": {}, "n": 3}
         answer = {"spent": 70, "steps": [{"meters": {"many": i}} for i in range(3)]}
         for steps, at, want in (([many, one, one], 1, (1, 0)), ([many, one, one], 2, (2, 1)), ([many, many, one], 1, (2, 1)), ([many, one, one], 0, (1, 0))):
@@ -72,11 +72,11 @@ class TransferTest(unittest.TestCase):
         self.assertEqual(transfer.sizes(OUTER, [{"n": 5, "s": [send(1, thing={"k": [8, 1]}), send(7, thing={"b": 1, "k": [8, 1]}, parents={"k": [8], "n": 1})]}]), {"thing": (40, 8)})
         self.assertEqual(transfer.sizes(OUTER, [send(30, thing={"k": [1]}, parents={"b": 4, "n": 3, "e": 5}), send(1, thing={"k": [1], "m": 9}, parents=[31])]), {"thing": (32, 1)})
 
-    def test_dear_finds_come_first_and_the_same_fill_levels_only_once(self):
+    def test_expensive_finds_come_first_and_the_same_fill_levels_only_once(self):
         row = lambda claim, name, spent=9, **meters: (claim, spent, [{"c": name}], meters)
-        rows = [row(50, "full", many=100), row(90, "dear", many=60, waiting=40), row(80, "alike", many=60, waiting=41), row(70, "cheap", many=1), row(60, "more", many=60, waiting=90), row(95, "few", other=1), row(4, "others", other=900, many=1), (5, None, [{"c": "unknown"}], None)]
+        rows = [row(50, "full", many=100), row(90, "expensive", many=60, waiting=40), row(80, "alike", many=60, waiting=41), row(70, "cheap", many=1), row(60, "more", many=60, waiting=90), row(95, "few", other=1), row(4, "others", other=900, many=1), (5, None, [{"c": "unknown"}], None)]
         got = transfer.wanted(rows, transfer.highest([{"many": 100}]))
-        self.assertEqual([s[0]["c"] for _, s, _ in got], ["dear", "more", "others", "unknown"])
+        self.assertEqual([s[0]["c"] for _, s, _ in got], ["expensive", "more", "others", "unknown"])
 
     def test_every_call_is_tried_with_new_and_old_objects_and_after_a_wait(self):
         got = transfer.tries(OUTER, {"thing": (40, 8)})
@@ -88,14 +88,14 @@ class TransferTest(unittest.TestCase):
 
     def test_a_new_object_is_defined_before_it_is_sent(self):
         s = schema("outer", [("make", "build", [THING, OLD, SIZE, FILL]), ("send", "person", [THING, SIZE]), ("time", "clock", [WAIT])])
-        dear = [{"c": "send", "a": {"thing": 7}}]
-        got = transfer.tries(s, {"thing": (40, 8)}, [dear])
-        self.assertEqual(got[0], dear)
+        expensive = [{"c": "send", "a": {"thing": 7}}]
+        got = transfer.tries(s, {"thing": (40, 8)}, [expensive])
+        self.assertEqual(got[0], expensive)
         both = [t for t in got if t[0]["c"] == "make"]
         self.assertEqual({(t[0]["a"]["thing"], len(t), t[1]["c"], t[1]["a"]["thing"]) for t in both}, {(40, 2, "send", 40)})
         self.assertEqual([(t[0]["a"]["size"], t[0]["a"]["fill"], t[0]["a"]["parents"]["n"]) for t in both], [(0, 0, 1), (0, 0, 4), (50, 0, 1), (0, 1, 1)])
 
-    def test_the_dear_step_of_every_find_with_the_same_state_is_tried_on_it(self):
+    def test_the_expensive_step_of_every_find_with_the_same_state_is_tried_on_it(self):
         class Aside:
             budget, schema, best, asked = 1e12, OUTER, {}, []
 
@@ -175,7 +175,7 @@ class TransferTest(unittest.TestCase):
             e = type("E", (), {"ask": lambda self, program, cap: {"ok": True, "spent": 7, "meters": {"many": levels[-1]}, "steps": [{"meters": {"many": v}} for v in levels]}})()
             self.assertEqual(transfer.fills_up(e, [send(1)], {"many": 3200, "few": 9, "gone": 5000}, 50), (good, 7))
 
-    def test_a_state_is_kept_where_a_call_is_dearer_than_known(self):
+    def test_a_state_is_kept_where_a_call_is_more_expensive_than_known(self):
         class Engine:
             budget, schema, lines = 1000, OUTER, []
 
@@ -202,7 +202,7 @@ class TransferTest(unittest.TestCase):
             f.write_text(json.dumps({"component": "inner", "results": rows}))
             e = Engine(Path(d))
             made, kept = transfer.states(e, [f], [object()] * 4)
-        self.assertEqual((len(made), kept, e.asked[0]), (3, [5, 6], ((4, 0, True), transfer.ROWS)))
+        self.assertEqual((len(made), kept, e.asked[0]), (3, [5, 6], ((4, 0, True), transfer.ROW_ORDER)))
         self.assertEqual(made[1].steps((1, 1)), ([], [{"c": "send", "a": {"thing": 0, "size": 2}, "n": 2}]))
         self.assertTrue(math.isfinite(made[1].known((1, 1))))
 

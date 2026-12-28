@@ -13,12 +13,15 @@ from pathlib import Path
 
 import fill
 import shapes
-from engine import COSTS, INNER, Engine, caller, causes, count, finished, is_object, settings
+from engine import ANY_RUN_CAP, COST_FIELDS, COST_MARGIN, PART_SEPARATOR, SHORT_RUN_CAP, UNLIMITED_BUDGET, Engine, caller, causes, count, finished, is_object, settings
 
-FIELDS = [*COSTS, "sent", "ret"]
-TIMES, NEW, APART, LIGHT, ALL, LONG, FAR, DEAR, SURE, RISE, SOME, EACH, LIGHTS = 16, 200, 100, 1e7, 1e13, 2e10, 5e9, 2e11, 1e11, 1000, 0.01, 4, 0.45
-ALIVE, FIRST = 0.05, 0.35
-ROWS, NUMBERS = 60, 1 << 21
+PAIR_FIELDS = [*COST_FIELDS, "sent", "ret"]
+FIRST_CALL_CAP, SECOND_CALL_CAP, LIGHT_CALL_COST = 2e10, 5e9, 1e7
+EXPENSIVE_PAIRS_BUDGET, CONFIRM_BUDGET = 2e11, 1e11
+FIRST_CALLS_SHARE, LIGHT_PAIRS_SHARE, RUNNING_FORMS_SHARE = 0.35, 0.45, 0.05
+LEAST_RISE, LEAST_RISE_SHARE, TABLE_ROWS = 1000, 0.01, 60
+REPEATS, PAIRS_PER_ASK, CALLS_PER_ASK = 16, 4, 8
+FREE_NUMBERS, SECOND_CALL_OFFSET, COUNTED_NUMBERS = 200, 100, 1 << 21
 
 
 def text(x):
@@ -46,7 +49,7 @@ def numbers(levels, v):
     out = {0}
     for k, n in zip(v.get("k", ()), levels):
         if k:
-            out = {x + k * i for x in out for i in range(min(n, NUMBERS // len(out)))}
+            out = {x + k * i for x in out for i in range(min(n, COUNTED_NUMBERS // len(out)))}
     return {v.get("b", 0) + (x % v["m"] if v.get("m") else x) for x in out}
 
 
@@ -74,7 +77,7 @@ class ObjectNumbers:
     def first_free(used, top):
         inside = [x for x in used if x <= top]
         for a, b in zip([*reversed(inside), -1], [top + 1, *reversed(inside)]):
-            if b - a > NEW:
+            if b - a > FREE_NUMBERS:
                 return a + 1
         return used[-1] + 1 if used else 0
 
@@ -245,7 +248,7 @@ def ways_to_repeat(schema, state, f):
     if f.own or not objects or all(isinstance(f.args[n], dict) or f.args[n] == [] for n in objects):
         new = {n: moved(f.args[n], width[a["of"]], 0) if a["of"] in f.own and f.args[n] != [] and not isinstance(f.args[n], dict) else f.args[n] for n, a in objects.items()}
         make = [{**z, "a": {**z["a"], **{x["name"]: {**z["a"][x["name"]], "k": [z["a"][x["name"]]["k"][0] * z["n"], z["a"][x["name"]]["k"][0]]} for x in schema.calls[z["c"]]["args"] if is_object(x) and isinstance(z["a"][x["name"]], dict)}}} for z in f.make]
-        return [(f"{TIMES} times", [{"n": TIMES, "s": [*make, {"c": f.call, "a": {**f.args, **new}}]}] if not any(z["n"] > 1 for z in f.make) else [*f.make, {"c": f.call, "n": TIMES, "a": f.args}])]
+        return [(f"{REPEATS} times", [{"n": REPEATS, "s": [*make, {"c": f.call, "a": {**f.args, **new}}]}] if not any(z["n"] > 1 for z in f.make) else [*f.make, {"c": f.call, "n": REPEATS, "a": f.args}])]
     old = [(n, a) for n, a in objects.items() if f.args[n] != [] and not isinstance(f.args[n], dict)]
     first = next((q for n, a in old for q in [a["of"]] if state.ways.get(q)), None)
     if first is None:
@@ -256,7 +259,7 @@ def ways_to_repeat(schema, state, f):
             x = {**v, "b": v.get("b", 0) + i} if isinstance(v, dict) else v + i
             args[n] = {**x, "n": 1} if objects[n]["kind"] == "list" and isinstance(x, dict) else [x] if objects[n]["kind"] == "list" else x
         most = max(range(len(levels)), key=lambda i: levels[i])
-        for word, size in ((f"{TIMES} times", [min(n, TIMES) if i == most else 1 for i, n in enumerate(levels)]), ("for each group", [levels[0], *[1] * (len(levels) - 1)]), ("for each object", levels)):
+        for word, size in ((f"{REPEATS} times", [min(n, REPEATS) if i == most else 1 for i, n in enumerate(levels)]), ("for each group", [levels[0], *[1] * (len(levels) - 1)]), ("for each object", levels)):
             step = {"c": f.call, "a": args, "n": size[-1]}
             for n in reversed(size[:-1]):
                 step = {"n": n, "s": [step]}
@@ -296,7 +299,7 @@ def in_turns(items, key):
 class PairsBehindState:
     def __init__(self, engine, steps, log, found=(), since=None, money=math.inf, price=None, key=None):
         self.since, self.end, self.stop = since, engine.spent + money, engine.spent + money
-        self.long, self.cap = min(LONG, money / 10), ALL if price is None else 2 * price + 1e9
+        self.long, self.cap = min(FIRST_CALL_CAP, money / 10), ANY_RUN_CAP if price is None else 2 * price + 1e9
         self.found_forms = found
         self.e, self.s, self.steps, self.log, self.key = engine, engine.schema, steps, log, key or text(steps)
         self.state, self.inner = ObjectNumbers(self.s, steps), {n for n, c in self.s.calls.items() if c.get("auto")}
@@ -306,7 +309,7 @@ class PairsBehindState:
         self.spent[name] = self.spent.get(name, 0) + self.e.spent - self.last
         self.last = self.e.spent
 
-    def tries(self, jobs, only=COSTS):
+    def tries(self, jobs, only=COST_FIELDS):
         a = self.e.ask({"steps": self.steps, "digest": "none", "only": only, "tries": jobs}, self.cap, state=self.key) if self.e.spent < self.stop else None
         return a["tries"] if a and a.get("tries") else [{} for _ in jobs]
 
@@ -315,14 +318,14 @@ class PairsBehindState:
         return [x for l in self.e.map(self.tries, parts) for x in l]
 
     def run(self):
-        ask = lambda steps, most, tries=None: {"steps": finished(self.s, steps), "digest": "none", "only": FIELDS, "max_ins": int(most), **({"tries": tries} if tries else {})}
-        self.tries([ask([], 1e9)])
+        ask = lambda steps, most, tries=None: {"steps": finished(self.s, steps), "digest": "none", "only": PAIR_FIELDS, "max_ins": int(most), **({"tries": tries} if tries else {})}
+        self.tries([ask([], SHORT_RUN_CAP)])
         self.paid("state")
         start = time.time()
         self.missing = collections.defaultdict(set)
         first = [*forms(self.s, self.state, self.missing), *shaped(self.s, self.state, self.found_forms)]
-        second = [*forms(self.s, self.state, self.missing, APART), *shaped(self.s, self.state, [f for f in self.found_forms if f["costs"]], APART)]
-        alone = self.many([ask(f.steps, FAR) for f in second], 8)
+        second = [*forms(self.s, self.state, self.missing, SECOND_CALL_OFFSET), *shaped(self.s, self.state, [f for f in self.found_forms if f["costs"]], SECOND_CALL_OFFSET)]
+        alone = self.many([ask(f.steps, SECOND_CALL_CAP) for f in second], CALLS_PER_ASK)
         self.alone = [last_call_of(a, f, self.inner) for f, a in zip(second, alone)]
         ran = {i for i, (f, a) in enumerate(zip(second, alone)) if step_ran(a, len(f.make))}
         self.best = {}
@@ -330,17 +333,17 @@ class PairsBehindState:
             for t, v in c.items():
                 self.best[t] = max(self.best.get(t, (0, "")), (v, f.name))
         plain = {k: x for f, x in zip(second, self.alone) for k in f.keys}
-        light = [i for i, x in enumerate(self.alone) if x[3] <= LIGHT]
+        light = [i for i, x in enumerate(self.alone) if x[3] <= LIGHT_CALL_COST]
         few = self.end < math.inf
-        if few and len(ran) < ALIVE * len(second):
+        if few and len(ran) < RUNNING_FORMS_SHARE * len(second):
             self.log(f"only {len(ran)} of {len(second)} forms of a call run here, nothing more is tried")
             return self
         before = in_turns([(f, "once", f.steps) for f in first if f.simple or not few], lambda x: x[0].call)
-        self.stop = self.e.spent + FIRST * (self.end - self.e.spent) if few else self.end
-        got = self.many([ask(steps, self.long) for _, _, steps in before], 8)
-        again = [(f, word, steps) for (f, _, _), a in zip(before, got) for word, steps in ways_to_repeat(self.s, self.state, f) if word == f"{TIMES} times" or a.get("spent", 0) * sum(map(count, steps)) / sum(map(count, f.steps)) <= self.long / (1 if self.end == math.inf else TIMES)]
+        self.stop = self.e.spent + FIRST_CALLS_SHARE * (self.end - self.e.spent) if few else self.end
+        got = self.many([ask(steps, self.long) for _, _, steps in before], CALLS_PER_ASK)
+        again = [(f, word, steps) for (f, _, _), a in zip(before, got) for word, steps in ways_to_repeat(self.s, self.state, f) if word == f"{REPEATS} times" or a.get("spent", 0) * sum(map(count, steps)) / sum(map(count, f.steps)) <= self.long / (1 if self.end == math.inf else REPEATS)]
         again = in_turns(again, lambda x: (x[0].call, x[1]))
-        got += self.many([ask(steps, self.long) for _, _, steps in again], EACH)
+        got += self.many([ask(steps, self.long) for _, _, steps in again], PAIRS_PER_ASK)
         before += again
         self.paid("every call alone")
         once = {f.name: last_call_of(a, f, self.inner) for (f, word, _), a in zip(before, got) if word == "once"}
@@ -355,21 +358,21 @@ class PairsBehindState:
                     self.note_rise(t, v, once[f.name], (v, "again", None, a["spent"]), f"{f.name} {word}", "the same call", steps, [])
         self.log(f"{len(second)} forms of a call, {len(light)} of them light, {len(before)} ways to go before, {len(live)} of them do something; {time.time() - start:.0f}s")
 
-        dear_ones = [i for i in range(len(second)) if i not in set(light)]
+        expensive_ones = [i for i in range(len(second)) if i not in set(light)]
         nothing, made = ({}, "not tried alone", None, 0), {}
 
         def forms_that_use_what(f, word):
-            n = TIMES if word == f"{TIMES} times" and not any(z["n"] > 1 for z in f.make) else 1
+            n = REPEATS if word == f"{REPEATS} times" and not any(z["n"] > 1 for z in f.make) else 1
             given = {q: (self.state.new(q, 0), self.state.new(q, c * n - 1)) for q, c in f.own.items() if c}
             k = text(given)
             if k not in made:
-                made[k] = [(g, plain.get(g.keys[0], nothing)) for g in forms(self.s, self.state, self.missing, APART, given)] if given else []
+                made[k] = [(g, plain.get(g.keys[0], nothing)) for g in forms(self.s, self.state, self.missing, SECOND_CALL_OFFSET, given)] if given else []
             return made[k]
 
-        def behind(live, some, dear, simple=None):
-            each = [[*((second[i], self.alone[i], i) for i in some[text(steps)]), *((g, x, None) for g, x in forms_that_use_what(f, word) if dear is not None and (x[3] > LIGHT) == dear and simple in (None, g.simple))] for f, word, steps in live]
-            jobs = [ask(steps, 1.1 * LONG, [ask(g.steps, FAR) for g, _, _ in l]) for (_, _, steps), l in zip(live, each)]
-            for (f, word, steps), l, a in zip(live, each, self.many(jobs, EACH if self.end == math.inf else 1)):
+        def behind(live, some, expensive, simple=None):
+            each = [[*((second[i], self.alone[i], i) for i in some[text(steps)]), *((g, x, None) for g, x in forms_that_use_what(f, word) if expensive is not None and (x[3] > LIGHT_CALL_COST) == expensive and simple in (None, g.simple))] for f, word, steps in live]
+            jobs = [ask(steps, COST_MARGIN * FIRST_CALL_CAP, [ask(g.steps, SECOND_CALL_CAP) for g, _, _ in l]) for (_, _, steps), l in zip(live, each)]
+            for (f, word, steps), l, a in zip(live, each, self.many(jobs, PAIRS_PER_ASK if self.end == math.inf else 1)):
                 raised = {}
                 for (g, x, i), b in zip(l, a.get("tries", ())):
                     now = last_call_of(b, g, self.inner)
@@ -382,7 +385,7 @@ class PairsBehindState:
                 yield (f, word, steps), raised
 
         live = in_turns(live, lambda x: (x[0].call, x[1]))
-        self.stop = self.e.spent + LIGHTS * (self.end - self.e.spent)
+        self.stop = self.e.spent + LIGHT_PAIRS_SHARE * (self.end - self.e.spent)
         late = {f"{f['call']} ({f['name']})" for f in self.found_forms if self.since is not None and f.get("n", 0) > self.since}
         fresh = lambda some: some if self.since is None else [i for i in some if second[i].name in late]
         old_ways = [x for x in live if self.since is not None and x[0].name not in late]
@@ -402,7 +405,7 @@ class PairsBehindState:
             raised += list(behind(leading, {text(steps): rest for _, _, steps in leading}, False, False))
         if old_ways and fresh(light):
             raised += list(behind(old_ways, {text(steps): fresh(light) for _, _, steps in old_ways}, None))
-        dear_ones, self.stop = fresh(dear_ones), self.end
+        expensive_ones, self.stop = fresh(expensive_ones), self.end
         self.paid("pairs")
         self.log(f"{self.tried} pairs; {time.time() - start:.0f}s")
         order = [(x, r) for x, r in sorted(raised, key=lambda t: -max(t[1].values(), default=0)) if r]
@@ -411,22 +414,22 @@ class PairsBehindState:
             ways.setdefault((x[0].call, x[1]), x)
             effects.setdefault(frozenset(r), x)
             for t, v in r.items():
-                parts[t.split(INNER)[-1]].append((v, x))
+                parts[t.split(PART_SEPARATOR)[-1]].append((v, x))
         common = list({text(x[2]): x for x in (*ways.values(), *effects.values())}.values())
-        dear = min(DEAR, max(0, self.end - self.e.spent))
-        some, left = [], dear / 2
+        expensive_budget = min(EXPENSIVE_PAIRS_BUDGET, max(0, self.end - self.e.spent))
+        some, left = [], expensive_budget / 2
         for x in common if self.since is None else [x for x in common if x[0].name in late]:
-            price = self.price[text(x[2])] + sum(y[3] for _, y in forms_that_use_what(*x[:2]) if y[3] > LIGHT)
+            price = self.price[text(x[2])] + sum(y[3] for _, y in forms_that_use_what(*x[:2]) if y[3] > LIGHT_CALL_COST)
             if price <= left:
                 some.append(x)
                 left -= price
         collections.deque(behind(some, collections.defaultdict(list), True), 0)
-        plan, lists, left = {}, {}, dear / 2 + left
-        for i in dear_ones:
-            own = [x for q in {t.split(INNER)[-1] for t in self.alone[i][0]} for _, x in sorted(parts[q], key=lambda t: -t[0])[:3]]
+        plan, lists, left = {}, {}, expensive_budget / 2 + left
+        for i in expensive_ones:
+            own = [x for q in {t.split(PART_SEPARATOR)[-1] for t in self.alone[i][0]} for _, x in sorted(parts[q], key=lambda t: -t[0])[:3]]
             lists[i] = list({text(x[2]): x for l in itertools.zip_longest(common, own) for x in l if x}.values())
         for k in range(len(live)):
-            for i in dear_ones:
+            for i in expensive_ones:
                 if k < len(lists[i]):
                     x = lists[i][k]
                     price = self.alone[i][3] + (self.price[text(x[2])] if text(x[2]) not in plan else 0)
@@ -439,12 +442,12 @@ class PairsBehindState:
         self.idle = [f.name for i, f in enumerate(second) if i not in ran]
         self.log(f"no object of this kind in the state: { {c: sorted(q) for c, q in self.missing.items()} }")
         self.log(f"skipped alone and behind everything: {'; '.join(self.idle)}")
-        self.log(f"{len(dear_ones)} expensive forms behind {sum(len(l) for _, l in plan.values()) / max(1, len(dear_ones)):.0f} ways each, {len(plan)} of {len(order)} that raise something, and those that use what was made behind {len(some)}; {time.time() - start:.0f}s")
+        self.log(f"{len(expensive_ones)} expensive forms behind {sum(len(l) for _, l in plan.values()) / max(1, len(expensive_ones)):.0f} ways each, {len(plan)} of {len(order)} that raise something, and those that use what was made behind {len(some)}; {time.time() - start:.0f}s")
         return self
 
     def note_rise(self, target, cost, alone, now, a, b, before, after):
         old = alone[0].get(target, 0)
-        if cost - old < max(RISE, SOME * old):
+        if cost - old < max(LEAST_RISE, LEAST_RISE_SHARE * old):
             return False
         same = "" if old and alone[1] == now[1] or now[1] == "again" else "skipped" if alone[1] == "skipped" else f"other end {alone[1]}, now {now[1]}" if alone[1] != now[1] else "part not reached"
         self.rows.append({"target": target, "cost": cost, "alone": old, "alone_was": same, "sent": now[2], "price": now[3] + (self.price[text(before)] if after else 0), "a": a, "b": b, "before": len(before), "steps": [*before, *after]})
@@ -454,19 +457,19 @@ class PairsBehindState:
         for r in self.rows:
             r["best"], r["rise"] = self.best.get(r["target"], (0, ""))[0], r["cost"] - r["alone"]
             r["operator"] = any(caller(x.split(" ")[0]) in self.s.outside for x in (r["target"], r["a"]))
-        high = [r for r in self.rows if r["cost"] - r["best"] >= max(RISE, SOME * r["best"])]
+        high = [r for r in self.rows if r["cost"] - r["best"] >= max(LEAST_RISE, LEAST_RISE_SHARE * r["best"])]
         orders = {"above every call alone": (high, lambda r: r["cost"] - r["best"]), "by the rise": (self.rows, lambda r: r["rise"]),
                   f"by the cost of b for each {self.s.one}": ([r for r in self.rows if r["sent"]], lambda r: r["cost"] / r["sent"])}
         out = {}
         for name, (rows, by) in orders.items():
             first = {}
             for r in sorted(rows, key=by, reverse=True):
-                first.setdefault((r["target"].split(INNER)[-1], r["a"].split(" ")[0], r["alone_was"].split(" ")[0], r["operator"]), r)
-            out[name] = list(first.values())[:ROWS]
+                first.setdefault((r["target"].split(PART_SEPARATOR)[-1], r["a"].split(" ")[0], r["alone_was"].split(" ")[0], r["operator"]), r)
+            out[name] = list(first.values())[:TABLE_ROWS]
         return out
 
     def confirm(self, rows):
-        left, all_rows, rows = SURE, rows, []
+        left, all_rows, rows = CONFIRM_BUDGET, rows, []
         for r in all_rows:
             if r["price"] <= left:
                 rows.append(r)
@@ -475,11 +478,11 @@ class PairsBehindState:
             self.e.forget()
 
             def ask(some, seed=seed):
-                tries = [{"steps": finished(self.s, r["steps"]), "digest": "none", "only": COSTS, "max_ins": int(3 * LONG)} for r in some]
-                a = self.e.ask({"steps": self.steps, "seed": seed, "digest": "none", "only": COSTS, "tries": tries}, ALL, state=(self.key, seed))
+                tries = [{"steps": finished(self.s, r["steps"]), "digest": "none", "only": COST_FIELDS, "max_ins": int(3 * FIRST_CALL_CAP)} for r in some]
+                a = self.e.ask({"steps": self.steps, "seed": seed, "digest": "none", "only": COST_FIELDS, "tries": tries}, ANY_RUN_CAP, state=(self.key, seed))
                 return a["tries"] if a and a.get("tries") else [{} for _ in some]
             ask([])
-            got = [b for l in self.e.map(ask, [rows[i:i + EACH] for i in range(0, len(rows), EACH)]) for b in l]
+            got = [b for l in self.e.map(ask, [rows[i:i + PAIRS_PER_ASK] for i in range(0, len(rows), PAIRS_PER_ASK)]) for b in l]
             for r, b in zip(rows, got):
                 r.setdefault("seeds", [r["cost"]]).append(cost_by_part(b, caller(r["target"])).get(r["target"], 0))
         self.paid("confirming")
@@ -527,7 +530,7 @@ def main():
         if a.only and n not in a.only:
             continue
         start = time.time()
-        e = Engine(Path(a.adapter), 1e18, a.jobs, print)
+        e = Engine(Path(a.adapter), UNLIMITED_BUDGET, a.jobs, print)
         e.record = lambda *_: None
         own, on = settings(e.schema, steps), e.on
         try:
@@ -540,7 +543,7 @@ def main():
                 for r in rows:
                     print(f"{r['cost']:9.2e}{'?' if r['claim'] is None else '!' if r['claim'] < r['cost'] / 2 else ' '}{r['alone']:9.2e} {r['best']:10.2e} {r['cost'] / r['sent'] if r['sent'] else 0:7.0f} {'*' if r['operator'] else ' '}{r['target']}; {r['a']}; {r['b']}" + (f" [{r['alone_was']}]" if r["alone_was"] else ""), flush=True)
             for r in {id(r): r for l in lists.values() for r in l}.values():
-                row = {"target": "step:" + r["target"].removesuffix(INNER) if INNER in r["target"] else "call:" + r["target"], "program": {"steps": [*steps, *r["steps"]], "digest": "none"}, "cut": [len(steps), len(steps) + r["before"]], "state": n, **({"settings": own} if own else {}), **({"on": on} if on else {}),
+                row = {"target": "step:" + r["target"].removesuffix(PART_SEPARATOR) if PART_SEPARATOR in r["target"] else "call:" + r["target"], "program": {"steps": [*steps, *r["steps"]], "digest": "none"}, "cut": [len(steps), len(steps) + r["before"]], "state": n, **({"settings": own} if own else {}), **({"on": on} if on else {}),
                        **{k: r[k] for k in ("alone", "alone_was", "best", "rise", "sent", "price", "a", "b", "operator")}}
                 if r["claim"]:
                     results.append({**row, "claim": r["claim"], "seeds": r["seeds"]})

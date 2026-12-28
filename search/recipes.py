@@ -6,11 +6,13 @@ import json
 import math
 import random
 
-from engine import PLACES, Shared, bounds, is_object, whole
+from engine import PLACES_PER_CALL, Shared, bounds, is_object, whole
 
-STEPS, CAP, MORE, WALKS, GROUP = 60, 30_000_000, 4, 0.35, 16
-NEED, LENGTH, SEEN, TAKEN = range(4)
-SMALL = 1000
+WALK_STEPS, WALK_SHARE = 60, 0.35
+PROGRAMS_PER_GROUP, COVERAGE_RUN_CAP = 16, 30_000_000
+NEXT_COUNT_FACTOR, COUNTED_METER_TOP = 4, 1000
+LEAST_PAYMENT_DIVISOR = 1000
+CELL_NEED, CELL_LENGTH, CELL_SEEN, CELL_TAKEN = range(4)
 
 
 def number(schema, r, a):
@@ -50,13 +52,13 @@ def walk(schema, r, known=()):
     big = r.random() < 0.05
     share = r.choice([0, 0.2, 0.5, 1]) if known else 0
     out = []
-    while len(out) < STEPS:
+    while len(out) < WALK_STEPS:
         if r.random() < share:
             out += varied(schema, r, r.choice(known)[1], few, big)
             continue
         c = r.choices(calls, weight)[0]
         out.append({"c": c["name"], "a": {a["name"]: value(schema, r, a, few, big) for a in c["args"]}})
-    return out[:STEPS]
+    return out[:WALK_STEPS]
 
 
 def varied(schema, r, steps, few, big):
@@ -96,12 +98,12 @@ def rename(schema, steps, f):
 class Recipes:
     def __init__(self, engine, seed):
         self.e, self.seed, self.table, self.journal = engine, seed, engine.places, engine.journal
-        self.row = {n: PLACES * i for i, n in enumerate(engine.schema.calls)}
+        self.row = {n: PLACES_PER_CALL * i for i, n in enumerate(engine.schema.calls)}
         self.cells = collections.defaultdict(dict)
         self.sums = Shared({"ins": 0, "steps": 0, "turn": 0, "level": 0, "old": 0, "paid": 0, "money": engine.budget / 1000, "walks": 0, "walked": 0, "cuts": 0, "cut": 0, "apart": 0, **{(k, n): 0 for n in self.row for k in ("ins", "steps")}})
         self.jobs, self.own, self.together = engine.jobs, 0, None
         self.known, self.out, self.by, self.raising = set(), [], collections.defaultdict(list), {}
-        self.meters = {m: PLACES - 1 - i for i, (m, top) in enumerate(engine.schema.maxima.items()) if top <= SMALL}
+        self.meters = {m: PLACES_PER_CALL - 1 - i for i, (m, top) in enumerate(engine.schema.maxima.items()) if top <= COUNTED_METER_TOP}
         self.journal.on.update(cells=self.open, recipe=self.keep)
         for n, c in engine.schema.calls.items():
             if not c.get("auto") and n not in engine.schema.build:
@@ -126,15 +128,15 @@ class Recipes:
         return 4 * (self.row[call] + edge)
 
     def need(self, call, edge):
-        return max(1, self.table[self.at(call, edge) + NEED])
+        return max(1, self.table[self.at(call, edge) + CELL_NEED])
 
     def trace(self, programs, group):
         programs = [{"digest": "none", "only": ["steps", "calls", "skipped", "ins", *["meters"] * bool(self.meters)], **p} for p in programs]
         if group and len(programs) > 1:
-            a = self.e.ask({"group": [{**p, "max_ins": CAP} for p in programs]}, CAP * len(programs), exe="worker_cov")
+            a = self.e.ask({"group": [{**p, "max_ins": COVERAGE_RUN_CAP} for p in programs]}, COVERAGE_RUN_CAP * len(programs), exe="worker_cov")
             answers = a["group"] if a else [None] * len(programs)
         else:
-            answers = [self.e.ask(p, CAP, exe="worker_cov") for p in programs]
+            answers = [self.e.ask(p, COVERAGE_RUN_CAP, exe="worker_cov") for p in programs]
         return [whole(a) if a and a["ok"] else None for a in answers]
 
     def places(self, steps, i):
@@ -142,7 +144,7 @@ class Recipes:
         return [*steps[i].get("cov", ()), *[(at, now[m]) for m, at in self.meters.items() if now.get(m, 0) > old.get(m, 0)]]
 
     def alike(self):
-        programs = [{"steps": self.random(turn), "cov": "each"} for turn in self.turns(GROUP)]
+        programs = [{"steps": self.random(turn), "cov": "each"} for turn in self.turns(PROGRAMS_PER_GROUP)]
         one, other = ([a and [[z["calls"], z["skipped"], sorted(z.get("cov", ()))] for z in a["steps"]] for a in self.trace(programs, group)] for group in (False, True))
         return one == other
 
@@ -160,7 +162,7 @@ class Recipes:
 
     def wide(self, share, paid, done):
         w = self.sums
-        return min(GROUP, max(1, int((share * w["money"] - w["paid"]) / self.jobs * w[done] / max(1, w[paid]))))
+        return min(PROGRAMS_PER_GROUP, max(1, int((share * w["money"] - w["paid"]) / self.jobs * w[done] / max(1, w[paid]))))
 
     def random(self, turn):
         return walk(self.e.schema, random.Random(f"{self.seed}/{turn}"), self.out)
@@ -190,14 +192,14 @@ class Recipes:
             cells, order = self.cells[call], []
             for edge, (need, *_) in list(cells.items()):
                 at = self.at(call, edge)
-                if self.table[at + TAKEN] or self.table[at + NEED] > need:
+                if self.table[at + CELL_TAKEN] or self.table[at + CELL_NEED] > need:
                     del cells[edge]
                 else:
-                    order.append((need == 1, self.table[at + SEEN], edge))
+                    order.append((need == 1, self.table[at + CELL_SEEN], edge))
             with self.journal.lock:
                 for *_, edge in sorted(order):
-                    if not self.table[self.at(call, edge) + TAKEN]:
-                        self.table[self.at(call, edge) + TAKEN] = 1
+                    if not self.table[self.at(call, edge) + CELL_TAKEN]:
+                        self.table[self.at(call, edge) + CELL_TAKEN] = 1
                         need, length, steps = cells.pop(edge)
                         return call, edge, need, steps[:length]
         return None
@@ -262,9 +264,9 @@ class Recipes:
         last = yield steps, "last"
         for x, n in last.items():
             at = self.at(call, x)
-            if MORE * n > self.table[at + NEED]:
-                self.table[at + NEED] = MORE * n
-                self.table[at + LENGTH] = self.table[at + TAKEN] = 0
+            if NEXT_COUNT_FACTOR * n > self.table[at + CELL_NEED]:
+                self.table[at + CELL_NEED] = NEXT_COUNT_FACTOR * n
+                self.table[at + CELL_LENGTH] = self.table[at + CELL_TAKEN] = 0
         self.journal.add("recipe", call, steps, [m for m, at in self.meters.items() if at in last])
 
     def cut(self, cell):
@@ -281,7 +283,7 @@ class Recipes:
                     self.sums.add("cuts", 1)
                     going.remove(job)
             going = [job for job in going if job[2][1] == "last" or self.need(*job[0][:2]) <= job[0][2]]
-            self.pay("cut", 0 if any(answers) else self.sums["money"] / 1000)
+            self.pay("cut", 0 if any(answers) else self.sums["money"] / LEAST_PAYMENT_DIVISOR)
             cell = None
             if len(going) < self.wide(1, "cut", "cuts") and self.sums["paid"] < self.sums["money"]:
                 self.journal.read()
@@ -297,12 +299,12 @@ class Recipes:
         while w["level"] <= level:
             self.own = self.e.own
             self.journal.read()
-            cell = self.rarest(self.turns(1)[0]) if w["paid"] >= WALKS * w["money"] else None
+            cell = self.rarest(self.turns(1)[0]) if w["paid"] >= WALK_SHARE * w["money"] else None
             if cell:
                 self.cut(cell)
             else:
-                self.walk(self.turns(self.wide(WALKS, "walked", "walks")))
-                self.pay("walked", w["money"] / 1000)
+                self.walk(self.turns(self.wide(WALK_SHARE, "walked", "walks")))
+                self.pay("walked", w["money"] / LEAST_PAYMENT_DIVISOR)
             if w["paid"] < w["money"]:
                 continue
             with self.journal.lock:

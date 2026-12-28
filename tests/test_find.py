@@ -26,7 +26,7 @@ import find
 import measure
 import recipes
 import replay
-from engine import CELL, PLACES, Engine, Find, Journal, names, until
+from engine import PLACE_BYTES, PLACES_PER_CALL, Engine, Find, Journal, names, until
 
 OUTSIDE = {"sent": {"name": "bytes", "speed": 10**7}, "prices": [], "triggers": {"person": 0, "batch": 700}, "waits": [60, 3000, 86400]}
 
@@ -117,7 +117,7 @@ class FindTest(unittest.TestCase):
         self.assertEqual(out[0]["s"][0]["a"]["t"]["k"], [8, 1])
         self.assertEqual(steps[0]["s"][0]["n"], 4)
 
-    def test_until_ends_with_the_dearest_call(self):
+    def test_until_ends_with_the_most_expensive_call(self):
         steps = [{"c": "Make", "n": 9, "a": {}}, {"n": 5, "s": [{"c": "Add", "n": 4, "a": {}}]}, {"c": "Drop", "a": {}}]
         out = until({"steps": steps, "digest": "none"}, {"max_step": 1, "max_at": 9})
         self.assertEqual([s.get("n", 1) for s in out["steps"]], [9, 3])
@@ -125,7 +125,7 @@ class FindTest(unittest.TestCase):
         self.assertEqual([s["n"] for s in out["steps"]], [5])
         self.assertEqual(steps[1]["n"], 5)
 
-    def test_until_ends_with_the_dearest_call_inside_of_a_single_round(self):
+    def test_until_ends_with_the_most_expensive_call_inside_of_a_single_round(self):
         steps = [{"n": 1, "s": [{"c": "Make", "a": {}, "n": 3}, {"n": 1, "s": [{"c": "Add", "a": {}, "n": 4000}]}, {"c": "Drop", "a": {}, "n": 1}]}]
         out = until({"steps": steps}, {"max_step": 0, "max_at": 12})
         self.assertEqual(out["steps"], [{"n": 1, "s": [{"c": "Make", "a": {}, "n": 3}, {"n": 1, "s": [{"c": "Add", "a": {}, "n": 10}]}]}])
@@ -137,18 +137,18 @@ class FindTest(unittest.TestCase):
         s = find.Search(e, 1)
         given(s, {"Add": [[{"c": "Make", "a": {"t": 0}}, {"c": "Add", "a": {"t": 0, "p": 0}}]], "Drop": [[{"c": "Drop", "a": {"ts": [0]}}]]})
         s.search()
-        self.assertLessEqual(e.spent, find.SEARCH * e.budget)
+        self.assertLessEqual(e.spent, find.SEARCH_SHARE * e.budget)
         self.assertGreater(e.spent, 0.5 * e.budget)
         for call in s.recipes:
             self.assertTrue(s.table[call])
-        k = len(e.dearest) // 10
-        self.assertGreater(sum(e.dearest[-k:]), 3 * sum(e.dearest[:k]))
+        k = len(e.most_expensive) // 10
+        self.assertGreater(sum(e.most_expensive[-k:]), 3 * sum(e.most_expensive[:k]))
 
-    def test_search_keeps_what_is_dearer_than_a_share(self):
+    def test_search_keeps_what_is_more_expensive_than_a_share(self):
         def item(name):
             x = find.Instance([{"c": "Add", "a": {"t": 0, "p": 0}}], random.Random(1), Schema(RAW))
             x.root = name
-            return (None, find.fill.ROWS, x)
+            return (None, find.fill.ROW_ORDER, x)
 
         def tried(first):
             s = find.Search(Toy(3e9), 1)
@@ -159,12 +159,12 @@ class FindTest(unittest.TestCase):
             s.search()
             return s, seen
 
-        s, seen = tried(lambda s: (s.put("Add", 9e9, item("dear"), 2e9), s.put("Add", 5000, item("cheap"), 1e4)))
+        s, seen = tried(lambda s: (s.put("Add", 9e9, item("expensive"), 2e9), s.put("Add", 5000, item("cheap"), 1e4)))
         self.assertEqual({root for root, _ in seen}, {"cheap"})
-        self.assertEqual(s.table["Add"]["dear"][0], 9e9)
+        self.assertEqual(s.table["Add"]["expensive"][0], 9e9)
         self.assertGreater(s.table["Add"]["cheap"][0], 5000)
         _, seen = tried(lambda s: [s.put("Add", 5000 + i, item(str(i)), 1e4) for i in range(99)])
-        self.assertEqual(len({part for _, part in seen}), sum(find.WIDTHS[1:]))
+        self.assertEqual(len({part for _, part in seen}), sum(find.SURVIVORS_PER_LEVEL[1:]))
 
         s = find.Search(Toy(3e9), 1)
         given(s, {})
@@ -180,8 +180,8 @@ class FindTest(unittest.TestCase):
         e = Toy(1e12)
         e.jobs = 16
         s = find.Search(e, 1)
-        dear = [(i,) for i in range(20)]
-        given(s, {}, {None: 0, **dict.fromkeys(dear, 4e10)})
+        expensive = [(i,) for i in range(20)]
+        given(s, {}, {None: 0, **dict.fromkeys(expensive, 4e10)})
         s.inside = lambda state, order: ([], [], {})
         ran = []
 
@@ -201,7 +201,7 @@ class FindTest(unittest.TestCase):
 
         s.batch = batch
         with ThreadPoolExecutor(e.jobs) as pool:
-            self.assertLess(spent(3e10), 3.6e10 + 1e9 * len(dear))
+            self.assertLess(spent(3e10), 3.6e10 + 1e9 * len(expensive))
             self.assertEqual({state for state, _ in ran}, set(s.states))
             for money in (1e9, 1e10, 3e10):
                 paid = spent(money)
@@ -247,7 +247,7 @@ class FindTest(unittest.TestCase):
         moving = {"b": 0, "k": [1]}
         self.assertEqual([x for _, x in recipes.objects(s, [step(moving, 3), step(2, 3), step({"k": [1], "b": 0}, 4)])], [moving, 3, 2, 4])
 
-    def test_new_places_and_much_dearer_ones_become_recipes(self):
+    def test_new_places_and_much_more_expensive_ones_become_recipes(self):
         def ask(program, cap, limit=1.0, exe="worker"):
             if "group" in program:
                 return {"ok": True, "group": [ask(p, cap) for p in program["group"]]}
@@ -268,10 +268,10 @@ class FindTest(unittest.TestCase):
         for level in range(3):
             x.learn(level, lambda: (0, 1e12))
         found = adds()
-        self.assertGreaterEqual(found[-1], recipes.MORE)
-        self.assertTrue(all(1 + b >= recipes.MORE * (1 + a) for a, b in zip(found, found[1:])))
+        self.assertGreaterEqual(found[-1], recipes.NEXT_COUNT_FACTOR)
+        self.assertTrue(all(1 + b >= recipes.NEXT_COUNT_FACTOR * (1 + a) for a, b in zip(found, found[1:])))
 
-    def test_a_dear_state_is_reached_once(self):
+    def test_an_expensive_state_is_reached_once(self):
         asked = []
 
         def ask(program, cap, limit=1.0, exe="worker", state=None):
@@ -284,12 +284,12 @@ class FindTest(unittest.TestCase):
         e = Toy(1e12)
         e.ask = ask
         s = find.Search(e, 1)
-        state, order, fills = (0,), find.fill.ORDERS[0], [{"c": "Add", "a": {}, "n": 5}]
+        state, order, fills = (0,), find.fill.FILL_ORDERS[0], [{"c": "Add", "a": {}, "n": 5}]
         s.states, s.price = [None, state], {None: 0, state: 1e9}
         s.inside = lambda state, order: ([], fills, {})
         packs = [[find.Instance([{"c": "Add", "a": {"t": 0, "p": 0}}], random.Random(i), s.s)] for i in range(3)]
         self.assertGreater(s.batch(state, order, 1e6, packs, 1e30, 1e9)[1], 1e9)
-        self.assertEqual((s.reach(state, order), s.near(state), s.reach(state, find.fill.ORDERS[1])), (0, 0, 1e9))
+        self.assertEqual((s.reach(state, order), s.near(state), s.reach(state, find.fill.FILL_ORDERS[1])), (0, 0, 1e9))
         self.assertLess(s.batch(state, order, 1e6, packs, 1e30, 1e9, 1e8)[1], 1e8)
         self.assertEqual([p["steps"] for p, _ in asked], [fills] * 2)
         self.assertEqual([[t["max_ins"] for t in p["tries"]] for p, _ in asked], [[2e7] * 3, [3e8] * 3])
@@ -299,8 +299,8 @@ class FindTest(unittest.TestCase):
         e = Toy(1e12)
         s = find.Search(e, 1)
         s.price = {None: 0, (0,): 1e9, (1,): 1e9, (2,): 1e3}
-        jobs = [("Add", "", (0, 0, (state, order, None), 0), 9, 1e6, "") for state in ((0,), (1,), (2,)) for order in find.fill.ORDERS[:2]]
-        e.keeper.there = {((1,), find.fill.ORDERS[1])}
+        jobs = [("Add", "", (0, 0, (state, order, None), 0), 9, 1e6, "") for state in ((0,), (1,), (2,)) for order in find.fill.FILL_ORDERS[:2]]
+        e.keeper.there = {((1,), find.fill.FILL_ORDERS[1])}
         self.assertEqual([jobs.index(job) for job in s.queue(1, jobs)], [3, 4, 5, 0, 1, 2])
 
     def test_no_find_of_a_process_is_lost(self):
@@ -346,11 +346,11 @@ class FindTest(unittest.TestCase):
         e = Quiet()
         program = {"steps": [step("Make", 5)], "tries": [{"steps": [step("Drop", 1)], "tries": [{"steps": [step("Add", i)], "max_ins": 7} for i in range(9)]}]}
         e.record(program, {"calls": {}, "tries": [{"ok": True, "spent": 50, "calls": {}, "tries": [answer(10 * i, 5) for i in range(8)] + [answer(99, 5, stopped=True)]}]}, 1000)
-        dear = e.finds()["Add"]
-        self.assertEqual([t.cost for t in dear], [99, 70, 60, 50])
-        self.assertEqual({(t.skip, t.setup) for t in dear}, {(2, 1050)})
-        self.assertEqual({t.spent for t in dear}, {1055})
-        self.assertEqual([t.program["steps"] for t in dear[:2]], [[step("Make", 5), step("Drop", 1), step("Add", n)] for n in (2, 7)])
+        expensive = e.finds()["Add"]
+        self.assertEqual([t.cost for t in expensive], [99, 70, 60, 50])
+        self.assertEqual({(t.skip, t.setup) for t in expensive}, {(2, 1050)})
+        self.assertEqual({t.spent for t in expensive}, {1055})
+        self.assertEqual([t.program["steps"] for t in expensive[:2]], [[step("Make", 5), step("Drop", 1), step("Add", n)] for n in (2, 7)])
         for i in range(5):
             e.record({"steps": [step("Add", i)]}, answer(i + 1, 10 + i), 10 + i)
         e.record({"steps": [step("Add", 9)]}, answer(500, 9, stopped=True, cut=[0, 1]), 9)
@@ -375,7 +375,7 @@ class FindTest(unittest.TestCase):
                 return {"calls": {}, "tries": [{"calls": {"Add": {"max": 9000 if not self.new else 900}}}]}
 
         self.assertEqual(find.Finish(Fresh()).confirm(), [])
-        self.assertEqual(asked, [True] * (len(find.SEEDS) + 1))
+        self.assertEqual(asked, [True] * (len(find.CONFIRM_SEEDS) + 1))
 
     def test_a_claim_holds_with_other_random_numbers(self):
         class Seeds:
@@ -421,14 +421,14 @@ class FindTest(unittest.TestCase):
         self.assertEqual([(c, x.cost, x.seeds, x.program["steps"]) for c, x in f.confirm()], [("Add", 4000, [7000, 7100, 4000], ["most"])])
         self.assertEqual({c: (x["costs"], x["only"], x["program"]["steps"]) for c, x in f.once.items()}, {"Add": ([9000, 10, 20], "seed", ["one"]), "Drop": ([8000, 30, 30], "memory layout", ["here"])})
 
-    def test_a_step_counts_with_another_dearest_part(self):
+    def test_a_step_counts_with_another_most_expensive_part(self):
         runs = [{"Add": {"max": 100}, "Add+Drop": {"max": 900}}, {"Add": {"max": 100}, "Add+Make": {"max": 950}, "Drop": {"max": 7}}, {"Add": {"max": 980}}]
         self.assertEqual(find.lowest(runs, "Add+Drop"), {"max": 900, "seeds": [900, 950, 980]})
         self.assertEqual(find.lowest(runs[1:], "Add+Drop"), {"max": 950, "seeds": [950, 980]})
         self.assertEqual(find.lowest(runs, "Drop"), {"max": 0, "seeds": [0, 7, 0]})
         self.assertEqual(find.lowest([], "Drop"), {"max": 0, "seeds": []})
 
-    def test_the_dearest_are_measured_as_often_as_the_money_allows(self):
+    def test_the_most_expensive_are_measured_as_often_as_the_money_allows(self):
         class Clock:
             budget, jobs, spent, fresh, asked, schema = 100, 1, 0, 0, (), Schema(RAW)
 
@@ -447,15 +447,15 @@ class FindTest(unittest.TestCase):
                 return {"ok": True, "calls": {"Add": cost}, "whole": {"Add": {"Drop": {**cost, "max": 60}, "Make": {**cost, "max": 55, "max_ns": 7e9}}}}
 
         e = Clock()
-        both, make, cheap = measure.measured(e, [("Add+", {"steps": ["dear"]}, 10), ("Add+Make", {"steps": ["dear"]}, 10), ("Add", {"steps": ["cheap"]}, 40)], 130)
-        self.assertEqual([(steps, inside) for _, steps, inside in e.asked], [("dear", False), ("cheap", False), ("dear", True), ("dear", False), ("dear", False), ("dear", False), ("dear", False)])
+        both, make, cheap = measure.measured(e, [("Add+", {"steps": ["expensive"]}, 10), ("Add+Make", {"steps": ["expensive"]}, 10), ("Add", {"steps": ["cheap"]}, 40)], 130)
+        self.assertEqual([(steps, inside) for _, steps, inside in e.asked], [("expensive", False), ("cheap", False), ("expensive", True), ("expensive", False), ("expensive", False), ("expensive", False), ("expensive", False)])
         self.assertEqual((e.fresh, {exe for exe, *_ in e.asked}), (12, {"worker_full"}))
         self.assertEqual((both["time_s"], both["time_median_s"], both["runs"], both["misses"], both["allocated_bytes"], both["freed_bytes"], both["peak_bytes"], both["allocator"]), (1, 5, 5, 70, 96, 32, 80, round(20 / 60, 3)))
         self.assertEqual((make["time_s"], cheap["runs"]), (7, 1))
-        self.assertEqual(measure.measured(e, [("Add", {"steps": ["dear"]}, 10)], 0), [None])
+        self.assertEqual(measure.measured(e, [("Add", {"steps": ["expensive"]}, 10)], 0), [None])
         self.assertIn("33% of the instructions", measure.told(both))
         self.assertIn("costs 1,500 bytes, 7 tokens, -20 toll; 1 s", measure.told({**both, "price": {"bytes": 1500, "tokens": 7, "toll": -20}}))
-        price = measure.parts({"steps": [{"sent": 9, "paid": {"tokens": 2}}, {"sent": 5, "paid": {"toll": -3}}], "calls": {"Add": {"max": 1, **{"max_" + k: 0 for k in measure.PARTS}}}}, "Add", sent="bytes")["price"]
+        price = measure.parts({"steps": [{"sent": 9, "paid": {"tokens": 2}}, {"sent": 5, "paid": {"toll": -3}}], "calls": {"Add": {"max": 1, **{"max_" + k: 0 for k in measure.COST_KINDS}}}}, "Add", sent="bytes")["price"]
         self.assertEqual(price, {"bytes": 14, "tokens": 2, "toll": -3})
         self.assertIn("; Read 0.6 s, 40 misses, 2,438 times", measure.told({**both, "parts": measure.shares({"Read": {"ns": 6e8, "l2": 40, "times": 2438}, "Add": {"ns": 1e6, "l2": 3, "times": 0}})}))
         self.assertEqual(measure.loaded([{**both, "running": 40, "cpus": 96}, None]), [])
@@ -498,18 +498,18 @@ class FindTest(unittest.TestCase):
         self.assertEqual(fill.room(e, full, 200), (25, 250))
         self.assertEqual(fill.room(e, lambda n: None, 200), (0, 0))
 
-    def test_cheap_finds_of_dear_programs_do_not_tie_up_the_money(self):
+    def test_cheap_finds_of_expensive_programs_do_not_tie_up_the_money(self):
         item = lambda n, cost, spent: [Find(cost, spent, {"steps": [{"c": "Make", "n": n, "a": {}}], "digest": "none"})]
         finds = {"Add": item(1, 1e9, 1e10)}
         e = types.SimpleNamespace(budget=1e12, finds=lambda odd=False: {} if odd else finds)
-        capped = lambda: find.closing(e, most=find.CLOSING * e.budget)
+        capped = lambda: find.closing(e, most=find.CLOSING_SHARE * e.budget)
         plain = capped()
         self.assertGreater(plain, 2e10)
         finds.update({f"Look{n}": item(n, 10, 3e11) for n in range(2, 6)})
         self.assertEqual(capped(), plain)
         self.assertGreater(find.closing(e), e.budget)
         finds.update({f"Seek{n}": item(n, 100, 2e10) for n in range(6, 40)})
-        self.assertTrue(plain < capped() <= plain + find.CLOSING * e.budget)
+        self.assertTrue(plain < capped() <= plain + find.CLOSING_SHARE * e.budget)
         finds["Add"] = item(1, 1e9, 2.5e11)
         self.assertGreater(capped(), 5e11)
 
@@ -523,7 +523,7 @@ class FindTest(unittest.TestCase):
         self.assertAlmostEqual(paid, 1.1 * (1000 + 100 + 50 + 40 + 30))
         self.assertEqual([[f.cost for f, _ in l.values()] for l in find.together(finds, 1.1 * 1160)[0].values()], [[9, 8]])
 
-    def test_the_dearest_program_is_confirmed_first(self):
+    def test_the_most_expensive_program_is_confirmed_first(self):
         class Tight:
             budget, spent = 1.4e8, 0
             best = {c: [Find(v, 4e7, {"steps": [c]})] for c, v in (("Add", 100), ("Drop", 900))}
@@ -597,9 +597,9 @@ class FindTest(unittest.TestCase):
                 def run(q):
                     last = q["steps"][-1]["s"][0]
                     done = min(last["n"], q["max_ins"] // 100)
-                    dear = max(i for i in (0, 40, 700) if i < done)
+                    expensive = max(i for i in (0, 40, 700) if i < done)
                     self.paid += 100 * done
-                    return {"ok": True, "odd": 0, "spent": 100 * done, "calls": {"Add": {"max": 1000 + 10 * dear, "max_step": 0, "max_at": dear}}, "steps": [{"ins": 100 * done}], **({"stopped": True} if done < last["n"] else {})}
+                    return {"ok": True, "odd": 0, "spent": 100 * done, "calls": {"Add": {"max": 1000 + 10 * expensive, "max_step": 0, "max_at": expensive}}, "steps": [{"ins": 100 * done}], **({"stopped": True} if done < last["n"] else {})}
                 a = {"ok": True, "odd": 0, "calls": {}, "steps": [], "tries": [run(q) for q in program["tries"]]}
                 a["spent"] = sum(t["spent"] for t in a["tries"])
                 self.record(program, a, 0)
@@ -628,8 +628,8 @@ class FindTest(unittest.TestCase):
         a = {"steps": [{"calls": 2, "skipped": 0, "ins": 200}, {"calls": 3, "skipped": 1, "ins": 9100, "part": "Drop"}],
              "calls": {"Add": {"max": 100, "max_step": 0, "max_at": 0}, "Drop": {"max": 9000, "max_step": 1, "max_at": 0}},
              "whole": {"Add": {"Add": {"max": 100, "max_step": 0, "max_at": 0, "with": {"Add": 100}}, "Drop": {"max": 9100, "max_step": 1, "max_at": 0, "with": {"Add": 100, "Drop": 9000}}}}}
-        cheap, dear = object(), object()
-        self.assertEqual({k: v for k, (v, *_) in s.score(None, program["steps"], [cheap, dear], a).items()}, {("Add", id(cheap)): 100, ("Add+Drop", id(dear)): 9100})
+        cheap, expensive = object(), object()
+        self.assertEqual({k: v for k, (v, *_) in s.score(None, program["steps"], [cheap, expensive], a).items()}, {("Add", id(cheap)): 100, ("Add+Drop", id(expensive)): 9100})
 
         class Quiet(Engine):
             def __init__(self):
@@ -641,7 +641,7 @@ class FindTest(unittest.TestCase):
         e.record(program, a, 1)
         self.assertEqual({t: l[0][0] for t, l in e.finds().items()}, {"Add": 100, "Drop": 9000, "Add+Drop": 9100})
 
-    def test_a_very_dear_find_does_not_hide_parts_that_are_dear_in_themselves(self):
+    def test_a_very_expensive_find_does_not_hide_parts_that_are_expensive_in_themselves(self):
         from engine import shown
 
         costs = {"Add+Make": 114 * 10**9, "Add+Drop": 19 * 10**9, "Add+a": 9 * 10**8, **{f"Add+{i}": (i + 2) * 10**9 for i in range(6)}}
@@ -659,7 +659,7 @@ class FindTest(unittest.TestCase):
         out = find.by_step({t: Find(c, 1, {"steps": [t]}, inner={t.split("+")[1]: c}) for t, c in costs.items()})
         self.assertEqual({t: f.cost for t, f in out.items()}, {"Add+": costs["Add+Make"], **{t: costs[t] for t in kept - {"Add+Make"}}})
 
-    def test_further_causes_of_a_dear_step_stay_in_the_result(self):
+    def test_further_causes_of_an_expensive_step_stay_in_the_result(self):
         from engine import Find
 
         def f(cost, **parts):
@@ -673,7 +673,7 @@ class FindTest(unittest.TestCase):
             for i in range(30):
                 x = find.Instance([{"c": "Add", "a": {"t": 0, "p": 0}}], random.Random(i), s.s)
                 x.root = str(i)
-                s.put(t, v + i, (None, find.fill.ROWS, x), 1e3)
+                s.put(t, v + i, (None, find.fill.ROW_ORDER, x), 1e3)
         s.journal.read()
         s.journal.agreed["level", 0] = 9e8, 0
         money, seen = collections.Counter(), collections.defaultdict(set)
@@ -725,7 +725,7 @@ class FindTest(unittest.TestCase):
         self.assertEqual((e.finds()["Add"][0].cost, e.finds(True)["Add"][0].cost), (1000, 6000))
         self.assertEqual({t: l[0].cost for t, l in find.unrepaired(e).items()}, {"Add": 6000})
         plain = find.closing(e)
-        self.assertEqual(find.closing(e, 5e9), plain + 5e9 + find.PROOF * 10)
+        self.assertEqual(find.closing(e, 5e9), plain + 5e9 + find.PROOF_FACTOR * 10)
         e.spent_ = e.budget - plain
         f = find.Finish(e)
         f.repair()
@@ -961,7 +961,7 @@ class FindTest(unittest.TestCase):
         self.assertEqual(max(n for n, *_ in climb.ends(loop(old, inner), points, True)), 50)
         self.assertEqual(max(n for n, *_ in climb.ends(loop(new, inner), points, True)), 100)
 
-    def test_a_dear_state_without_a_cheap_one_like_it_gets_one(self):
+    def test_an_expensive_state_without_a_cheap_one_like_it_gets_one(self):
         import fill
         shapes = [("Make", {"size": n}) for n in (1, 9, 5)]
         way = lambda q, cost, held=1: types.SimpleNamespace(cost=cost, levels={"held": held}, phases=[{"shape": q, "parts": [], "rounds": 1, "inner": 1}])
@@ -973,7 +973,7 @@ class FindTest(unittest.TestCase):
             self.assertEqual(fill.cheaper(e, [way(shapes[1], 100), way(shapes[0], 9)], climb, 50), [])
             self.assertEqual(fill.cheaper(e, [way(shapes[1], 40)], climb, 50), [])
 
-    def test_objects_that_name_the_same_one_are_kept_if_a_call_gets_dearer(self):
+    def test_objects_that_name_the_same_one_are_kept_if_a_call_gets_more_expensive(self):
         import fill
 
         class Net:
@@ -986,12 +986,12 @@ class FindTest(unittest.TestCase):
 
             def ask(self, program, cap, state=None):
                 same = not any(program["steps"][0]["a"]["others"]["k"])
-                return {"ok": True, "setup": 1, "spent": 1, "tries": [{"calls": {"Bring": {"max": self.dear if same else 2000}}}] * len(program["tries"])}
+                return {"ok": True, "setup": 1, "spent": 1, "tries": [{"calls": {"Bring": {"max": self.expensive if same else 2000}}}] * len(program["tries"])}
 
         e = Net()
         way = fill.Way(e, [{"parts": [[0, "Bring", {"t": {"how": "outer", "by": 1, "new": 1}}]], "inner": 1, "rounds": 500, "shape": fill.shapes(e.schema)[0]}], 1e6)
         way.levels = {"held": 0.1}
-        for e.dear, many in ((9000, 1), (3000, 0)):
+        for e.expensive, many in ((9000, 1), (3000, 0)):
             self.assertEqual([w.phases[0]["shape"][1]["others"]["k"] for w in fill.shared(e, [way])], [[0]] * many)
 
     def test_a_state_of_large_objects_costs_as_much_as_the_full_one(self):
@@ -1018,7 +1018,7 @@ class FindTest(unittest.TestCase):
         (way,) = fill.heavier(e, [full], climb, [large])
         self.assertEqual((way.corners, way.phases[0]["shape"][1]["others"]["n"]), ([(19, 10)], 50))
 
-    def test_what_follows_a_wait_and_a_dear_call_is_tried(self):
+    def test_what_follows_a_wait_and_an_expensive_call_is_tried(self):
         e = Toy(1e12)
         e.schema = Schema({"component": "w", "limits": {}, "meters": [{"name": "m", "max": 9}], "calls": [
             {"name": "Wait", "trigger": ["clock"], "args": [{"name": "s", "kind": "int", "lo": 0, "hi": 60}]},
@@ -1033,7 +1033,7 @@ class FindTest(unittest.TestCase):
             return {"ok": True, "setup": 1, "spent": 10, "tries": [{"ok": True, "spent": 100 * len(t["steps"]), "tries": inner(t)} for t in program["tries"]]}
 
         e.ask = ask
-        s.two_calls(None, find.fill.ROWS, ["Ask"], 1e7, 0)
+        s.two_calls(None, find.fill.ROW_ORDER, ["Ask"], 1e7, 0)
         first, *rest = asked
         self.assertEqual([[z["c"] for z in t["steps"]] for t in first], [["Wait"], ["Wait", "Ask"]])
         self.assertEqual([[z["c"] for z in t["steps"]] for t in rest[0]], [["Wait", "Ask"]])
@@ -1050,8 +1050,8 @@ class FindTest(unittest.TestCase):
         return e, s
 
     def test_first_come_the_calls_that_leave_a_state_no_cheaper_one_left(self):
-        e, s = self.waiting([(n, []) for n in ("Same", "Level", "Again", "Option", "Dear")])
-        left = {"Same": (0, "a", 10), "Level": (5, "b", 40), "Again": (5, "b", 60), "Option": (0, "c", 20), "Dear": (7, "d", 90)}
+        e, s = self.waiting([(n, []) for n in ("Same", "Level", "Again", "Option", "Expensive")])
+        left = {"Same": (0, "a", 10), "Level": (5, "b", 40), "Again": (5, "b", 60), "Option": (0, "c", 20), "Expensive": (7, "d", 90)}
 
         def ask(program, cap, limit=1.0, exe="worker", state=None):
             self.assertEqual(program["tries"][0]["steps"], [{"c": "Wait", "a": {"s": 60}}])
@@ -1059,9 +1059,9 @@ class FindTest(unittest.TestCase):
             return {"ok": True, "setup": 1, "spent": 9, "tries": [{"ok": True, "meters": {"m": of(t)[0]}, "digest": of(t)[1], "spent": of(t)[2]} for t in program["tries"]]}
 
         e.ask = ask
-        self.assertEqual(sorted(left, key=s.leaders("full", find.fill.ROWS).get), ["Level", "Dear", "Option", "Same", "Again"])
+        self.assertEqual(sorted(left, key=s.leaders("full", find.fill.ROW_ORDER).get), ["Level", "Expensive", "Option", "Same", "Again"])
         e.ask = lambda *a, **k: None
-        self.assertEqual(s.leaders("full", find.fill.ROWS), {})
+        self.assertEqual(s.leaders("full", find.fill.ROW_ORDER), {})
 
     def test_pairs_stop_at_the_limit_and_the_promising_ones_come_first(self):
         e, s = self.waiting([(n, []) for n in "ABCDEFGHIJ"])
@@ -1073,41 +1073,41 @@ class FindTest(unittest.TestCase):
             return {"ok": True, "setup": 1, "spent": 100, "tries": [{"ok": True, "spent": 10, "tries": [{"ok": True, "spent": 1, "calls": {}} for _ in t["tries"]]} for t in program["tries"]]}
 
         e.ask = ask
-        self.assertEqual(s.two_calls("full", find.fill.ROWS, list("ABCDEFGHIJ"), 1e7, 0), (8, 11))
+        self.assertEqual(s.two_calls("full", find.fill.ROW_ORDER, list("ABCDEFGHIJ"), 1e7, 0), (8, 11))
         self.assertEqual(asked, [["Wait", "H", "C", "A"], ["B", "D", "E", "F"]])
 
-    def test_a_state_that_is_dear_to_reach_keeps_its_share_of_the_tries(self):
+    def test_a_state_that_is_expensive_to_reach_keeps_its_share_of_the_tries(self):
         e, s = self.waiting([(n, [{"name": "v", "kind": "choice", "options": [str(i) for i in range(400)]}]) for n in "AB"])
         ran = collections.Counter()
 
-        def batch(state, order, price, packs, room, cap, dear=0):
+        def batch(state, order, price, packs, room, cap, known_cost=0):
             spent = 100 if ran[state] else 100 + s.price[state]
             ran[state] += len(packs)
             e.spent += spent
             return {}, spent
 
         s.batch, s.reach, s.two_calls = batch, lambda state, order: 0, lambda *a: (0, 0)
-        s.price, s.plain_end = {"cheap": 0, "dear": 500}, 1000
-        s.reserve([("cheap", find.fill.ROWS), ("dear", find.fill.ROWS)])
-        s.call_each(("cheap", find.fill.ROWS))
-        s.call_each(("dear", find.fill.ROWS))
-        self.assertEqual(ran, {"cheap": 3 * find.SOME, "dear": 3 * find.SOME})
+        s.price, s.plain_end = {"cheap": 0, "expensive": 500}, 1000
+        s.reserve([("cheap", find.fill.ROW_ORDER), ("expensive", find.fill.ROW_ORDER)])
+        s.call_each(("cheap", find.fill.ROW_ORDER))
+        s.call_each(("expensive", find.fill.ROW_ORDER))
+        self.assertEqual(ran, {"cheap": 3 * find.FIRST_TRIES, "expensive": 3 * find.FIRST_TRIES})
 
     def test_the_tries_of_a_call_alone_count_against_the_limit(self):
         e, s = self.waiting([(n, [{"name": "v", "kind": "choice", "options": [str(i) for i in range(90)]}]) for n in "AB"])
         ran = []
 
-        def batch(state, order, price, packs, room, cap, dear=0):
+        def batch(state, order, price, packs, room, cap, known_cost=0):
             ran.append([(x.steps[-1]["c"], x.steps[-1]["a"].get("v")) for (x,) in packs])
             e.spent += 100
             return {}, 100
 
         s.batch, s.plain_end, s.reach = batch, 150, lambda state, order: 0
         s.price["full"] = 0
-        s.reserve([("full", find.fill.ROWS)])
-        s.call_each(("full", find.fill.ROWS))
+        s.reserve([("full", find.fill.ROW_ORDER)])
+        s.call_each(("full", find.fill.ROW_ORDER))
         self.assertEqual(len(ran), 2)
-        self.assertEqual([len(l) for l in ran], [find.SOME] * 2)
+        self.assertEqual([len(l) for l in ran], [find.FIRST_TRIES] * 2)
         tried = collections.Counter(c for c, _ in ran[0])
         self.assertLessEqual(abs(tried["A"] - tried["B"]), 1)
 
@@ -1231,12 +1231,12 @@ class FindTest(unittest.TestCase):
         self.assertEqual({z.by[2][2] for z in itertools.islice(c.plain(r, 1, known), 2)}, {1})
         self.assertGreater(c.weight("Drop"), c.weight("Add"))
         old = c.built[0]._replace(meters={"size": 400, "late": 100}, costs={"Look": 3000})
-        few, all_gone, dear = (c.gain(old, {"size": 396, "late": late}, {"Look": cost}) for late, cost in ((99, 3000), (0, 2000), (99, 3 * 10**6 + 1)))
+        few, all_gone, expensive = (c.gain(old, {"size": 396, "late": late}, {"Look": cost}) for late, cost in ((99, 3000), (0, 2000), (99, 3 * 10**6 + 1)))
         self.assertLess(few, 0.01)
-        self.assertEqual((all_gone, round(dear, 3)), (0.5, 0.5))
+        self.assertEqual((all_gone, round(expensive, 3)), (0.5, 0.5))
         self.assertGreater(c.gain(old, {}, {"Look": 3 * 10**7}), all_gone)
 
-    def test_the_dearest_programs_change_at_their_beginning_and_their_end(self):
+    def test_the_most_expensive_programs_change_at_their_beginning_and_their_end(self):
         class Modal(Toy):
             def __init__(self, budget):
                 super().__init__(budget)
@@ -1348,8 +1348,8 @@ class FindTest(unittest.TestCase):
                     for z in q["steps"]:
                         a = z["a"]
                         keys = a.get("keys", keys)
-                        dear = keys and {1: 10**6 * a.get("count", 0), 2: 2 * 10**6 * a.get("count", 0) - 11 * 10**5, 3: 10**6 * a.get("count", 0) - 10**3}.get(a.get("type"))
-                        costs.append(10 if z["c"] == "Mode" else dear or 10**3 * a["count"])
+                        expensive = keys and {1: 10**6 * a.get("count", 0), 2: 2 * 10**6 * a.get("count", 0) - 11 * 10**5, 3: 10**6 * a.get("count", 0) - 10**3}.get(a.get("type"))
+                        costs.append(10 if z["c"] == "Mode" else expensive or 10**3 * a["count"])
                     i, spent = len(costs) - 1, sum(costs)
                     t = {"ok": True, "calls": {q["steps"][i]["c"]: {"max": costs[i], "max_step": i, "max_at": 0}}, "spent": spent, **({"stopped": True} if spent > q["max_ins"] else {}),
                          "steps": [{"ins": c, "sent": 1000 * (1 + z["a"].get("count", 0))} for c, z in zip(costs, q["steps"])]}
@@ -1369,7 +1369,7 @@ class FindTest(unittest.TestCase):
         self.assertEqual(e.finds()["Send"][0].cost, 2 * 10**6 * 2000 - 11 * 10**5)
         self.assertLessEqual(e.spent, 1.1e11)
 
-    def test_the_first_step_does_the_same_in_any_order_and_a_dear_form_leaves_the_others_their_money(self):
+    def test_the_first_step_does_the_same_in_any_order_and_an_expensive_form_leaves_the_others_their_money(self):
         class Both(Toy):
             def __init__(self, budget, backwards):
                 super().__init__(budget)
@@ -1446,11 +1446,11 @@ class FindTest(unittest.TestCase):
         self.assertEqual([(r["target"], r["claim"], r.get("settings"), [z["c"] for z in r["program"]["steps"]], r["measured"]["state"]["steps"]) for r in out["results"]],
                          [("call:Add", 90000, ["Tune"], ["Tune", "Add"], 2), ("call:Add", 9000, None, ["Add"], 1), ("call:Drop", 9000, None, ["Drop"], 1)])
 
-    def test_a_step_that_is_not_listed_without_a_setting_counts_by_its_dearest_part(self):
+    def test_a_step_that_is_not_listed_without_a_setting_counts_by_its_most_expensive_part(self):
         row = lambda target, claim, **parts: {"target": target, "claim": claim, **({"with": parts} if parts else {})}
         old = [row("step:Add", 90000, Read=80000, Sort=7000), row("call:Sort", 20000)]
         new = [row("step:Add+Sort", 50000, Sort=21000), row("step:Drop+Sort", 50000, Sort=30000), row("call:Look", 3000), row("call:Late", 100)]
-        self.assertEqual([r["target"] for r in find.dearer(new, old)], ["step:Drop+Sort", "call:Look"])
+        self.assertEqual([r["target"] for r in find.more_expensive(new, old)], ["step:Drop+Sort", "call:Look"])
 
     def test_a_setting_of_the_operator_is_used_and_told(self):
         from engine import names, settings
@@ -1522,7 +1522,7 @@ class FindTest(unittest.TestCase):
         s.search()
         self.assertFalse(s.table["Drop"])
 
-    def test_a_dear_find_of_another_kind_stays_beside_a_dearer_one(self):
+    def test_an_expensive_find_of_another_kind_stays_beside_a_more_expensive_one(self):
         class Seen(Engine):
             def __init__(self):
                 self.schema, self.best, self.cheap, self.journal, self.seen = Schema(RAW), {}, 1e12, Journal(), {}
@@ -1552,9 +1552,9 @@ class FindTest(unittest.TestCase):
         way.levels = {"level": 1.0}
         (kind, steps, price, (state, order)), = s.one_state_of_each_kind()
         self.assertEqual(kind, {"level"})
-        self.assertEqual((steps, price, order), (sum(s.inside(state, find.fill.ROWS)[:2], []), s.price[state], find.fill.ROWS))
+        self.assertEqual((steps, price, order), (sum(s.inside(state, find.fill.ROW_ORDER)[:2], []), s.price[state], find.fill.ROW_ORDER))
 
-    def test_of_what_was_seen_the_dearest_of_each_other_cause_is_confirmed(self):
+    def test_of_what_was_seen_the_most_expensive_of_each_other_cause_is_confirmed(self):
         def seen(cost, name):
             return find.Find(cost, 10, {"steps": [name]}, at=(0, 0))
         mine, same, other, less, gone = seen(9e9, "mine"), seen(4e9, "same"), seen(3e8, "other"), seen(2e8, "less"), seen(1.5e8, "gone")
@@ -1577,7 +1577,7 @@ class Box:
     def __init__(self, budget):
         self.keeper, self.budget, self.jobs, self.spent, self.own = Keeper(), budget, 1, 0, 0
         self.lock, self.log, self.journal, self.finds = threading.RLock(), lambda m: None, Journal(), lambda odd=False: {}
-        self.places, self.top = memoryview(mmap.mmap(-1, len(self.schema.calls) * PLACES * CELL)).cast("I"), collections.Counter()
+        self.places, self.top = memoryview(mmap.mmap(-1, len(self.schema.calls) * PLACES_PER_CALL * PLACE_BYTES)).cast("I"), collections.Counter()
 
     def map(self, f, items, each=1):
         return [f(x) for x in items]
@@ -1685,9 +1685,9 @@ class Toy:
     def __init__(self, budget):
         self.keeper = Keeper()
         self.schema, self.budget, self.jobs, self.spent = Schema(RAW), budget, 1, 0
-        self.lock, self.log, self.dearest = threading.RLock(), lambda m: None, []
+        self.lock, self.log, self.most_expensive = threading.RLock(), lambda m: None, []
         self.best, self.finds, self.own, self.journal = {}, lambda odd=False: {}, 0, Journal()
-        self.places = memoryview(mmap.mmap(-1, len(self.schema.calls) * PLACES * CELL)).cast("I")
+        self.places = memoryview(mmap.mmap(-1, len(self.schema.calls) * PLACES_PER_CALL * PLACE_BYTES)).cast("I")
 
     def map(self, f, items):
         return [f(x) for x in items]
@@ -1705,7 +1705,7 @@ class Toy:
             if total > cap:
                 break
         self.spent += total
-        self.dearest.append(total)
+        self.most_expensive.append(total)
         return {"ok": True, "steps": steps, "calls": calls, "spent": total, "stopped": total > cap}
 
 

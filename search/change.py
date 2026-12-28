@@ -7,18 +7,23 @@ import json
 import math
 import random
 
-from engine import COSTS, ODD, PART, Shared, caller, causes, finished, is_object, weighed
-from fill import ROWS
+from engine import COST_FIELDS, COST_MARGIN, LARGEST_RUN_DIVISOR, LEAST_FIND_COST, ODD_COST_WEIGHT, SLIGHTLY_MORE, USUAL_COST, Shared, caller, causes, finished, is_object, weighed
+from fill import ROW_ORDER
 from recipes import copied, objects, value
 
-FOLDS, LAYERS, PACK, BEYOND, ROUNDS, LEVELS, RAISE, SMALL, FIRST, LEAST = (1, 1, 1, 2, 2, 4, 16, 1 << 30), 64, 8, 1000, 4, 8, 8, 1e-3, 0.5, 0.25
-DEAR, USUAL, DECADES = 2000, 300, 6
+NUMBER_FOLDS, HELD_LAYERS, OBJECT_NUMBER_GAP = (1, 1, 1, 2, 2, 4, 16, 1 << 30), 64, 1000
+STATES_AT_ONCE, REFILL_ROUNDS = 8, 4
+ADDER_LEVELS, ADDER_FACTOR, LARGEST_REFILL_FACTOR = 8, 8, 8
+UNMEASURED_PRICE_FACTOR, NEW_STATE_PRICE_FACTOR = 8, 0.5
+PLAIN_CHANGES_SHARE = 0.5
+NEGLIGIBLE_LOSS, FULL_METER_WEIGHT = 1e-3, 0.1
+LEAST_WEIGHT, GAIN_DECADES = 0.25, 6
 
 State = collections.namedtuple("State", "steps held used adder full meters price odd by costs", defaults=[0, (), {}])
 
 
 def layers(n, wide):
-    return [(j, wide, n // wide) for j in range(min(wide, LAYERS))] if n >= wide else []
+    return [(j, wide, n // wide) for j in range(min(wide, HELD_LAYERS))] if n >= wide else []
 
 
 def roles(schema, steps):
@@ -32,7 +37,7 @@ def view(held):
 class Drawn:
     def __init__(self, r, fresh=None):
         self.r, self.fresh = r, fresh
-        self.apart, self.fold = fresh is not None or r.random() < 0.5, 1 if fresh else r.choice(FOLDS)
+        self.apart, self.fold = fresh is not None or r.random() < 0.5, 1 if fresh else r.choice(NUMBER_FOLDS)
         self.split = self.fold > 1 and r.random() < 0.5
 
     def __call__(self, i, q, l):
@@ -45,7 +50,7 @@ class Plain:
     apart = split = False
 
     def __init__(self, last, wide):
-        self.last, self.fold = last, FOLDS[-1] if wide else 1
+        self.last, self.fold = last, NUMBER_FOLDS[-1] if wide else 1
 
     def __call__(self, i, q, l):
         return (l[-((i + self.last) % 2)], False) if q[1] < 0 else None
@@ -84,7 +89,7 @@ def wave(schema, r, state, steps, how, fresh=None, need=0):
         b = used.get(k, 0)
         at[q] = b, 1, m, 1, 1
         used[k] = b + times * m
-        held[k] = (held.get(k, []) + [(b + i * m, 1, m) for i in range(min(times, LAYERS))])[-LAYERS:]
+        held[k] = (held.get(k, []) + [(b + i * m, 1, m) for i in range(min(times, HELD_LAYERS))])[-HELD_LAYERS:]
     size, out = {**dict.fromkeys(loop.values(), 1), **size}, []
     for z in [z for z in steps if z["c"] not in schema.build or objects(schema, [z])[0] in new]:
         own = roles(schema, [z])
@@ -107,7 +112,7 @@ def wave(schema, r, state, steps, how, fresh=None, need=0):
         out.append(z)
     if how.split:
         for k in kinds:
-            held[k] = [(b + s * j, s * f, n // f) for b, s, n in held[k] for f in [min(how.fold, n)] for j in range(min(f, LAYERS))][:LAYERS]
+            held[k] = [(b + s * j, s * f, n // f) for b, s, n in held[k] for f in [min(how.fold, n)] for j in range(min(f, HELD_LAYERS))][:HELD_LAYERS]
     adder = state.adder or ((steps, new[-1]) if new else None)
     return state._replace(steps=state.steps + [{"n": times, "s": out}], held=held, used=used, adder=adder, by=())
 
@@ -122,8 +127,8 @@ class Changes:
         for state in sorted(search.price.at, key=lambda s: search.price[s]):
             if state and state[3:]:
                 continue
-            before, body, sizes = search.inside(state, ROWS)
-            self.names.append((state, ROWS))
+            before, body, sizes = search.inside(state, ROW_ORDER)
+            self.names.append((state, ROW_ORDER))
             held = {k: layers(*n) for k, n in sizes.items()}
             self.built.append(State(before + body, held, {k: n for k, (n, _) in sizes.items()}, self.adder(state), ({}, {}), None, search.price[state]))
         self.base = len(self.built)
@@ -142,7 +147,7 @@ class Changes:
             self.built[at] = State(*state)
             self.search.price[self.names[at][0]] = min(self.search.price[self.names[at][0]], self.built[at].price)
             return
-        self.names.append((("built", len(self.built)), ROWS))
+        self.names.append((("built", len(self.built)), ROW_ORDER))
         self.built.append(State(*state))
         for k, v in keys:
             if v > self.kept.get(k, (0,))[0]:
@@ -160,9 +165,9 @@ class Changes:
         return self.most[meter] < self.s.maxima.get(meter, math.inf) / 2
 
     def gain(self, old, new, costs):
-        moved = max((abs(v - old.meters.get(m, 0)) / max(v, old.meters.get(m, 0)) * (1 if self.low(m) else PART) for m, v in new.items() if v != old.meters.get(m, 0)), default=0)
-        dearer = max((math.log10(v / max(USUAL, old.costs.get(c, 0))) for c, v in costs.items() if v > DEAR), default=0)
-        return max(moved / 2, min(1, dearer / DECADES))
+        moved = max((abs(v - old.meters.get(m, 0)) / max(v, old.meters.get(m, 0)) * (1 if self.low(m) else FULL_METER_WEIGHT) for m, v in new.items() if v != old.meters.get(m, 0)), default=0)
+        cost_gain = max((math.log10(v / max(USUAL_COST, old.costs.get(c, 0))) for c, v in costs.items() if v > LEAST_FIND_COST), default=0)
+        return max(moved / 2, min(1, cost_gain / GAIN_DECADES))
 
     def pick(self, r):
         call = r.choice(sorted({caller(k) for k in self.kept}))
@@ -177,7 +182,7 @@ class Changes:
 
     def weight(self, key):
         n, moved = self.moves.get(key, (0, 0))
-        return max(LEAST, (0.5 + moved) / (1 + n))
+        return max(LEAST_WEIGHT, (0.5 + moved) / (1 + n))
 
     def step(self, r, state, known):
         if state.adder and r.random() < 0.25:
@@ -223,8 +228,8 @@ class Changes:
     def ask(self, r, i, states, cap, grow, left, probe):
         parent, name = self.built[i], self.names[i]
         probes = [self.search.probes(r, view(z.held)) if probe else [] for z in states]
-        tries = [{"steps": z.steps[len(parent.steps):], "digest": "none", "max_ins": grow, "tries": [{"steps": finished(self.s, p), "digest": "none", "max_ins": max(1, grow // 50), "only": COSTS} for *_, p in l]} for z, l in zip(states, probes)]
-        a = self.e.ask({"steps": parent.steps, "digest": "none", "tries": tries}, min(cap, (1.1 if parent.meters else RAISE) * parent.price) * (not self.e.keeper.has(name)) + min(left, 2 * grow), self.search.limit, state=name)
+        tries = [{"steps": z.steps[len(parent.steps):], "digest": "none", "max_ins": grow, "tries": [{"steps": finished(self.s, p), "digest": "none", "max_ins": max(1, grow // 50), "only": COST_FIELDS} for *_, p in l]} for z, l in zip(states, probes)]
+        a = self.e.ask({"steps": parent.steps, "digest": "none", "tries": tries}, min(cap, (COST_MARGIN if parent.meters else UNMEASURED_PRICE_FACTOR) * parent.price) * (not self.e.keeper.has(name)) + min(left, 2 * grow), self.search.limit, state=name)
         out = []
         if not a or a.get("stopped"):
             return out, a["spent"] if a else left
@@ -244,8 +249,8 @@ class Changes:
 
     def better(self, z, got=()):
         full = 1.1 - 0.1 * self.lost(z)
-        keys = [(n, full * v * (ODD if z.odd else 1)) for n, v in z.meters.items() if self.low(n)] + [(c, full * v) for c, _, v, _ in got if v > DEAR]
-        return [(k, v) for k, v in keys if v > 1.05 * self.kept.get(k, (0,))[0]]
+        keys = [(n, full * v * (ODD_COST_WEIGHT if z.odd else 1)) for n, v in z.meters.items() if self.low(n)] + [(c, full * v) for c, _, v, _ in got if v > LEAST_FIND_COST]
+        return [(k, v) for k, v in keys if v > SLIGHTLY_MORE * self.kept.get(k, (0,))[0]]
 
     def judge(self, z, got):
         with self.journal.lock:
@@ -259,16 +264,16 @@ class Changes:
         for c, x, v, p in got:
             if c in best:
                 x.root = x.signature() + str(state)
-                self.search.put(c, v, (state, ROWS, x), z.price)
-                out[id(x)] = z._replace(steps=z.steps + p, used={k: n + BEYOND for k, n in z.used.items()})
+                self.search.put(c, v, (state, ROW_ORDER, x), z.price)
+                out[id(x)] = z._replace(steps=z.steps + p, used={k: n + OBJECT_NUMBER_GAP for k, n in z.used.items()})
         return list(out.values())
 
     def lost(self, z):
         return max(((v - z.meters[m]) / v for m, v in z.full[0].items() if m in self.s.maxima and v), default=0)
 
     def further(self, x, y):
-        most = {m: v for m, v in x.full[0].items() if v > 0.9 * self.s.maxima.get(m, math.inf) and x.meters[m] < y.meters[m] < (1 - SMALL) * v}
-        return min([1.1 * (v - y.meters[m]) / (y.meters[m] - x.meters[m]) for m, v in most.items()] + [RAISE]) if most else 0
+        most = {m: v for m, v in x.full[0].items() if v > 0.9 * self.s.maxima.get(m, math.inf) and x.meters[m] < y.meters[m] < (1 - NEGLIGIBLE_LOSS) * v}
+        return min([1.1 * (v - y.meters[m]) / (y.meters[m] - x.meters[m]) for m, v in most.items()] + [LARGEST_REFILL_FACTOR]) if most else 0
 
     def raised(self, adder, level):
         steps, fresh = adder
@@ -277,7 +282,7 @@ class Changes:
             for a in self.s.calls[z["c"]]["args"]:
                 if a["kind"] == "int":
                     new = copied(steps)
-                    new[i]["a"][a["name"]] = min(a["hi"], max(1, z["a"].get(a["name"], a["lo"])) * RAISE ** level)
+                    new[i]["a"][a["name"]] = min(a["hi"], max(1, z["a"].get(a["name"], a["lo"])) * ADDER_FACTOR ** level)
                     out += [(new, fresh)] * (new != steps)
         return out
 
@@ -285,11 +290,11 @@ class Changes:
         if not z.adder:
             return
         need = self.lost(z) * z.full[1].get(z.adder[1][0], 0)
-        for _ in range(ROUNDS):
-            if need < 1 or self.lost(z) < SMALL:
+        for _ in range(REFILL_ROUNDS):
+            if need < 1 or self.lost(z) < NEGLIGIBLE_LOSS:
                 return
             known = [[self.fits[i]]] if i in self.fits and self.built[i].adder else []
-            for adders in itertools.chain(known, (self.raised(z.adder, level) for level in range(LEVELS))):
+            for adders in itertools.chain(known, (self.raised(z.adder, level) for level in range(ADDER_LEVELS))):
                 got = list(ask([wave(self.s, r, z._replace(adder=a), a[0], Drawn(r, a[1]), a[1], math.ceil(need)) for a in adders]))
                 new = [(y, g) for y, g in got if any(y.meters[m] != z.meters[m] for m in self.s.maxima)]
                 yield from new
@@ -307,7 +312,7 @@ class Changes:
                 if z["c"] not in self.s.outside and z["c"] not in self.s.build:
                     known.setdefault(z["c"], {})[json.dumps(self.template(steps[:i], z))] = None
         known = {call: list(known[call]) for call in sorted(known)}
-        most = int(min(money / 10, self.e.budget / 25))
+        most = int(min(money / 10, self.e.budget / LARGEST_RUN_DIVISOR))
 
         while sums["paid"] < money:
             with sums.lock:
@@ -327,12 +332,12 @@ class Changes:
             old, after = self.built[i], []
             new = old.meters is None
             price = min(old.price, most) if new else old.price
-            share = left = min((FIRST if new else 10) * price + money / (300 if new else 1000), money - sums["paid"])
+            share = left = min((NEW_STATE_PRICE_FACTOR if new else 10) * price + money / (300 if new else 1000), money - sums["paid"])
             if price > most or not new and share < 2 * price:
                 sums.add("paid", most / 1e3)
                 continue
             grow = int(price + money / 1e3)
-            each = {False: grow, True: share / PACK}
+            each = {False: grow, True: share / STATES_AT_ONCE}
 
             sums.add("paid", share)
             opened.add("open", share)
@@ -348,7 +353,7 @@ class Changes:
                     yield from got
 
             if new:
-                got = list(ask([old] * (PACK // 2), True))
+                got = list(ask([old] * (STATES_AT_ONCE // 2), True))
                 costs = dict(sorted(x for z, _ in got for x in z.costs.items()))
                 self.journal.tell("built", tuple(got[0][0]._replace(costs=costs) if got else old._replace(meters={}, price=math.inf)), (), i)
                 old = self.built[i]
@@ -357,11 +362,11 @@ class Changes:
                     after += self.judge(*g)
                 grow = each[False] = int(min(grow, old.price + money / 1e3))
             plain = self.plain(r, i, known) if old.meters else iter(())
-            many = max(PACK, min(8 * PACK, int(self.search.jobs * share / money)))
+            many = max(STATES_AT_ONCE, min(8 * STATES_AT_ONCE, int(self.search.jobs * share / money)))
             overdraw = functools.partial(ask, more=old.price)
             first = [] if new or not old.meters else list(self.refill(r, i, old, overdraw))
             while left > 0 and old.price <= most:
-                next_ones = list(itertools.islice(plain, many)) if new or left > FIRST * share else []
+                next_ones = list(itertools.islice(plain, many)) if new or left > PLAIN_CHANGES_SHARE * share else []
                 states = next_ones or after + [self.step(r, old, known) for _ in range(many)]
                 after = after if next_ones else []
                 tried = list(ask(states, True))

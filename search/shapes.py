@@ -13,12 +13,20 @@ import time
 from pathlib import Path
 
 import fill
-from engine import COSTS, Engine, caller, causes, finished, is_object
+from engine import ANY_RUN_CAP, CAUSE_COST, COST_FIELDS, NEGLIGIBLE_COST, UNLIMITED_BUDGET, Engine, caller, causes, finished, is_object
 
-STEP, WIDE, LEAST, FAR, MOST, SPLIT, NARROW, GAIN, EACH, PART, FEW, MONEY, OFTEN, FLOOR, SMALL, TOPS, RISE, BESIDE, MIDDLE, MULTIPLY, LATER, SPARE, CAUSE = 4, 30, 1e6, 1.5e10, 1 << 14, 8, 3, 1.02, 4, 64, 5, 1e10, 6, 1e6, 2e7, 3, 3e11, 32, 1e8, 1.2, 0.1, 0.995, 1e8
-LEVEL, TIME, MISS = "level:", "time:", json.loads((Path(__file__).parent / "price.json").read_text())["miss"]
-WAYS = ("", "other", "beyond")
-FIELDS = [*COSTS, "l2", "kins", "meters", "room"]
+SHAPE_FIELDS = [*COST_FIELDS, "l2", "kins", "meters", "room"]
+LEVEL_PREFIX, TIME_PREFIX = "level:", "time:"
+MISS_INSTRUCTIONS = json.loads((Path(__file__).parent / "price.json").read_text())["miss"]
+RAISE_WAYS = ("", "other", "beyond")
+TURN_BUDGET, FIRST_TURN_FORMS, LATER_TURN_FORMS, TURNS_PER_NARROWING = 1e10, 30, 5, 6
+SHAPES_PER_ASK, MOVES_PER_ROUND, SHAPE_RUN_CAP = 4, 64, 1.5e10
+SMALL_FORM_PRICE, LEAST_GUESSED_PRICE, MIDDLE_FORM_PRICE = 2e7, 1e6, 1e8
+LEAST_COST_GAIN, LEAST_TIME_GAIN, LEAST_REFINED_COST = 1.02, 1.1, 1e6
+LADDER_FACTOR, OBJECTS_PER_KIND, POSTPONED_SHARE = 4, 1 << 14, 0.1
+RAISE_BUDGET, FORMS_TO_RAISE, RAISES_AT_ONCE = 3e11, 3, 32
+MULTIPLYING_GAIN, LIMIT_FILL_SHARE = 1.2, 0.995
+NARROWING_POINTS, NARROWING_ROUNDS = 8, 3
 
 
 def text(x):
@@ -26,13 +34,13 @@ def text(x):
 
 
 def gain(target):
-    return 1.1 if target.startswith(TIME) else GAIN
+    return LEAST_TIME_GAIN if target.startswith(TIME_PREFIX) else LEAST_COST_GAIN
 
 
 def ladder(lo, hi):
     out = {lo, hi}
     while hi > max(lo, 1):
-        hi //= STEP
+        hi //= LADDER_FACTOR
         out.add(max(lo, hi))
     return sorted(out)
 
@@ -102,7 +110,7 @@ class Shapes:
                     if not n:
                         v = []
                     elif a["of"] == place:
-                        v = {"b": start(place) + 2 * MOST, "k": [n], "n": n, "e": 1} if a["kind"] == "list" else start(place) + 2 * MOST
+                        v = {"b": start(place) + 2 * OBJECTS_PER_KIND, "k": [n], "n": n, "e": 1} if a["kind"] == "list" else start(place) + 2 * OBJECTS_PER_KIND
                     else:
                         first = put(a["of"], n * count) if a["of"] in self.maker else number(a["of"], n * count)
                         each = [n] if place else [0]
@@ -111,7 +119,7 @@ class Shapes:
                 args[a["name"]] = v
             if not place:
                 return args
-            if used[place] + count > MOST:
+            if used[place] + count > OBJECTS_PER_KIND:
                 raise OverflowError
             first, b = number(place, count), self.maker[place]
             out.append({"c": b, "n": count, "a": {self.s.calls[b]["args"][0]["name"]: {"b": first, "k": [1]}, **args}})
@@ -125,7 +133,7 @@ class Shapes:
 
 
 class Search:
-    def __init__(self, engine, log, given=(), money=MONEY, kept=None, seed=0):
+    def __init__(self, engine, log, given=(), money=TURN_BUDGET, kept=None, seed=0):
         self.e, self.shapes, self.log, self.given, self.money = engine, Shapes(engine.schema), log, given, money
         self.calls = [n for n, c in engine.schema.calls.items() if not (c.get("auto") or c.get("finish") or n in engine.schema.build or n in engine.schema.settings)]
         self.known, self.shared, self.price, self.random, self.purse = {}, {}, {}, random.Random(seed), collections.Counter()
@@ -165,9 +173,9 @@ class Search:
         numbers = {k for k, _, number in self.shapes.values(call) if number}
         change = text(sorted([*k] if k in numbers else [*k, v] for k, v in chosen.items() if v != plain[k]))
         for t, v in costs.items():
-            if v <= max(0 if t.startswith(LEVEL) else 1000, gain(t) * self.low[call].get(t, 0)):
+            if v <= max(0 if t.startswith(LEVEL_PREFIX) else NEGLIGIBLE_COST, gain(t) * self.low[call].get(t, 0)):
                 continue
-            if self.price.get(self.name(call, chosen), 0) <= SMALL and v > self.wait[call][t].get(change, (0,))[0]:
+            if self.price.get(self.name(call, chosen), 0) <= SMALL_FORM_PRICE and v > self.wait[call][t].get(change, (0,))[0]:
                 self.wait[call][t][change] = v, chosen
             if v > gain(t) * self.best[call].get(t, (0,))[0]:
                 better = True
@@ -183,7 +191,7 @@ class Search:
         else:
             first = {}
         rows, out = [], first
-        for t in sorted(self.wait[call], key=lambda t: (t.startswith(LEVEL), -self.best[call][t][0])):
+        for t in sorted(self.wait[call], key=lambda t: (t.startswith(LEVEL_PREFIX), -self.best[call][t][0])):
             rows.append([x for _, x in sorted(self.wait[call][t].values(), key=lambda f: -f[0]) if self.name(call, x) not in self.done])
         for l in itertools.zip_longest(*rows):
             for x in l:
@@ -192,7 +200,7 @@ class Search:
         return list(out.values())
 
     def ask(self, jobs):
-        a = self.e.ask({"steps": [], "digest": "none", "only": FIELDS, "tries": [{"steps": finished(self.e.schema, s), "digest": "none", "only": FIELDS, "max_ins": int(FAR)} for s in jobs]}, 1e13, state="nothing")
+        a = self.e.ask({"steps": [], "digest": "none", "only": SHAPE_FIELDS, "tries": [{"steps": finished(self.e.schema, s), "digest": "none", "only": SHAPE_FIELDS, "max_ins": int(SHAPE_RUN_CAP)} for s in jobs]}, ANY_RUN_CAP, state="nothing")
         return a["tries"] if a and a.get("tries") else [{} for _ in jobs]
 
     def values(self, call, a, n):
@@ -201,8 +209,8 @@ class Search:
         last = a["steps"][n - 1]
         out = {t: c.get("fair", c["max"]) for t, c in causes(a, {call}).items() if caller(t) == call}
         if last.get("calls", 0) > last.get("skipped", 0):
-            out[TIME + call] = last.get("ins", 0) + last.get("kins", 0) + MISS * last.get("l2", 0)
-        return {**out, **{LEVEL + m: v for m, v in (a.get("meters") or {}).items() if v}}
+            out[TIME_PREFIX + call] = last.get("ins", 0) + last.get("kins", 0) + MISS_INSTRUCTIONS * last.get("l2", 0)
+        return {**out, **{LEVEL_PREFIX + m: v for m, v in (a.get("meters") or {}).items() if v}}
 
     def cost(self, call, all):
         return self.beside([(call, c) for c in all])
@@ -215,7 +223,7 @@ class Search:
                 todo[k] = call, self.shapes.steps(call, c, lambda q: 0)
         self.known.update((k, {}) for k, (_, s) in todo.items() if s is None)
         jobs = [(k, call, s) for k, (call, s) in todo.items() if s]
-        each = EACH if len(jobs) > self.e.jobs * EACH else 1
+        each = SHAPES_PER_ASK if len(jobs) > self.e.jobs * SHAPES_PER_ASK else 1
         parts = [jobs[i:i + each] for i in range(0, len(jobs), each)]
         for part, l in zip(parts, self.e.map(self.ask, [[s for *_, s in p] for p in parts])):
             for (k, call, s), a in zip(part, l):
@@ -238,23 +246,23 @@ class Search:
                 yield (q, name), {k: v for k, v in shape.items() if k[0] in places}
 
     def turn(self, call):
-        ways, end, better = self.next(call, WIDE if call in self.new else FEW), self.e.spent + self.money, False
+        ways, end, better = self.next(call, FIRST_TURN_FORMS if call in self.new else LATER_TURN_FORMS), self.e.spent + self.money, False
         todo, numbers, later = {}, {k for k, _, number in self.shapes.values(call) if number}, False
         for w in ways:
             for k, m in self.moves(call):
                 c = {**w, **m}
                 if (n := self.name(call, c)) not in self.tried and c != w:
                     more = math.prod(max(1, c[x] / max(1, w[x])) for x in m if isinstance(c[x], int) and x in numbers)
-                    guess = max(FLOOR, self.price.get(self.name(call, w), 0)) * more
-                    if self.random.random() < LATER:
+                    guess = max(LEAST_GUESSED_PRICE, self.price.get(self.name(call, w), 0)) * more
+                    if self.random.random() < POSTPONED_SHARE:
                         later = True
-                    elif guess <= SMALL and (n not in todo or guess < todo[n][0]):
+                    elif guess <= SMALL_FORM_PRICE and (n not in todo or guess < todo[n][0]):
                         todo[n] = guess, c
         todo = [(n, c) for n, (_, c) in sorted(todo.items(), key=lambda x: x[1][0])]
-        for i in range(0, len(todo), PART):
+        for i in range(0, len(todo), MOVES_PER_ROUND):
             if self.e.spent >= end:
                 break
-            part = todo[i:i + PART]
+            part = todo[i:i + MOVES_PER_ROUND]
             for (n, c), costs in zip(part, self.cost(call, [c for _, c in part])):
                 better |= self.offer(call, c, costs)
                 self.tried.add(n)
@@ -276,7 +284,7 @@ class Search:
             return self.known.get(self.name(c, form), {}).get(t, 0)
 
         def middle(c, small, k, l):
-            room = MIDDLE / max(FLOOR, self.price.get(self.name(c, small), 0))
+            room = MIDDLE_FORM_PRICE / max(LEAST_GUESSED_PRICE, self.price.get(self.name(c, small), 0))
             return max([x for x in l if x <= room * max(1, small[k])], default=l[0])
 
         ask([(c, small) for c, small, _ in rows])
@@ -286,7 +294,7 @@ class Search:
             for t in targets:
                 base = v(c, small, t)
                 more = {k: v(c, {**small, k: l[0]}, t) - base for k, l in numbers[self.name(c, small)].items()}
-                more = {k: m for k, m in more.items() if m > (0 if t.startswith(LEVEL) else 1000) + (gain(t) - 1) * base}
+                more = {k: m for k, m in more.items() if m > (0 if t.startswith(LEVEL_PREFIX) else NEGLIGIBLE_COST) + (gain(t) - 1) * base}
                 tops = {k: m / (numbers[self.name(c, small)][k][0] - small[k]) * (numbers[self.name(c, small)][k][-1] - small[k]) for k, m in more.items()}
                 best[self.name(c, small, t)] = more, sorted(tops, key=lambda k: -tops[k])[:3]
         for c, small, targets in rows:
@@ -307,7 +315,7 @@ class Search:
                 top = tops[order[0]] if order else 0
                 for k in order[1:]:
                     both = v(c, {**small, order[0]: l[order[0]][0], k: l[k][0]}, t) - base
-                    if both > MULTIPLY * (more[order[0]] + more[k]):
+                    if both > MULTIPLYING_GAIN * (more[order[0]] + more[k]):
                         top *= tops[k] / max(1, base)
                 if order:
                     out[c, self.name(c, small), t] = order, top
@@ -327,7 +335,7 @@ class Search:
                 first, then = (self.room.get(self.name(call, {**chosen, k: x}), {}) for x in (chosen[k], up[0]))
                 full = [chosen[k] + (of - first[n][0]) * (up[0] - chosen[k]) / (most - first[n][0]) for n, (most, of) in then.items() if n in first and most > first[n][0]]
                 if full and min(full) < up[-1]:
-                    x = int(min(full) * SPARE)
+                    x = int(min(full) * LIMIT_FILL_SHARE)
                     for _ in range(3):
                         if x <= chosen[k]:
                             break
@@ -338,7 +346,7 @@ class Search:
                         over = max((most / of for most, of in self.room.get(self.name(call, {**chosen, k: x}), {}).values() if of > 0), default=0)
                         if over <= 1:
                             break
-                        x = int(x / over * SPARE)
+                        x = int(x / over * LIMIT_FILL_SHARE)
                     if more > gain(target) * cost:
                         cost, chosen = more, {**chosen, k: up[0]}
                     continue
@@ -354,7 +362,7 @@ class Search:
                 at = (holds + breaks) // 2
             if 0 <= holds and breaks < len(up):
                 lo, hi = chosen[k], up[breaks]
-                for _ in range(NARROW):
+                for _ in range(NARROWING_ROUNDS):
                     x = (lo + hi) // 2
                     if x == lo:
                         break
@@ -368,10 +376,10 @@ class Search:
         todo = []
         for c in self.calls:
             for t, forms in self.wait[c].items():
-                if t.startswith(TIME):
+                if t.startswith(TIME_PREFIX):
                     continue
-                for v, small in sorted(forms.values(), key=lambda f: -f[0])[:TOPS]:
-                    if not {self.name(c, small, t, way) for way in WAYS} <= self.raised:
+                for v, small in sorted(forms.values(), key=lambda f: -f[0])[:FORMS_TO_RAISE]:
+                    if not {self.name(c, small, t, way) for way in RAISE_WAYS} <= self.raised:
                         todo.append((c, t, small))
         forms = {}
         for c, t, small in todo:
@@ -385,22 +393,22 @@ class Search:
                     rows.append((top / 2, c, t, small, [order[1], order[0], *order[2:]], "other"))
                 rows.append((top / 4, c, t, small, order, "beyond"))
             else:
-                self.raised |= {self.name(c, small, t, way) for way in WAYS}
+                self.raised |= {self.name(c, small, t, way) for way in RAISE_WAYS}
         rows.sort(key=lambda x: -x[0])
         turns = collections.Counter()
         for i, (calculated, c, t, *_) in enumerate(rows):
             turns[c, t] += 1
-            rows[i] = (2 if t.startswith(LEVEL) else int(calculated < CAUSE), turns[c, t], -calculated, *rows[i][1:])
+            rows[i] = (2 if t.startswith(LEVEL_PREFIX) else int(calculated < CAUSE_COST), turns[c, t], -calculated, *rows[i][1:])
         rows.sort(key=lambda x: x[:3])
         wait, run = collections.defaultdict(collections.deque), []
         for x in rows:
             wait[x[3]].append(x)
-        dear = {x[3] for x in rows if not x[0]}
-        for c in dear:
-            self.purse[c] += money / len(dear)
+        expensive = {x[3] for x in rows if not x[0]}
+        for c in expensive:
+            self.purse[c] += money / len(expensive)
         while True:
             for c in sorted(wait, key=lambda c: -self.purse[c]):
-                while wait[c] and self.purse[c] > 0 and len(run) < BESIDE:
+                while wait[c] and self.purse[c] > 0 and len(run) < RAISES_AT_ONCE:
                     _, _, calculated, _, t, small, order, way = wait[c].popleft()
                     if self.name(c, small, t, way) not in self.raised and -calculated > gain(t) * self.best[c].get(t, (0,))[0]:
                         run.append((c, t, go := self.beyond(c, small, order) if way == "beyond" else self.jump(c, t, small, order), next(go, None)))
@@ -427,13 +435,13 @@ class Search:
             if not number or chosen[k] == plain[k] or chosen[k] not in l or l.index(chosen[k]) + 1 >= len(l):
                 continue
             lo, hi = chosen[k], l[l.index(chosen[k]) + 1]
-            for _ in range(NARROW):
-                points = sorted({lo + (hi - lo) * i // SPLIT for i in range(1, SPLIT)} - {lo})
+            for _ in range(NARROWING_ROUNDS):
+                points = sorted({lo + (hi - lo) * i // NARROWING_POINTS for i in range(1, NARROWING_POINTS)} - {lo})
                 all = self.cost(call, [{**chosen, k: v} for v in points])
                 for v, costs in zip(points, all):
                     self.offer(call, {**chosen, k: v}, costs)
                 got = [c.get(target, 0) for c in all]
-                if not points or max(got) <= cost * (gain(target) if target.startswith(TIME) else 1):
+                if not points or max(got) <= cost * (gain(target) if target.startswith(TIME_PREFIX) else 1):
                     hi = points[0] if points else hi
                     continue
                 cost, lo = max(zip(got, points))
@@ -447,7 +455,7 @@ class Search:
             for q in self.shapes.places(call):
                 inside = {q} | self.inner(q) if q else set()
                 for t, (v, _) in l.items():
-                    if v >= LEAST and not t.startswith(LEVEL) and self.wait[call][t]:
+                    if v >= LEAST_REFINED_COST and not t.startswith(LEVEL_PREFIX) and self.wait[call][t]:
                         for _, chosen in sorted(self.wait[call][t].values(), key=lambda f: -f[0])[:2]:
                             shape = {k: x for k, x in chosen.items() if k[0] in inside}
                             if shape != {k: x for k, x in plain.items() if k[0] in inside}:
@@ -462,13 +470,13 @@ class Search:
             active = [c for c in self.calls if self.next(c, 1)]
             self.new = {c for c in active if self.turn(c)}
             looked = self.e.spent - spent
-            rows = self.rise(RISE)
+            rows = self.rise(RAISE_BUDGET)
             self.share()
             self.turns += 1
-            if self.turns % OFTEN == 0:
+            if self.turns % TURNS_PER_NARROWING == 0:
                 for c in self.calls:
                     for t, (v, _) in list(self.best[c].items()):
-                        if t.startswith(LEVEL) or v >= LEAST:
+                        if t.startswith(LEVEL_PREFIX) or v >= LEAST_REFINED_COST:
                             self.narrowed(c, t)
                 self.share()
             self.log(f"turn {self.turns}: {len(self.known) - tries} tries, {self.e.spent - spent:.2g} instructions, {time.time() - start:.0f}s, {looked:.2g} of it small, {rows} forms to raise, {len(active)} calls, {len(self.new)} of them found something, {len(self.shared)} objects to share, {sum(len({self.name(c, x) for f in l.values() for _, x in f.values()} - self.done) for c, l in self.wait.items())} forms wait")
@@ -482,11 +490,11 @@ class Search:
         for call, l in self.best.items():
             plain = self.shapes.plain(call)
             for t, (v, chosen) in sorted(l.items(), key=lambda x: -x[1][0]):
-                if not t.startswith(LEVEL) and v < LEAST:
+                if not t.startswith(LEVEL_PREFIX) and v < LEAST_REFINED_COST:
                     continue
                 name = " ".join([g["note"] for g in self.given if g.get("note") and all(chosen.get((p, n)) == v for p, n, v in g["set"])] + [f"{p + '.' if p else ''}{n}={x if len(str(x)) < 40 else '...'}" for (p, n), x in chosen.items() if x != plain[p, n]])
                 f = out.setdefault((call, name), {"call": call, "name": name, "chosen": [[*k, x] for k, x in chosen.items()], "costs": {}, "levels": {}, "times": {}})
-                f["levels" if t.startswith(LEVEL) else "times" if t.startswith(TIME) else "costs"][t.removeprefix(LEVEL).removeprefix(TIME)] = v
+                f["levels" if t.startswith(LEVEL_PREFIX) else "times" if t.startswith(TIME_PREFIX) else "costs"][t.removeprefix(LEVEL_PREFIX).removeprefix(TIME_PREFIX)] = v
         return list(out.values())
 
     def tell(self):
@@ -514,10 +522,10 @@ def main():
     ap.add_argument("--seed", type=int, default=0, help="which tenth of the changes waits")
     ap.add_argument("--spend", type=float, default=1e19, help="instructions after which no new turn begins")
     ap.add_argument("--only", nargs="*", help="calls to look at")
-    ap.add_argument("--money", type=float, default=MONEY, help="instructions for one call in one turn")
+    ap.add_argument("--money", type=float, default=TURN_BUDGET, help="instructions for one call in one turn")
     ap.add_argument("--values", help="a file with one change for each line: {\"set\": [[kind of object or \"\", argument, value], ...], \"calls\": [...]}")
     a = ap.parse_args()
-    e = Engine(Path(a.adapter), 1e18, a.jobs, print)
+    e = Engine(Path(a.adapter), UNLIMITED_BUDGET, a.jobs, print)
     e.record = lambda *_: None
     try:
         if a.only:

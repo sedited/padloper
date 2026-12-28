@@ -5,14 +5,18 @@ import itertools
 import json
 import time
 
-from engine import COSTS, bounds, names
+from engine import COST_FIELDS, bounds, names
 
-TIMES, MIDDLE = (1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 128, 256), 1024
-HELD, NEXT, LITTLE, EQUAL = 0.9, 1.005, 1.1, 0.95
-BEAM, KINDS, SOME, CLOSE = 4, 3, 12, 3
-LOOKED, LINES, GROUP, CROSSED = 240, 40, 24, 14
-HEIGHTS, HIGH = (0.5, 0.75, 0.9, 0.97, 0.995), 0.97
-COST, KNOWN = 3e9, [*COSTS, "sent"]
+PART_FIELDS = [*COST_FIELDS, "sent"]
+REPEAT_COUNTS, MIDDLE_REPEATS, RATE_REPEATS = (1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 128, 256), 1024, 3
+PART_TRY_CAP, PARTS_PER_ASK = 3e9, 24
+BEAM_WIDTH, FORMS_LOOKED_AT, LONGEST_FORM = 4, 240, 40
+KINDS_FOLLOWED, LATEST_FORMS, REFUSED_PER_CALL = 3, 3, 12
+LEAST_STEP_GAIN, MENDING_GAIN = 1.005, 1.1
+HELD_COST_SHARE, EQUAL_VALUE_SHARE = 0.9, 0.95
+DROPPED_STEPS, PAIRWISE_FORM_LENGTH, WRITTEN_OUT_STEPS, NUMBER_REACH = 3, 14, 24, 3
+RAISERS_PER_METER, MIXED_PARTS = 3, 3
+FRONT_HEIGHTS, USUAL_FRONT_HEIGHT = (0.5, 0.75, 0.9, 0.97, 0.995), 0.97
 
 
 def text(steps):
@@ -37,7 +41,7 @@ def put(steps, i, step):
 
 class Parts:
     def __init__(self, engine, schema):
-        self.e, self.s, self.until, self.front, self.times = engine, schema, float("inf"), [], TIMES
+        self.e, self.s, self.until, self.front, self.times = engine, schema, float("inf"), [], REPEAT_COUNTS
         self.end = schema.finish
         self.calls = [n for n in schema.calls if n not in schema.outside and n not in schema.build and n != self.end[0]["c"]]
         self.single = [{"c": n, "a": a, "n": 1} for n in self.calls for a in [{}, *({o["name"]: k} for o in schema.calls[n]["args"] if o.get("options") and o["kind"] != "list" for k in range(1, len(o["options"])))]]
@@ -49,11 +53,11 @@ class Parts:
     def numbers(self, step):
         return [a for a in self.s.calls[step["c"]]["args"] if a["kind"] == "int" and not a.get("options")]
 
-    def values(self, forms, cost=COST, group=GROUP, call=None, front=None):
+    def values(self, forms, cost=PART_TRY_CAP, group=PARTS_PER_ASK, call=None, front=None):
         def run(some):
             if self.late():
                 return [(0, 0)] * len(some)
-            tries = [{"steps": [*(self.front if front is None else front), *f, *self.end], "digest": "none", "max_ins": int(cost), "only": KNOWN} for f in some]
+            tries = [{"steps": [*(self.front if front is None else front), *f, *self.end], "digest": "none", "max_ins": int(cost), "only": PART_FIELDS} for f in some]
             a = self.e.ask({"steps": [], "digest": "none", "tries": tries}, cost)
             return [self.value(x, call) for x in a["tries"]] if a and len(a.get("tries", ())) == len(some) else [(0, 0)] * len(some)
         return [v for part in self.e.map(run, [forms[i:i + group] for i in range(0, len(forms), group)]) for v in part]
@@ -78,7 +82,7 @@ class Parts:
                     continue
                 for f in (some, some + [x for x in s.get("s", ()) if self.end[0]["c"] not in names(x)]):
                     f = written(f)
-                    if f and len(f) <= LINES and all(self.fits(z) for z in f):
+                    if f and len(f) <= LONGEST_FORM and all(self.fits(z) for z in f):
                         out[text(f)] = f
                 some = []
         return list(out.values())
@@ -89,7 +93,7 @@ class Parts:
 
     def refused(self, programs):
         def ran(f):
-            a, out = self.e.ask({"steps": [*f, *self.end], "digest": "none"}, COST), []
+            a, out = self.e.ask({"steps": [*f, *self.end], "digest": "none"}, PART_TRY_CAP), []
             if not a or a.get("stopped") or a["odd"]:
                 return out
             first = {z["c"]: len(f) for z in f}
@@ -103,15 +107,15 @@ class Parts:
         alone = {c for l in self.e.map(ran, [[z] for z in self.single]) for v, c, _ in l if v >= 0}
         out = collections.defaultdict(list)
         for v, c, f in sorted((x for l in self.e.map(ran, self.turns(programs)) for x in l), key=lambda x: (-x[0], len(x[2]))):
-            if c not in alone and len(out[c]) < SOME and (v >= 0 or not out[c] or out[c][0][0] < 0):
+            if c not in alone and len(out[c]) < REFUSED_PER_CALL and (v >= 0 or not out[c] or out[c][0][0] < 0):
                 out[c].append((v, f))
         return out
 
     def shorter(self, form):
         def cost(f):
-            a = self.e.ask({"steps": [*f, *self.end], "digest": "none"}, COST)
+            a = self.e.ask({"steps": [*f, *self.end], "digest": "none"}, PART_TRY_CAP)
             return a["calls"].get(form[-1]["c"], {}).get("max", 0) if a and not a.get("stopped") and a["steps"][len(f) - 1]["skipped"] < 1 else 0
-        least, going = HELD * cost(form), True
+        least, going = HELD_COST_SHARE * cost(form), True
         while least and going:
             going = False
             for i in reversed(range(len(form) - 1)):
@@ -125,18 +129,18 @@ class Parts:
         return form if least else None
 
     def simpler(self, form):
-        form = [{**z, "n": 1} for z in form for _ in range(z["n"])] if sum(z["n"] for z in form) <= GROUP else form
+        form = [{**z, "n": 1} for z in form for _ in range(z["n"])] if sum(z["n"] for z in form) <= WRITTEN_OUT_STEPS else form
         call = form[-1]["c"]
         (_, whole), = self.values([form], call=call)
         while len(form) > 1 and not self.late():
-            for k, other in [(k, False) for k in range(CLOSE, 0, -1)] + [(k, True) for k in (2, 1) if len(form) <= CROSSED]:
+            for k, other in [(k, False) for k in range(DROPPED_STEPS, 0, -1)] + [(k, True) for k in (2, 1) if len(form) <= PAIRWISE_FORM_LENGTH]:
                 cut = unlike([z for i, z in enumerate(form) if i not in some] for some in itertools.combinations(range(len(form) - 1), k))
                 cut = unlike(put(f, i, z) for f in cut for i in range(len(f) - 1) for z in self.near) if other else cut
-                got = [(v, ins, f) for f, (v, ins) in zip(cut, self.values(cut, call=call)) if ins and ins >= HELD * whole]
+                got = [(v, ins, f) for f, (v, ins) in zip(cut, self.values(cut, call=call)) if ins and ins >= HELD_COST_SHARE * whole]
                 if got:
                     most = max(ins for _, ins, _ in got)
                     whole = most if most > 2 * whole else whole
-                    form = max((x for x in got if x[1] >= HELD * whole), key=lambda x: x[0])[2]
+                    form = max((x for x in got if x[1] >= HELD_COST_SHARE * whole), key=lambda x: x[0])[2]
                     break
             else:
                 break
@@ -156,7 +160,7 @@ class Parts:
         return unlike(out + [[*form[:i], form[i + 1], form[i], *form[i + 2:]] for i in range(len(form) - 1)])
 
     def mended(self, form):
-        return [put(form, i, {**z, "a": {**z["a"], a["name"]: v + d}}) for i, z in enumerate(form) for a in self.numbers(z) for v in [z["a"].get(a["name"], a["lo"])] if isinstance(v, int) for d in range(-CLOSE, CLOSE + 1) if d and a["lo"] <= v + d <= a["hi"]]
+        return [put(form, i, {**z, "a": {**z["a"], a["name"]: v + d}}) for i, z in enumerate(form) for a in self.numbers(z) for v in [z["a"].get(a["name"], a["lo"])] if isinstance(v, int) for d in range(-NUMBER_REACH, NUMBER_REACH + 1) if d and a["lo"] <= v + d <= a["hi"]]
 
     def step(self, front, seen, path):
         tries = list({text(f): (n, f) for _, n, old in front for f in self.changed(old) if text(f) not in seen}.values())
@@ -165,31 +169,31 @@ class Parts:
         more = iter(self.values([[{"n": n, "s": f}] for n, f in tries if n > 1]))
         many = [next(more) if n > 1 else a for (n, _), a in zip(tries, one)]
         got = [(max(a[0], b[0]), f) for (_, f), a, b in zip(tries, one, many)]
-        if max((v for v, _ in got), default=0) < LITTLE * path[-1][0]:
+        if max((v for v, _ in got), default=0) < MENDING_GAIN * path[-1][0]:
             more = unlike(g for (_, f), a in zip(tries, one) if not a[0] for g in self.mended(f))
             got += [(v, f) for f, (v, _) in zip(more, self.values([[{"n": 1, "s": f}] for f in more]))]
-        got = [f for v, f in sorted(got, key=lambda x: -x[0])[:LOOKED] if v]
+        got = [f for v, f in sorted(got, key=lambda x: -x[0])[:FORMS_LOOKED_AT] if v]
         new = {}
         for (v, n), f in sorted(zip(self.often(got), got), key=lambda x: -x[0][0]):
             new.setdefault(round(v), (v, n, f))
-        new = list(new.values())[:BEAM]
+        new = list(new.values())[:BEAM_WIDTH]
         gain = new[0][0] / path[-1][0] if new else 0
-        if gain > NEXT:
+        if gain > LEAST_STEP_GAIN:
             path.append(new[0])
-            front[:] = sorted([*new, *front], key=lambda x: -x[0])[:BEAM]
+            front[:] = sorted([*new, *front], key=lambda x: -x[0])[:BEAM_WIDTH]
         return gain
 
     def wide(self, value, n, form, most):
         out = [[{"n": n, "s": form}]]
-        for ways in (lambda: [[{"n": k, "s": f}, *out[-1]] for f in self.changed(form) for k in TIMES], lambda: [[{"n": 2 ** k, "s": [*inside(out[-1]), z]}] for z in self.single for k in range(13)]):
+        for ways in (lambda: [[{"n": k, "s": f}, *out[-1]] for f in self.changed(form) for k in REPEAT_COUNTS], lambda: [[{"n": 2 ** k, "s": [*inside(out[-1]), z]}] for z in self.single for k in range(13)]):
             tries = ways()
-            got = [(ins, f) for f, (v, ins) in zip(tries, self.values(tries, most, 6)) if v >= EQUAL * value]
+            got = [(ins, f) for f, (v, ins) in zip(tries, self.values(tries, most, 6)) if v >= EQUAL_VALUE_SHARE * value]
             if got:
                 out.append(max(got, key=lambda x: x[0])[1])
         return out
 
-    def shift(self, front, step, n=2 * CLOSE):
-        a = self.e.ask({"steps": [*front, {**step, "n": n}, *self.end], "digest": "none", "only": [*KNOWN, "meters"]}, COST)
+    def shift(self, front, step, n=2 * RATE_REPEATS):
+        a = self.e.ask({"steps": [*front, {**step, "n": n}, *self.end], "digest": "none", "only": [*PART_FIELDS, "meters"]}, PART_TRY_CAP)
         if not a or a.get("stopped") or a["odd"] or any(s["skipped"] for s in a["steps"]):
             return None
         after, before = a["steps"][len(front)]["meters"], a["steps"][len(front) - 1]["meters"] if front else {}
@@ -204,7 +208,7 @@ class Parts:
     def raised(self):
         moves, most, out = self.e.map(lambda z: self.shift([], z), self.near), self.s.maxima, []
         for m in most:
-            up = sorted(((d[m] / sum(v for v in d.values() if v > 0), i) for i, d in enumerate(moves) if d and d[m] > 0 and d[m] / most[m] >= max(v / most[k] for k, v in d.items())), reverse=True)[:CLOSE]
+            up = sorted(((d[m] / sum(v for v in d.values() if v > 0), i) for i, d in enumerate(moves) if d and d[m] > 0 and d[m] / most[m] >= max(v / most[k] for k, v in d.items())), reverse=True)[:RAISERS_PER_METER]
             for z, full in self.e.map(lambda t: (self.near[t[1]], self.reach(self.near[t[1]], most[m] / moves[t[1]][m])), up):
                 half = [{**z, "n": max(1, full // 2)}]
                 back = [(x, d) for x, d in zip(self.near, self.e.map(lambda x: self.shift(half, x), self.near)) if d]
@@ -221,26 +225,26 @@ class Parts:
 
     def fronts(self, z, full):
         out = []
-        for n in sorted({max(1, int(full * f)) for f in HEIGHTS}):
-            out += [[{**z, "n": n}]] + [[{**z, "n": n, "a": {**z["a"], a["name"]: n - k}}] for a in self.numbers(z) for k in range(-1, CLOSE + 2) if a["lo"] <= n - k <= a["hi"]]
+        for n in sorted({max(1, int(full * f)) for f in FRONT_HEIGHTS}):
+            out += [[{**z, "n": n}]] + [[{**z, "n": n, "a": {**z["a"], a["name"]: n - k}}] for a in self.numbers(z) for k in range(-1, NUMBER_REACH + 2) if a["lo"] <= n - k <= a["hi"]]
         return out
 
     def behind(self):
         every = []
         for m, z, full, back in self.raised():
             fronts, parts = self.fronts(z, full), self.level(back, m)
-            some = [f for f in fronts if f[0]["n"] == max(1, int(full * HIGH))]
+            some = [f for f in fronts if f[0]["n"] == max(1, int(full * USUAL_FRONT_HEIGHT))]
             for front in some:
-                every += [(v, front, p, (z, full), [(int(-d[m]), x, m) for x, d in back if d[m] < 0 and d[m] == round(d[m])]) for p, (v, _) in zip(parts, self.values([[{"n": MIDDLE, "s": p}] for p in parts], front=front))]
+                every += [(v, front, p, (z, full), [(int(-d[m]), x, m) for x, d in back if d[m] < 0 and d[m] == round(d[m])]) for p, (v, _) in zip(parts, self.values([[{"n": MIDDLE_REPEATS, "s": p}] for p in parts], front=front))]
         front = []
         for x in sorted(every, key=lambda x: -x[0]):
-            if x[0] and len(front) < BEAM and round(x[0]) not in {round(y[0]) for y in front}:
+            if x[0] and len(front) < BEAM_WIDTH and round(x[0]) not in {round(y[0]) for y in front}:
                 front.append(x)
         ways = [(f, x[2], x[4]) for x in front for f in self.fronts(*x[3])]
-        return max(((v, *w) for w, (v, _) in zip(ways, self.values([[*f, {"n": MIDDLE, "s": p}] for f, p, _ in ways]))), key=lambda x: x[0], default=(0,))
+        return max(((v, *w) for w, (v, _) in zip(ways, self.values([[*f, {"n": MIDDLE_REPEATS, "s": p}] for f, p, _ in ways]))), key=lambda x: x[0], default=(0,))
 
     def grown(self, make, most):
-        n = step = MIDDLE
+        n = step = MIDDLE_REPEATS
         best = 0
         while step:
             tries = [make(n + step * k) for k in (1, 2, 3)]
@@ -253,7 +257,7 @@ class Parts:
         return make(n)
 
     def used(self, steps):
-        a = self.e.ask({"steps": [*steps, *self.end], "digest": "none", "only": [*KNOWN, "room"]}, COST)
+        a = self.e.ask({"steps": [*steps, *self.end], "digest": "none", "only": [*PART_FIELDS, "room"]}, PART_TRY_CAP)
         if not a or not self.value(a)[0]:
             return None
         return {"ins": sum(s["ins"] for s in a["steps"]), "sent": sum(s["sent"] for s in a["steps"]), **{k: v[0] for k, v in a["steps"][-1].get("room", {}).items()}}
@@ -263,16 +267,16 @@ class Parts:
         return {k: (b[k] - a[k]) / n for k in b if k in a} if a and b else None
 
     def mixed(self, front, form, clear, most, found, rough):
-        base, high = [*front, {"n": MIDDLE, "s": form}], front[0]["n"]
+        base, high = [*front, {"n": MIDDLE_REPEATS, "s": form}], front[0]["n"]
         clear = [(k, x) for (k, x, m), d in zip(clear, self.e.map(lambda t: self.shift(base, t[1], 1), clear)) if d and d[m] == -k]
         ends = [[{**x, "n": high // k}, *rest] for k, x in clear for rest in ([[]] if not high % k else [[{**y, "n": high % k // w}] for w, y in clear if not high % k % w])]
         got = [(v, i) for i, (v, _) in enumerate(self.values([[*base, *end] for end in ends])) if v]
-        give = self.rate(lambda n: [*front, {"n": n, "s": form}], MIDDLE)
+        give = self.rate(lambda n: [*front, {"n": n, "s": form}], MIDDLE_REPEATS)
         if not got or not give:
             return
         clear = ends[max(got)[1]]
         base += clear
-        forms = self.e.map(self.shorter, [f for l in rough.values() for v, f in l[:BEAM] if v > 0])
+        forms = self.e.map(self.shorter, [f for l in rough.values() for v, f in l[:BEAM_WIDTH] if v > 0])
         setups = unlike([z for z in f[:-1]] + [{"c": f[-1]["c"], "a": {}, "n": 1}] for f in forms if f)
         tries = []
         for setup in setups:
@@ -280,7 +284,7 @@ class Parts:
             back = [(z, d) for z, d in zip(self.near, self.e.map(lambda z: self.shift(ready, z, 1), self.near)) if d]
             for m in sorted({m for _, d in back for m in d if d[m] < 0}):
                 tries += [(setup[:-1], p) for p in self.level(back, m) if any(z["c"] == setup[-1]["c"] for z in p)]
-        rates = self.e.map(lambda t: self.rate(lambda n: [*base, *t[0], {"n": n, "s": t[1]}], CLOSE), tries)
+        rates = self.e.map(lambda t: self.rate(lambda n: [*base, *t[0], {"n": n, "s": t[1]}], RATE_REPEATS), tries)
         best = []
         for (setup, p), take in zip(tries, rates):
             for k in take or ():
@@ -290,7 +294,7 @@ class Parts:
         first = {}
         for x in sorted(best, key=lambda x: -x[0]):
             first.setdefault(text(x[3]), x)
-        for v, share, setup, p in list(first.values())[:CLOSE]:
+        for v, share, setup, p in list(first.values())[:MIXED_PARTS]:
             found([p], [self.grown(lambda n: [*front, {"n": n, "s": form}, *clear, *setup, {"n": max(1, int(n * share)), "s": p}], most)])
 
     def search(self, programs, most, until, found):
@@ -299,27 +303,27 @@ class Parts:
         never = [(c, [f for _, f in l]) for c, l in rough.items() if l[0][0] < 0]
         forms, kinds = unlike(f for f in self.e.map(self.shorter, [f for l in rough.values() for v, f in l if v >= 0]) if f), collections.defaultdict(list)
         for (v, n), f in sorted(zip(self.often(forms), forms), key=lambda x: -x[0][0]):
-            if len(kinds[f[-1]["c"]]) < BEAM:
+            if len(kinds[f[-1]["c"]]) < BEAM_WIDTH:
                 kinds[f[-1]["c"]].append(f)
-        firsts = [(c, unlike([*l, *map(self.simpler, l)])) for c, l in [*((c, l[:BEAM]) for c, l in never), *((c, l[:1]) for c, l in list(kinds.items())[:2 * KINDS])]]
-        live = [[float("inf"), [(deep, MIDDLE, way[1])], set(), [(deep, MIDDLE, way[1])], way[0], (MIDDLE, 2 * MIDDLE)]] if deep else []
+        firsts = [(c, unlike([*l, *map(self.simpler, l)])) for c, l in [*((c, l[:BEAM_WIDTH]) for c, l in never), *((c, l[:1]) for c, l in list(kinds.items())[:2 * KINDS_FOLLOWED])]]
+        live = [[float("inf"), [(deep, MIDDLE_REPEATS, way[1])], set(), [(deep, MIDDLE_REPEATS, way[1])], way[0], (MIDDLE_REPEATS, 2 * MIDDLE_REPEATS)]] if deep else []
         for c, l in firsts:
-            front = sorted(((v, n, f) for (v, n), f in zip(self.often(l), l) if v), key=lambda x: -x[0])[:BEAM]
+            front = sorted(((v, n, f) for (v, n), f in zip(self.often(l), l) if v), key=lambda x: -x[0])[:BEAM_WIDTH]
             if front:
-                live.append([float("inf"), front, set(), front[:1], [], TIMES])
+                live.append([float("inf"), front, set(), front[:1], [], REPEAT_COUNTS])
         every, self.until = sorted(live, key=lambda x: -x[3][-1][0]), start + until
         while live and not self.late():
             now = max(live, key=lambda x: (x[0], x[3][-1][0]))
             self.front, self.times = now[4:]
             now[0] = self.step(*now[1:4])
-            if now[0] <= NEXT:
+            if now[0] <= LEAST_STEP_GAIN:
                 live.remove(now)
-        self.front, self.times, self.until = [], TIMES, float("inf")
+        self.front, self.times, self.until = [], REPEAT_COUNTS, float("inf")
         every.sort(key=lambda x: -x[3][-1][0])
-        for *_, path, front, _ in every[:KINDS]:
+        for *_, path, front, _ in every[:KINDS_FOLLOWED]:
             forms, form = [f for _, _, f in path], path[-1][2]
             if front:
                 found(forms, [self.grown(lambda n: [*front, {"n": n, "s": form}], most)])
                 self.mixed(front, form, way[2], most, found, rough)
             else:
-                found(forms, [[{"n": n, "s": f}] for _, n, f in path[-KINDS:-1]] + self.wide(*path[-1], most))
+                found(forms, [[{"n": n, "s": f}] for _, n, f in path[-LATEST_FORMS:-1]] + self.wide(*path[-1], most))

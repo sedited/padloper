@@ -100,7 +100,7 @@ class PairsTest(unittest.TestCase):
         return shares
 
     def test_each_state_gets_an_equal_share_of_what_is_left(self):
-        self.assertEqual(self.crossed([("ab", 10, "a"), ("cd", 90, "dear"), ("ef", 10, "b"), ("e", 1, "inside b"), ("c", 1, "inside dear")], 300), [("a", 100), ("b", 250)])
+        self.assertEqual(self.crossed([("ab", 10, "a"), ("cd", 90, "expensive"), ("ef", 10, "b"), ("e", 1, "inside b"), ("c", 1, "inside expensive")], 300), [("a", 100), ("b", 250)])
 
     def test_a_state_where_nothing_runs_leaves_its_place_to_one_inside_of_it(self):
         self.assertEqual(self.crossed([("ab", 10, "dead"), ("cd", 10, "other"), ("a", 10, "inside")], 400, {"dead"}), [("dead", 200), ("other", 150), ("inside", 225)])

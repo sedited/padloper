@@ -9,7 +9,11 @@ import subprocess
 import sys
 from pathlib import Path
 
-SAME, LEAST, FINE, EVERY, FEW, CAUSE, OWN = 0.5, 1e7, 4000, 300_000, 0.002, 1e8, "padloper::"
+from engine import CAUSE_COST
+
+LEAST_LABEL_COST, SAMPLES_PER_CALL, LEAST_SAMPLE_DISTANCE = 1e7, 4000, 300_000
+SAME_CAUSE_SHARE, LEAST_PLACE_SHARE = 0.5, 0.002
+OWN_NAMESPACE = "padloper::"
 
 
 @functools.cache
@@ -20,8 +24,8 @@ def names(exe):
     return [at for at, _ in rows], [n.split(" [clone")[0] for n in plain]
 
 
-def wanted(target, dear, cost):
-    return [*dear, max(EVERY, int(cost / FINE)), target]
+def wanted(target, position, cost):
+    return [*position, max(LEAST_SAMPLE_DISTANCE, int(cost / SAMPLES_PER_CALL)), target]
 
 
 def shares(found, exe):
@@ -29,8 +33,8 @@ def shares(found, exe):
     at, name = names(exe)
     for place, n in found.items():
         out[name[bisect.bisect(at, int(place)) - 1] if place.isdigit() else place] += n
-    own = {n: v for n, v in out.most_common() if not n.startswith(OWN)}
-    return {n: round(v / sum(own.values()), 4) for n, v in own.items() if v >= FEW * sum(own.values())}
+    own = {n: v for n, v in out.most_common() if not n.startswith(OWN_NAMESPACE)}
+    return {n: round(v / sum(own.values()), 4) for n, v in own.items() if v >= LEAST_PLACE_SHARE * sum(own.values())}
 
 
 def common(a, b):
@@ -41,7 +45,7 @@ def causes(rows):
     out = []
     for claim, where, row in sorted(rows, key=lambda r: -r[0]):
         near = max(out, key=lambda c: common(c[0][1], where), default=None)
-        if near and common(near[0][1], where) >= SAME:
+        if near and common(near[0][1], where) >= SAME_CAUSE_SHARE:
             near.append((claim, where, row))
         else:
             out.append([(claim, where, row)])
@@ -77,14 +81,14 @@ def main():
     rows, bare = [], collections.Counter()
     for f in files:
         results = json.loads(f.read_text())["results"]
-        rows += [(claim, where, (f, r)) for claim, where, r in labelled(results, CAUSE)]
-        bare[f] = sum(r["claim"] >= CAUSE for r in results) - len(labelled(results, CAUSE))
+        rows += [(claim, where, (f, r)) for claim, where, r in labelled(results, CAUSE_COST)]
+        bare[f] = sum(r["claim"] >= CAUSE_COST for r in results) - len(labelled(results, CAUSE_COST))
     found = causes(rows)
     for c in found:
         claim, where, (_, r) = c[0]
         print(f"{claim:>15,}  {r['target']:36} in {len({f for *_, (f, _) in c})} of {len(files)}, {len({r['target'] for *_, (_, r) in c})} targets  {told(where)}")
     for f in files:
-        print(f"{sum(any(g == f for *_, (g, _) in c) for c in found)} of {len(found)} causes from {CAUSE:.0e} in {f}" + (f", {bare[f]} results without a label" if bare[f] else ""))
+        print(f"{sum(any(g == f for *_, (g, _) in c) for c in found)} of {len(found)} causes from {CAUSE_COST:.0e} in {f}" + (f", {bare[f]} results without a label" if bare[f] else ""))
 
 
 if __name__ == "__main__":

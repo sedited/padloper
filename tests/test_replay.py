@@ -104,7 +104,7 @@ class ReplayTest(unittest.TestCase):
             t.take_finds([{"from": "f", "target": n if ":" in n else "call:" + n, "claim": v, "program": {"steps": [step(n.split(":")[-1], v)]}} for n, v in finds], pool, t.take_loops([{"from": "l", "list": "per_second" if busy else "per_byte", "who": "person", "call": n, "per_byte": v * said, "per_second": 3e9 * (busy or 0), "program": {"steps": [step(n, v)], "loop": {"from": 0, "to": 0}}} for n, v in loops], pool))
         return t
 
-    def test_a_loop_is_taken_if_it_is_clearly_dearer_or_the_best(self):
+    def test_a_loop_is_taken_if_it_is_clearly_more_expensive_or_the_best(self):
         def saved(n, v):
             return {"costs": {"loop": v}, "program": {"steps": [step(n, v)], "loop": {"from": 0, "to": 0, "rounds": 4}}}
 
@@ -138,13 +138,13 @@ class ReplayTest(unittest.TestCase):
         t = self.taken([])
         self.assertEqual(t.loop({"steps": [step("Twice", 9001)], "loop": {"from": 0, "to": 0}}).rates[0], 9001)
 
-    def test_a_single_program_is_taken_if_its_call_is_a_quarter_dearer(self):
+    def test_a_single_program_is_taken_if_its_call_is_a_quarter_more_expensive(self):
         old = [{"costs": {"Go": 10 ** 6}, "program": {"steps": [step("Go", 10 ** 6)]}}]
         for v, expected in ((1200000, [10 ** 6]), (1300000, [1300000])):
             self.assertEqual([d["costs"]["Go"] for d in self.taken(old, finds=[("Go", v)]).saved], expected)
         self.assertEqual([d["costs"] for d in self.taken(old, finds=[("Run", 200000), ("Run", 190000), ("Run", 90000)]).saved], [{"Go": 10 ** 6}, {"Run": 200000}])
 
-    def test_a_whole_input_is_taken_if_it_is_clearly_dearer_for_its_weight_than_every_loop(self):
+    def test_a_whole_input_is_taken_if_it_is_clearly_more_expensive_for_its_weight_than_every_loop(self):
         saved = [{"costs": {"loop": 100}, "program": {"steps": [step("Go", 100)], "loop": {"from": 0, "to": 0, "rounds": 4}}}]
         for v, expected in ((105 * 10 ** 6, 1), (120 * 10 ** 6, 2)):
             self.assertEqual(len(self.taken(saved, finds=[("step:Run", v)]).saved), expected)
@@ -157,7 +157,7 @@ class ReplayTest(unittest.TestCase):
         for needs, expected in ((0, 60), (50, 60), (61, 3000), (3000, 3000), (5000, 9000)):
             t = self.taken([])
             wait, go = {"c": "Wait", "a": {"s": 9000}, "n": 2}, step("Go", 10 ** 6)
-            t.dear = lambda steps: {"Go": 10 ** 6, "Run": 9 * 10 ** 6} if steps[0]["a"]["s"] >= needs else {"Go": 9 * 10 ** 5, "Run": 9 * 10 ** 6}
+            t.expensive_calls = lambda steps: {"Go": 10 ** 6, "Run": 9 * 10 ** 6} if steps[0]["a"]["s"] >= needs else {"Go": 9 * 10 ** 5, "Run": 9 * 10 ** 6}
             with ThreadPoolExecutor(1) as pool:
                 t.take_finds([{"from": "f", "target": "call:Go", "claim": 10 ** 6, "program": {"steps": [wait, go]}}], pool, 1e9)
             self.assertEqual([d["program"]["steps"][0]["a"]["s"] for d in t.saved], [expected])
@@ -167,7 +167,7 @@ class ReplayTest(unittest.TestCase):
         rare = lambda n: {"n": n // 2, "s": [{"c": "Rare", "a": {}, "n": 2}, step("Go", 1)]}
         for first, taken in ((rare(864), 1), (rare(866), 0), ({"c": "Wait", "a": {"s": 86400}, "n": 1}, 1), ({"c": "Wait", "a": {"s": 86400}, "n": 2}, 0)):
             t = self.taken([])
-            t.dear = lambda steps: {"Go": 10 ** 6} if steps[0] == first else {}
+            t.expensive_calls = lambda steps: {"Go": 10 ** 6} if steps[0] == first else {}
             with ThreadPoolExecutor(1) as pool:
                 t.take_finds([{"from": "f", "target": "call:Go", "claim": 10 ** 6, "program": {"steps": [first, step("Go", 10 ** 6)]}}], pool, 1e9)
             self.assertEqual((len(t.saved), len(t.told), t.told[0][2] is None), (taken, 1, not taken))

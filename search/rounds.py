@@ -14,11 +14,15 @@ from pathlib import Path
 import pairs
 import replay
 import take
-from engine import INNER, Schema, caller, count, names, settings
+from engine import DEFAULT_BUDGET, PART_SEPARATOR, Schema, caller, count, names, settings
 
 HERE = Path(__file__).resolve().parent
-LAST, FIXED, LARGE, REACH, TURN, LIMIT, CHEAP, SETTING = 3, 0.3, 100, 3e11, 120, 3600, 6, 10
-KINDS = "forms", "search", "pairs", "waiting", "without"
+LATEST_JOBS, EVEN_TIME_SHARE = 3, 0.3
+WAITING_TURN_S, JOB_LIMIT_S = 120, 3600
+LARGE_STATE_CALLS, STATE_RUN_CAP = 100, 3e11
+CHEAP_STATE_EVERY, SETTING_STATE_EVERY = 6, 10
+KEY_PREFIX_LENGTH = 12
+JOB_KINDS = "forms", "search", "pairs", "waiting", "without"
 
 
 class Component:
@@ -34,7 +38,7 @@ class Component:
         return self.memory.add(lines)
 
     def mark(self, lines):
-        return f"{self.key[:12]} {max((d['n'] for d in lines if d['what'] == 'form'), default=0)}"
+        return f"{self.key[:KEY_PREFIX_LENGTH]} {max((d['n'] for d in lines if d['what'] == 'form'), default=0)}"
 
     def candidate(self, kind, done):
         lines = self.memory.lines()
@@ -45,14 +49,14 @@ class Component:
         if kind == "pairs":
             mark = self.mark(lines)
             states = [d for d in lines if d["what"] == "state" and d.get("crossed") != mark and not d.get("failed")]
-            turn = done % SETTING == SETTING - 1
+            turn = done % SETTING_STATE_EVERY == SETTING_STATE_EVERY - 1
             states = [d for d in states if bool(d.get("settings")) == turn] or [d for d in states if turn or not d.get("settings")]
             finds = [(json.dumps(d["program"]["steps"]), d["cost"]) for d in lines if d["what"] == "find"]
 
             def value(d):
                 head = json.dumps(d["program"]["steps"])[:-1]
                 return max((c for t, c in finds if t.startswith(head)), default=0)
-            return min(states, key=lambda d: d.get("spent", 0) if done % CHEAP == CHEAP - 1 else (-value(d), -d.get("spent", 0)) if done % 2 == 0 else -d["n"], default=None)
+            return min(states, key=lambda d: d.get("spent", 0) if done % CHEAP_STATE_EVERY == CHEAP_STATE_EVERY - 1 else (-value(d), -d.get("spent", 0)) if done % 2 == 0 else -d["n"], default=None)
         some = [d for d in lines if d["what"] == "later" or d.get("old")]
         return sorted(some, key=lambda d: -d["cost"] / max(1e9, d.get("price") or d["cost"])) or None
 
@@ -61,7 +65,7 @@ class Component:
 
     def call(self, program, *more, out):
         with open(f"{out}.log", "w") as log:
-            subprocess.run([sys.executable, "-B", str(HERE / f"{program}.py"), self.name, *map(str, more), "--adapter", str(self.folder), "--jobs", str(self.a.jobs), "--out", f"{out}.json"], stdout=log, stderr=log, timeout=LIMIT)
+            subprocess.run([sys.executable, "-B", str(HERE / f"{program}.py"), self.name, *map(str, more), "--adapter", str(self.folder), "--jobs", str(self.a.jobs), "--out", f"{out}.json"], stdout=log, stderr=log, timeout=JOB_LIMIT_S)
         return json.loads(Path(f"{out}.json").read_text())
 
     def forms(self, _, out):
@@ -81,14 +85,14 @@ class Component:
         Path(f"{out}.forms").write_text(json.dumps({"forms": [{**d["form"], "n": d["n"]} for d in lines if d["what"] == "form"]}))
         try:
             worker, _, since = state.get("crossed", "").partition(" ")
-            d = self.call("pairs", f"{out}.states", "--shapes", f"{out}.forms", *(["--since", since] if since and worker == self.key[:12] else []), out=out)
+            d = self.call("pairs", f"{out}.states", "--shapes", f"{out}.forms", *(["--since", since] if since and worker == self.key[:KEY_PREFIX_LENGTH] else []), out=out)
         except (OSError, ValueError, subprocess.TimeoutExpired):
             self.memory.change(lambda all: [x.update(failed=True) for x in all if x.get("n") == state["n"]])
             raise
         self.memory.crossed(state["n"], self.mark(lines))
         return take.lines_of_result(d, f"pairs behind {state['n']}")
 
-    def waiting(self, some, out, turn=TURN):
+    def waiting(self, some, out, turn=WAITING_TURN_S):
         end, new, gone, again = time.time() + turn, [], [], {}
 
         def one(d):
@@ -113,11 +117,11 @@ class Component:
         for d in lines:
             steps, cut = d["program"]["steps"], d.get("cut")
             for k in {cut[0], *([cut[1]] if self.a.grow else [])} if cut else {1, len(steps) - 1}:
-                if 0 < k < len(steps) and sum(map(count, steps[:k])) >= LARGE:
+                if 0 < k < len(steps) and sum(map(count, steps[:k])) >= LARGE_STATE_CALLS:
                     heads.setdefault(json.dumps(steps[:k]), steps[:k])
 
         def one(steps):
-            a = replay.run(self.folder / "worker", {"steps": steps, "digest": "none", "max_ins": int(REACH), "only": ["meters", "spent", "odd"]})
+            a = replay.run(self.folder / "worker", {"steps": steps, "digest": "none", "max_ins": int(STATE_RUN_CAP), "only": ["meters", "spent", "odd"]})
             return {"what": "state", "program": {"steps": steps}, "meters": a["meters"], "spent": a["spent"]} if a.get("ok") and not a.get("stopped") and not a.get("odd") and a.get("meters") else None
         with ThreadPoolExecutor(max(1, self.a.jobs // 4)) as pool:
             return [d for d in pool.map(one, [s for t, s in heads.items() if t not in known]) if d]
@@ -130,7 +134,7 @@ def cost_of_target(a, target):
     parts = a.get("whole", {}).get(caller(name), {})
     if kind == "call" or not parts:
         return a["calls"].get(name, {}).get("max", 0)
-    return max((c["max"] for part, c in parts.items() if name in (caller(name), caller(name) + INNER + part)), default=0)
+    return max((c["max"] for part, c in parts.items() if name in (caller(name), caller(name) + PART_SEPARATOR + part)), default=0)
 
 
 def history(path):
@@ -146,9 +150,9 @@ def next_job(ways, log):
     if fresh:
         return fresh[0]
     starved = min(ways, key=lambda w: spent[w])
-    if spent[starved] < FIXED * sum(spent.values()) / len(ways):
+    if spent[starved] < EVEN_TIME_SHARE * sum(spent.values()) / len(ways):
         return starved
-    return max(ways, key=lambda w: sum(r["score"] for r in last[w][-LAST:]) / max(1, sum(r["seconds"] for r in last[w][-LAST:])))
+    return max(ways, key=lambda w: sum(r["score"] for r in last[w][-LATEST_JOBS:]) / max(1, sum(r["seconds"] for r in last[w][-LATEST_JOBS:])))
 
 
 def report(log):
@@ -202,9 +206,9 @@ def main():
     ap.add_argument("--log", required=True, help="the run goes on from here if it exists")
     ap.add_argument("--hours", type=float, default=8, help="how long")
     ap.add_argument("--jobs", type=int, default=16, help="processes of each job")
-    ap.add_argument("--budget", type=float, default=3e12, help="instructions of an ordinary search")
+    ap.add_argument("--budget", type=float, default=DEFAULT_BUDGET, help="instructions of an ordinary search")
     ap.add_argument("--seed", type=int, default=1000, help="seed of the first search; later ones count up")
-    ap.add_argument("--kinds", nargs="+", default=KINDS[:-1], help="kinds of jobs to do")
+    ap.add_argument("--kinds", nargs="+", default=JOB_KINDS[:-1], help="kinds of jobs to do")
     ap.add_argument("--leave", nargs="+", default=["begin", "alone"], help="phases that the kind `without` leaves out")
     ap.add_argument("--grow", action="store_true", help="keep the state behind the first call of an expensive pair too, to go on from there")
     ap.add_argument("--fill", nargs="+", default=[], help="results or saved programs to put into the memory")
@@ -245,7 +249,7 @@ def main():
         except (OSError, ValueError, subprocess.TimeoutExpired) as x:
             gains, failed = [], repr(x)[:200]
         row = {"at": round(before + time.time() - start), "component": n, "kind": kind, "seconds": round(time.time() - at, 1), "score": round(take.doublings(gains), 2), "states": len(states),
-               "gains": [[f"{line['target']} after {line.get('a') or 'nothing'}", old or 0, now] for what, _, old, now, line in gains if what == "find" and now >= take.DEAR], **({"failed": failed} if failed else {})}
+               "gains": [[f"{line['target']} after {line.get('a') or 'nothing'}", old or 0, now] for what, _, old, now, line in gains if what == "find" and now >= take.CAUSE_COST], **({"failed": failed} if failed else {})}
         log.append(row)
         with open(a.log, "a") as f:
             f.write(json.dumps(row) + "\n")

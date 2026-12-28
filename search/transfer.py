@@ -6,10 +6,13 @@ import json
 import math
 from pathlib import Path
 
-from engine import Schema, bounds, count, dearest, finished, is_object, whole
-from fill import FULLER, ROWS, probes
+from engine import TRY_SLACK, Schema, bounds, count, finished, is_object, most_expensive, whole
+from fill import FULLER_FACTOR, ROW_ORDER, probes
 
-SHARE, STATE, HIGH, DEEP, FLOOR, KEEP, SMALL, LOST, LEAST = 0.1, 0.04, 0.9, 1.5, 1e7, 2, 32, 4, 0.1
+CARRY_SHARE, CARRIED_STATE_SHARE, CARRIED_STATES_KEPT = 0.1, 0.04, 2
+CARRIED_COST_FACTOR, LEAST_COMPARED_COST = 1.5, 1e7
+CARRIED_COPY_DIVISOR, LEVEL_LOSS_FACTOR = 32, 4
+TOP_NUMBER_SHARE, LEAST_LEVEL_SHARE = 0.9, 0.1
 
 
 def fits(a, b):
@@ -94,7 +97,7 @@ class Carried:
         self.body, self.cost, self.twin, self.levels = body, cost, self, {}
         self.sizes = sizes(schema, body)
 
-    def steps(self, n, order=ROWS):
+    def steps(self, n, order=ROW_ORDER):
         return [], self.body
 
     def holds(self, n):
@@ -132,14 +135,14 @@ def wanted(rows, own):
     out, have, top = [], collections.Counter(own), highest(r[3] for r in rows if r[3])
     for _, spent, steps, meters in sorted((r for r in rows if r[3]), key=lambda r: (-r[0], r[1])):
         levels = kinds(meters)
-        if any(v > FULLER * have[k] and v >= LEAST * top[k] for k, v in levels.items()):
+        if any(v > FULLER_FACTOR * have[k] and v >= LEAST_LEVEL_SHARE * top[k] for k, v in levels.items()):
             out.append((spent, steps, meters))
             have |= collections.Counter(levels)
     return out + [(None, steps, {}) for _, _, steps, meters in sorted(rows, key=lambda r: sum(map(count, r[2]))) if not meters]
 
 
-def tries(schema, held, dear=()):
-    out, waits = list(dear), [{"c": n, "a": {a["name"]: a["hi"] for a in c["args"]}} for n, c in schema.calls.items() if "clock" in c["trigger"] and c["args"] and all(a["kind"] == "int" for a in c["args"])]
+def tries(schema, held, expensive=()):
+    out, waits = list(expensive), [{"c": n, "a": {a["name"]: a["hi"] for a in c["args"]}} for n, c in schema.calls.items() if "clock" in c["trigger"] and c["args"] and all(a["kind"] == "int" for a in c["args"])]
     for z in probes(schema, True):
         made, then = schema.calls[z["c"]]["args"][0], sender(schema, z["c"])
         new = {made["name"]: held.get(made["of"], (0, 1))[0]}
@@ -156,12 +159,12 @@ def tries(schema, held, dear=()):
 
 
 def smaller(steps):
-    out, few = [], lambda x: {**x, "n": x["n"] // SMALL} if x.get("n", 1) >= 8 * SMALL else x
+    out, few = [], lambda x: {**x, "n": x["n"] // CARRIED_COPY_DIVISOR} if x.get("n", 1) >= 8 * CARRIED_COPY_DIVISOR else x
     for s in steps:
         if "s" in s:
             out.append(few(s) if few(s) is not s else {**s, "s": smaller(s["s"])})
         else:
-            out.append(few({**s, "a": {a: few(v) if isinstance(v, dict) else v[:max(1, len(v) // SMALL)] if isinstance(v, list) and len(v) >= 8 * SMALL else v for a, v in s["a"].items()}}))
+            out.append(few({**s, "a": {a: few(v) if isinstance(v, dict) else v[:max(1, len(v) // CARRIED_COPY_DIVISOR)] if isinstance(v, list) and len(v) >= 8 * CARRIED_COPY_DIVISOR else v for a, v in s["a"].items()}}))
     return out
 
 
@@ -169,42 +172,42 @@ def fills_up(e, steps, meters, cap):
     a = whole(e.ask({"steps": smaller(steps), "digest": "none"}, cap))
     if not a:
         return False, cap
-    want = {m: v / SMALL for m, v in meters.items() if v >= 8 * SMALL and m in a["meters"]}
-    return sum(max(s["meters"][m] for s in a["steps"]) >= v / LOST for m, v in want.items()) >= len(want) / 2, a["spent"]
+    want = {m: v / CARRIED_COPY_DIVISOR for m, v in meters.items() if v >= 8 * CARRIED_COPY_DIVISOR and m in a["meters"]}
+    return sum(max(s["meters"][m] for s in a["steps"]) >= v / LEVEL_LOSS_FACTOR for m, v in want.items()) >= len(want) / 2, a["spent"]
 
 
 def states(e, files, fills, aside={}):
-    out, left, rows, dearer, gains, dear = [], SHARE * e.budget, [], DEEP, [], collections.defaultdict(list)
+    out, left, rows, cost_factor, gains, expensive = [], CARRY_SHARE * e.budget, [], CARRIED_COST_FACTOR, [], collections.defaultdict(list)
     for component, programs in found(files):
         inner = Schema(json.loads((e.folder.parent / component / "schema.json").read_text()))
         ways = pairs(inner, e.schema)
         for claim, p, state in programs:
             steps = carried(p["steps"][:state["steps"]] if state else before(p["steps"]), ways, e.schema) if "loop" not in p else []
             last = carried(p["steps"][state["steps"]:][:1], ways, e.schema) if steps and state else []
-            if last and last not in dear[json.dumps(steps)]:
-                dear[json.dumps(steps)].append(last)
-            if steps and steps not in [r[2] for r in rows] and all(n < HIGH * e.schema.top[k] for k, (n, _) in sizes(e.schema, steps).items()):
+            if last and last not in expensive[json.dumps(steps)]:
+                expensive[json.dumps(steps)].append(last)
+            if steps and steps not in [r[2] for r in rows] and all(n < TOP_NUMBER_SHARE * e.schema.top[k] for k, (n, _) in sizes(e.schema, steps).items()):
                 rows.append((claim, state.get("spent"), steps, state.get("meters")))
     own = highest([getattr(f, "seen", None) or {m: v * e.schema.maxima[m] for m, v in getattr(f, "levels", {}).items()} for f in fills])
     for spent, steps, meters in wanted(rows, own):
-        cap = min(left, 2 * STATE * e.budget)
-        if spent and dearer * spent > cap or cap < e.budget / 1000:
+        cap = min(left, 2 * CARRIED_STATE_SHARE * e.budget)
+        if spent and cost_factor * spent > cap or cap < e.budget / 1000:
             continue
-        if meters and dearer * spent > SMALL * 1e8:
-            good, paid = fills_up(e, steps, meters, int(dearer * spent / SMALL * 4))
+        if meters and cost_factor * spent > CARRIED_COPY_DIVISOR * 1e8:
+            good, paid = fills_up(e, steps, meters, int(cost_factor * spent / CARRIED_COPY_DIVISOR * 4))
             left -= paid
             if not good:
                 e.log(f"carried: a small copy does not fill, spent {paid:.3g}")
                 continue
         f, old = Carried(e.schema, steps, math.inf), {t: cost for cost, t in sorted((l[0].cost, t) for best in (e.best, aside) for (t, odd), l in best.items() if l and not odd)}
-        jobs = tries(e.schema, f.sizes, dear[json.dumps(steps)])
-        each = int((dearer * spent if spent else cap / 4) / len(jobs) + 1e7)
-        a = whole(e.ask({"steps": steps, "digest": "none", "tries": [{"steps": z, "digest": "none", "max_ins": each} for z in jobs]}, cap, state=((len(fills) + len(out), 0, True), ROWS)))
+        jobs = tries(e.schema, f.sizes, expensive[json.dumps(steps)])
+        each = int((cost_factor * spent if spent else cap / 4) / len(jobs) + TRY_SLACK)
+        a = whole(e.ask({"steps": steps, "digest": "none", "tries": [{"steps": z, "digest": "none", "max_ins": each} for z in jobs]}, cap, state=((len(fills) + len(out), 0, True), ROW_ORDER)))
         left -= a["spent"] if a else cap
-        best = max(((c["max"] / max(FLOOR, old.get(t, 0)), t, c["max"]) for b in a["tries"] if b.get("ok") and not b.get("odd", 0) > a.get("odd", 0) for t, c in dearest(b).items()), default=(0, "", 0)) if a else (0, "", 0)
+        best = max(((c["max"] / max(LEAST_COMPARED_COST, old.get(t, 0)), t, c["max"]) for b in a["tries"] if b.get("ok") and not b.get("odd", 0) > a.get("odd", 0) for t, c in most_expensive(b).items()), default=(0, "", 0)) if a else (0, "", 0)
         if a:
-            f.cost, dearer = a["setup"], max(dearer, a["setup"] / spent) if spent else dearer
+            f.cost, cost_factor = a["setup"], max(cost_factor, a["setup"] / spent) if spent else cost_factor
         gains.append((best[0], len(fills) + len(out)))
         out.append(f)
         e.log(f"carried: {f.cost:.3g} and {len(jobs)} tries for {a['spent'] - f.cost if a else 0:.3g}; {best[1]} {best[2]:.3g}, {best[0]:.3g} times as expensive; " + ", ".join(f"{m} {v:,}" for m, v in (a["meters"] if a else {}).items() if v))
-    return out, [i for gain, i in sorted(gains, reverse=True)[:KEEP] if gain > FULLER]
+    return out, [i for gain, i in sorted(gains, reverse=True)[:CARRIED_STATES_KEPT] if gain > FULLER_FACTOR]

@@ -14,8 +14,8 @@ sys.path.insert(0, str(HERE))
 
 from project import place
 
-SLOWER, CHEAPER, FLOOR = 1.25, 0.8, 5000
-SEEDS, NEAR = (0, 1, 2), 1e-4
+SLOWER_FACTOR, CHEAPER_FACTOR, LEAST_REPORTED_COST = 1.25, 0.8, 5000
+REPLAY_SEEDS, SAME_COST_TOLERANCE = (0, 1, 2), 1e-4
 
 
 def build(component, src, out):
@@ -46,9 +46,9 @@ def cost(answer, target):
 def verdict(old, new):
     if new is None:
         return "ERROR"
-    if new > SLOWER * old and new > FLOOR:
+    if new > SLOWER_FACTOR * old and new > LEAST_REPORTED_COST:
         return "SLOWER"
-    if new < CHEAPER * old and old > FLOOR:
+    if new < CHEAPER_FACTOR * old and old > LEAST_REPORTED_COST:
         return "cheaper"
     return "same"
 
@@ -75,13 +75,13 @@ def save(entries):
 
 
 def near(old, new):
-    return new is not None and abs(new - old) <= NEAR * old
+    return new is not None and abs(new - old) <= SAME_COST_TOLERANCE * old
 
 
 def settled(rows, again):
     if all(r[5] not in ("SLOWER", "cheaper") for r in rows):
         return rows
-    answers = [again(seed) for seed in SEEDS]
+    answers = [again(seed) for seed in REPLAY_SEEDS]
     return [(*r[:5], "layout" if r[5] in ("SLOWER", "cheaper") and any(near(r[3], cost(a, r[2])) for a in answers) else r[5]) for r in rows]
 
 
@@ -161,7 +161,7 @@ def main():
         Path(a.json).write_text(json.dumps([{"program": p, "target": t, "old": old, "new": new, "verdict": v} for p, _, t, old, new, v in rows]))
     count = {v: sum(r[5] == v or v == "same" and r[5] == "layout" for r in rows) for v in ("same", "SLOWER", "cheaper", "ERROR")}
     print(f"{len(entries)} programs, {len(rows)} costs: " + ", ".join(f"{n} {v}" for v, n in count.items()))
-    print(f"{sum(r[5] in ('layout', 'SLOWER', 'cheaper') for r in rows)} costs differed and were repeated with seeds {', '.join(map(str, SEEDS))}: {sum(r[5] == 'layout' for r in rows)} gave the saved cost again")
+    print(f"{sum(r[5] in ('layout', 'SLOWER', 'cheaper') for r in rows)} costs differed and were repeated with seeds {', '.join(map(str, REPLAY_SEEDS))}: {sum(r[5] == 'layout' for r in rows)} gave the saved cost again")
     sys.exit(1 if count["SLOWER"] or count["ERROR"] else 0)
 
 

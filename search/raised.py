@@ -10,10 +10,14 @@ import time
 from pathlib import Path
 
 import loops
-from engine import COSTS, Engine, finished, names
+from engine import CAP_MARGIN, COST_FIELDS, SHORT_RUN_CAP, UNLIMITED_BUDGET, Engine, finished, names
 
-SMALL, SIZES, TOP, NEAR, FAR, MANY, KEEP, HOLDS, WIDE, STARTS, EACH, OTHERS, COUNT = 2e8, (1e9, 6e9, 3e10), 6e10, (2, 4), (32, 256, 2048), (1, 32, 1024), 1.03, 0.7, 500, 8, 3, 150, 1 << 20
-FIELDS = [*COSTS, "room", "sent", "ret"]
+RAISE_FIELDS = [*COST_FIELDS, "room", "sent", "ret"]
+SMALL_PROGRAM_COST, GROWTH_CAPS, FULL_PROGRAM_CAP = 2e8, (1e9, 6e9, 3e10), 6e10
+NEAR_FACTORS, FAR_FACTORS, ADDED_REPEATS = (2, 4), (32, 256, 2048), (1, 32, 1024)
+LEAST_GROWTH_GAIN, HALVED_VALUE_SHARE = 1.03, 0.7
+WAYS_PER_STEP, PROGRAMS_PER_ASK = 500, 3
+STARTING_PROGRAMS, OTHER_CALLS, LARGEST_COUNT = 8, 150, 1 << 20
 
 
 def text(x):
@@ -22,7 +26,7 @@ def text(x):
 
 def numbers(schema, steps):
     for i, j, name, now, limits in loops.sizes_in(schema, steps):
-        yield (i, j, name, False), now, limits or (1, COUNT)
+        yield (i, j, name, False), now, limits or (1, LARGEST_COUNT)
     for i, step in enumerate(steps):
         for j, node in enumerate(loops.nodes(step)):
             for a in schema.calls[node["c"]]["args"] if "c" in node else ():
@@ -72,7 +76,7 @@ class Raise:
         self.end, self.known, self.others = {s["c"] for s in self.s.finish}, {}, []
 
     def ask(self, some, cap):
-        a = self.e.ask({"steps": [], "digest": "none", "only": FIELDS, "tries": [{"steps": finished(self.s, s), "digest": "none", "only": FIELDS, "max_ins": int(cap)} for s in some]}, 1e14, state="nothing")
+        a = self.e.ask({"steps": [], "digest": "none", "only": RAISE_FIELDS, "tries": [{"steps": finished(self.s, s), "digest": "none", "only": RAISE_FIELDS, "max_ins": int(cap)} for s in some]}, 1e14, state="nothing")
         return a["tries"] if a and a.get("tries") else [{} for _ in some]
 
     def cost(self, forms, cap, each=1):
@@ -81,7 +85,7 @@ class Raise:
         for part, got in zip(parts, self.e.map(lambda p: self.ask(p, cap), parts)):
             for s, a in zip(part, got):
                 out[text(s)] = a
-                if not a.get("stopped") or cap >= TOP:
+                if not a.get("stopped") or cap >= FULL_PROGRAM_CAP:
                     self.known[text(s)] = a
         return [self.known.get(k := text(s), out.get(k, {})) for s in forms]
 
@@ -98,14 +102,14 @@ class Raise:
 
     def small(self, steps):
         while True:
-            a = self.cost([steps], SIZES[-1])[0]
+            a = self.cost([steps], GROWTH_CAPS[-1])[0]
             now = self.value(a)
             counts = [(k, n) for k, n, _ in numbers(self.s, steps) if n > 1 and (k[2] is None or k[3])]
-            if now[0] and a.get("spent", 0) <= SMALL or not counts:
+            if now[0] and a.get("spent", 0) <= SMALL_PROGRAM_COST or not counts:
                 return now, steps
             ways = [put(steps, {k: n // 2}) for k, n in counts]
-            got = [(self.value(a)[0], a.get("spent", 0), s) for a, s in zip(self.cost(ways, SIZES[-1]), ways)]
-            good = [x for x in got if x[0] and x[0] >= HOLDS * max(now[0], *(y[0] for y in got))]
+            got = [(self.value(a)[0], a.get("spent", 0), s) for a, s in zip(self.cost(ways, GROWTH_CAPS[-1]), ways)]
+            good = [x for x in got if x[0] and x[0] >= HALVED_VALUE_SHARE * max(now[0], *(y[0] for y in got))]
             if not good:
                 return now, steps
             steps = min(good, key=lambda x: x[1])[2]
@@ -113,14 +117,14 @@ class Raise:
     def ways(self, steps):
         all = list(numbers(self.s, steps))
         now = {k: n for k, n, _ in all}
-        up = {by: {k: min(hi, max(n + 1, n * by)) for k, n, (_, hi) in all if n < hi} for by in (*NEAR, *FAR)}
-        down = {by: {k: max(lo, n // by) for k, n, (lo, _) in all if n > lo} for by in NEAR}
+        up = {by: {k: min(hi, max(n + 1, n * by)) for k, n, (_, hi) in all if n < hi} for by in (*NEAR_FACTORS, *FAR_FACTORS)}
+        down = {by: {k: max(lo, n // by) for k, n, (lo, _) in all if n > lo} for by in NEAR_FACTORS}
         one = [{k: x} for by in (up, down) for l in by.values() for k, x in l.items()]
         two = [{a: up[2][a], b: up[2][b]} for a, b in itertools.combinations(up[2], 2)]
-        two += [{a: up[by][a], b: up[2][b]} for by in FAR for a, b in itertools.permutations(up[2], 2)]
-        two += [{a: up[by][a], b: down[by][b]} for by in NEAR for a, b in itertools.product(up[by], down[by]) if a != b]
+        two += [{a: up[by][a], b: up[2][b]} for by in FAR_FACTORS for a, b in itertools.permutations(up[2], 2)]
+        two += [{a: up[by][a], b: down[by][b]} for by in NEAR_FACTORS for a, b in itertools.product(up[by], down[by]) if a != b]
         self.random.shuffle(two)
-        return [put(steps, w) for w in (one + two)[:WIDE] if any(now[k] != v for k, v in w.items())]
+        return [put(steps, w) for w in (one + two)[:WAYS_PER_STEP] if any(now[k] != v for k, v in w.items())]
 
     def singles(self):
         out = {}
@@ -131,14 +135,14 @@ class Raise:
         return [*out.values(), *(s for s in self.others if text(s) not in out)]
 
     def around(self, steps):
-        return [form for s in self.singles() for n in MANY for form in ([*steps, {**s, "n": n}], [{**s, "n": n}, *steps])]
+        return [form for s in self.singles() for n in ADDED_REPEATS for form in ([*steps, {**s, "n": n}], [{**s, "n": n}, *steps])]
 
     def grow(self, now, steps, until):
         path, size = [now[0]], 0
-        while size < len(SIZES) and self.e.spent < until:
+        while size < len(GROWTH_CAPS) and self.e.spent < until:
             for more in self.ways, self.around:
-                got, form = self.best(more(steps), SIZES[size], EACH if not size else 1)
-                if got[0] > KEEP * now[0]:
+                got, form = self.best(more(steps), GROWTH_CAPS[size], PROGRAMS_PER_ASK if not size else 1)
+                if got[0] > LEAST_GROWTH_GAIN * now[0]:
                     now, steps = got, form
                     path.append(now[0])
                     break
@@ -148,21 +152,21 @@ class Raise:
 
     def filled(self, now, steps):
         joints = [[], *([s] for s in self.singles())]
-        joint = max(zip((self.value(a)[0] for a in self.cost([[{"n": 3, "s": deeper([*steps, *j])}] for j in joints], SIZES[1])), joints), key=lambda x: x[0])[1]
-        most = min(1 / now[2], TOP / max(1, now[1])) if now[2] else 1
+        joint = max(zip((self.value(a)[0] for a in self.cost([[{"n": 3, "s": deeper([*steps, *j])}] for j in joints], GROWTH_CAPS[1])), joints), key=lambda x: x[0])[1]
+        most = min(1 / now[2], FULL_PROGRAM_CAP / max(1, now[1])) if now[2] else 1
         forms = [[{"n": max(1, int(most * part)), "s": deeper([*steps, *joint])}] for part in (0.99, 0.9, 0.5, 0.25, 0.06)]
-        return max([(now, steps), *((self.value(a), s) for a, s in zip(self.cost(forms, 1.3 * TOP), forms))], key=lambda x: x[0][1])
+        return max([(now, steps), *((self.value(a), s) for a, s in zip(self.cost(forms, CAP_MARGIN * FULL_PROGRAM_CAP), forms))], key=lambda x: x[0][1])
 
     def run(self, saved, spend):
-        self.ask([[]], 1e9)
+        self.ask([[]], SHORT_RUN_CAP)
         saved = list({text(p): p for steps in saved for p in rounds_between(steps, self.end)}.values())
-        self.others = list({text(x): x for steps in saved for s in steps for n in loops.nodes(s) if "c" in n and all(isinstance(v, int) for v in n["a"].values()) for x in [{"c": n["c"], "a": n["a"]}]}.values())[:OTHERS]
-        rows = sorted(((self.value(a), steps) for steps, a in zip(saved, self.cost(saved, SIZES[-1]))), key=lambda x: -x[0][0])
+        self.others = list({text(x): x for steps in saved for s in steps for n in loops.nodes(s) if "c" in n and all(isinstance(v, int) for v in n["a"].values()) for x in [{"c": n["c"], "a": n["a"]}]}.values())[:OTHER_CALLS]
+        rows = sorted(((self.value(a), steps) for steps, a in zip(saved, self.cost(saved, GROWTH_CAPS[-1]))), key=lambda x: -x[0][0])
         starts = {}
         for now, steps in rows:
             if now[0]:
                 starts.setdefault(frozenset().union(*map(names, steps)), (now, steps))
-        starts = list(starts.values())[:STARTS]
+        starts = list(starts.values())[:STARTING_PROGRAMS]
         self.log(f"{len(saved)} programs, {sum(1 for r in rows if r[0][0])} of them meet a limit")
         out = []
         for i, (before, steps) in enumerate(starts):
@@ -196,7 +200,7 @@ def main():
     ap.add_argument("--spend", type=float, default=1e13, help="instructions after which no further program is begun")
     ap.add_argument("--out", required=True, help="file for the results")
     a = ap.parse_args()
-    e = Engine(Path(a.adapter), 1e18, a.jobs, print)
+    e = Engine(Path(a.adapter), UNLIMITED_BUDGET, a.jobs, print)
     e.record = lambda *_: None
     if not e.schema.finish:
         e.close()
