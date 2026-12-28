@@ -63,4 +63,4 @@ static void random();                                      optional: fixes what 
 A worker takes at most 128 calls, 4 prices, and 12 limits in one step.
 
 ## search/price.json
-How many instructions of time one cache miss is worth (`miss`), and the raw event of the processor that counts them (`event`), for the processor named in `cpu`. The price is a fit of measured times to instructions and misses of finds that mostly compute and finds that mostly wait for memory; for another machine it has to be measured again, and the event looked up in the manual of the processor. The worker has it built in: `0x0964` in `Meter::open()`, `worker/worker_main.h`.
+How many instructions of time one cache miss is worth (`miss`), for the processor named in `cpu`. The price is a fit of measured times to instructions and misses of finds that mostly compute and finds that mostly wait for memory; for another machine it has to be measured again. Misses are what the kernel counts as `cache-misses`: on AMD Zen those of the L2 cache, on Intel those of the last level. If the processor offers no such counter, they are 0.

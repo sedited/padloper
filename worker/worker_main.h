@@ -227,7 +227,7 @@ struct Meter {
         ins.init(PERF_TYPE_HARDWARE, PERF_COUNT_HW_INSTRUCTIONS, true, false);
         kins.drop(); l2.drop();
         if (kernel) kins.init(PERF_TYPE_HARDWARE, PERF_COUNT_HW_INSTRUCTIONS, false, true);
-        if (cache) l2.init(PERF_TYPE_RAW, 0x0964, true, false); // AMD Zen: instruction+data misses in L2
+        if (cache) l2.init(PERF_TYPE_HARDWARE, PERF_COUNT_HW_CACHE_MISSES, true, false); // the kernel knows the event of the processor; stays 0 if there is none
         cost = turn[kernel + 2 * cache];
         now = ins.read();
     }
