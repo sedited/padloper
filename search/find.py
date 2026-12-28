@@ -491,7 +491,8 @@ class Search:
                 x.root = x.signature() + str(state)
             got, left, n = {}, list(xs), FIRST_TRIES
             while left and self.more():
-                new, spent = self.batch(state, order, max(each, least) / 3, [[x] for x in left[:n]], math.inf, 0)
+                share = max(each, least) / 3
+                new, spent = self.batch(state, order, share, [[x] for x in left[:n]], math.inf, self.cap(state, share))
                 self.used(spent)
                 got |= new
                 left = left[n:]
