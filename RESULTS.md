@@ -114,6 +114,8 @@ late, mostly in large components.
 
 What one component finds is tried in the others by jobs of the kind `carry`: a `find.py` that begins with the most expensive states and with everything new that is made for arguments of its component, from all files of the memory whose workers are built beside its own, each find once, and that leaves out most of an ordinary search. There is one when others have found something new.
 
+Jobs of the kind `compared` look for numbers that only work close to a value that the code compares them with: a `find.py --compared` that begins with such numbers in place of programs drawn at random, and that leaves out the rest of an ordinary search. The first one builds `worker_cmp` in the folder of the component; if that can't be done, or the folder is not up to date, the kind is left out like any other that keeps failing.
+
 The memory (`--memory`) has a file for each component, a line for each find and each state with its program. Only the best for each place
 stays, for loops the best of each call, list and trigger; `open` are loops that were not confirmed in time, the next job of the kind `loops`
 begins with them. Of the states in which the same levels are high two stay: the cheapest, and the one in which the most light calls cost
