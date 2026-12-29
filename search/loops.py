@@ -31,7 +31,7 @@ LEAST_RATE, LOOPS_KEPT, DENSE_PROGRAMS = 10, 3, 8
 KNOWN_LOOP_CAP_FACTOR, STEADY_RUN_CAP_FACTOR, HEAVY_LOOP_DIVISOR = 10, 5, 10
 EVERY_CALL_ALIKE = "every call alike"
 COMBED_WAYS, COMBED_LEAD, COMB_RUNS, COMB_TIME_SHARE, COMB_SLICE_S = 1000, 1.2, 20, 0.65, 2
-TIMED_WORK, LAST_PRIORITY = ("mix", "saved", "unfold", "known", "carry", "judge", "wind", "late", "comb", "climb"), 1e9
+TIMED_WORK, LAST_PRIORITY, CYCLE_PRIORITY = ("mix", "saved", "unfold", "known", "carry", "judge", "cycles", "wind", "late", "comb", "climb"), 1e9, 1e8
 UNFOLD_CAP_SHARES = 0.1, 0.6
 START_END, SEARCH_END, PROVE_END, RESTART_END, POLISH_END, SHAKE_END = 0.25, 0.55, 0.72, 0.8, 0.9, 0.96
 GIVEN_TIME_SHARE, MIX_TIME_SHARE, SHRINK_TIME_SHARE = 0.5, 0.2, 0.1
@@ -979,6 +979,34 @@ class Loops:
             before, (one,) = self.mended(x[0], [x[1]])
             for i, group in enumerate(self.seeds(before, one, x[2])):
                 self.soon((i + 1) * 10 * share, origin, "judge", group)
+            self.soon(CYCLE_PRIORITY, origin, "cycles", (before, one))
+
+    def moved_levels(self, before, steps):
+        only = [*COST_FIELDS, "meters"]
+        a = self.e.ask({"steps": before, "digest": "none", "only": only, "tries": [{"steps": [z], "digest": "none", "max_ins": int(self.cap), "only": only} for z in steps]}, self.cap)
+        for step, x in zip(steps, a.get("tries", ()) if a else ()):
+            if x.get("ok") and not x.get("stopped") and not x["odd"] and not x["steps"][0]["skipped"]:
+                yield step, {m: x["meters"][m] - a["meters"][m] for m in self.s.maxima}
+
+    def closed(self, some, moved, step, back):
+        a, b = next(((moved[m], back[m]) for m in moved if moved[m] or back[m]), (1, 1))
+        times, again = abs(b) // math.gcd(a, b), abs(a) // math.gcd(a, b)
+        fits = a * b < 0 and max(times, again) <= LARGEST_REPEAT and all(times * moved[m] + again * back[m] == 0 for m in moved)
+        return [[*([{"n": times, "s": some}] if times > 1 else some), {**step, "n": again}]] if fits else []
+
+    def cycles(self, origin, before, one):
+        call = leaf(one)["c"]
+        if self.late(SEARCH_END) or any(call in names(step) for l in self.pool.values() for x in l[:1] for step in x.tail):
+            return
+        near = [z for c in self.calls if c not in self.s.settings for z in (list(self.others(one, [c])) or self.variants(c))]
+        for _, first in self.moved_levels(before, [one]):
+            seconds = list(self.moved_levels([*before, one], near))
+            tails = [t for step, more in seconds for t in self.closed([one], first, step, more)]
+            for step, more in list({str(more): (step, more) for step, more in seconds if any(more.values())}.values())[:SOME_CHOICES]:
+                both = {m: v + more[m] for m, v in first.items()}
+                tails += [t for last, back in self.moved_levels([*before, one, step], near) if any(back.values()) for t in self.closed([one, step], both, last, back)]
+            for i in range(0, len(tails), TAILS_PER_RUN):
+                self.judge(origin, before, tails[i:i + TAILS_PER_RUN])
 
     def work(self, process):
         r = self.drawn(process)
