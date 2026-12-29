@@ -193,6 +193,10 @@ def states_by_high_levels(states):
     return out
 
 
+def steady(d):
+    return d["what"] == "loop" and "list" in d
+
+
 class Memory:
     def __init__(self, folder, component):
         self.component, self.path = component, Path(folder) / f"{component}.jsonl"
@@ -224,7 +228,7 @@ class Memory:
                 return False
             for d in lines:
                 d.pop("crossed", None)
-                if d["what"] == "find" and old:
+                if old and (d["what"] == "find" or steady(d)):
                     d["old"] = True
             lines[:] = [{"what": "worker", "key": key}, *(d for d in lines if d["what"] not in ("worker", "form"))]
             return bool(old)
@@ -233,10 +237,10 @@ class Memory:
     def add(self, new):
         def f(lines):
             number, gains, places = max((d.get("n", 0) for d in lines), default=0), [], {}
-            first, part = number, lambda d: (d["target"].split(":", 1)[1].split(PART_SEPARATOR)[-1], bool(d.get("settings")))
+            first, part = number, lambda d: (*((d["list"], d["call"]) if steady(d) else (d["target"].split(":", 1)[1].split(PART_SEPARATOR)[-1],)), bool(d.get("settings")))
             known = {}
             for d in lines:
-                if d["what"] == "find":
+                if d["what"] == "find" or steady(d):
                     known[part(d)] = max(known.get(part(d), 0), d["cost"])
             for d in lines:
                 places.setdefault(self.place(d), d)
@@ -256,8 +260,8 @@ class Memory:
                     lines.append(line)
                 places[self.place(line)] = line
                 if d["what"] != "state":
-                    gains.append((d["what"], self.place(d), known.get(part(d), 0) if d["what"] == "find" else 0, d.get("cost", 0), line))
-                if d["what"] == "find":
+                    gains.append((d["what"], self.place(d), known.get(part(d), 0) if d["what"] == "find" or steady(d) else 0, d.get("cost", 0), line))
+                if d["what"] == "find" or steady(d):
                     known[part(d)] = max(known.get(part(d), 0), d["cost"])
             for kind, l in states_by_high_levels([d for d in lines if d["what"] == "state"]).items():
                 had = any(d["n"] <= first or "crossed" in d for d in l)
@@ -274,11 +278,15 @@ class Memory:
     @staticmethod
     def place(d):
         own = ["settings"] * bool(d.get("settings"))
+        if steady(d):
+            return json.dumps(["loop", d["list"], d["who"], d["call"], *own])
         return {"find": lambda: json.dumps([d["target"], d.get("a", ""), d.get("operator", False), *own]), "form": lambda: json.dumps([d["form"]["call"], d["form"]["name"]]),
                 "later": lambda: json.dumps([d["target"], d.get("a", ""), d.get("operator", False), "later", *own])}.get(d["what"], lambda: json.dumps(d.get("program", d["what"])))()
 
     @staticmethod
     def better(new, old):
+        if steady(new):
+            return bool(old.get("old")) or new["cost"] > old["cost"]
         return new.get("cost", 0) > (1 if old.get("old") else replay.SLOWER_FACTOR) * old.get("cost", 0)
 
     def crossed(self, number, mark):
@@ -303,8 +311,20 @@ def lines_of_result(d, source):
     return out
 
 
+def lines_of_loops(rows, source):
+    out = []
+    for r in sorted(rows, key=lambda r: not r.get("saved")):
+        if "share" in r or r.get("unconfirmed"):
+            out.append({**{k: v for k, v in r.items() if not isinstance(v, (list, dict))}, "list": r["list"], "what": "open" if r.get("unconfirmed") else "loop", "cost": r[r["list"]], "program": r["program"], "from": source})
+    return out
+
+
+def better_loops(gains):
+    return [(before, now, line) for _, _, before, now, line in gains if steady(line) and (now > CLEARLY_MORE * before if before else not line.get("saved"))]
+
+
 def doublings(gains):
-    return sum(math.log2(now / max(CAUSE_COST / 2, before or 0)) for what, _, before, now, _ in gains if what == "find" and now >= CAUSE_COST and now > max(CAUSE_COST / 2, before or 0))
+    return sum(math.log2(now / before) if before else 1 for before, now, _ in better_loops(gains)) + sum(math.log2(now / max(CAUSE_COST / 2, before or 0)) for what, _, before, now, _ in gains if what == "find" and now >= CAUSE_COST and now > max(CAUSE_COST / 2, before or 0))
 
 
 def branch(root, name, files, note):

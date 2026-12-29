@@ -22,7 +22,8 @@ WAITING_TURN_S, JOB_LIMIT_S = 120, 3600
 LARGE_STATE_CALLS, STATE_RUN_CAP = 100, 3e11
 CHEAP_STATE_EVERY, SETTING_STATE_EVERY = 6, 10
 KEY_PREFIX_LENGTH = 12
-JOB_KINDS = "forms", "search", "pairs", "waiting", "without"
+FAILURES = OSError, ValueError, subprocess.SubprocessError
+JOB_KINDS = "forms", "search", "pairs", "waiting", "loops", "without"
 
 
 class Component:
@@ -57,15 +58,17 @@ class Component:
                 head = json.dumps(d["program"]["steps"])[:-1]
                 return max((c for t, c in finds if t.startswith(head)), default=0)
             return min(states, key=lambda d: d.get("spent", 0) if done % CHEAP_STATE_EVERY == CHEAP_STATE_EVERY - 1 else (-value(d), -d.get("spent", 0)) if done % 2 == 0 else -d["n"], default=None)
-        some = [d for d in lines if d["what"] == "later" or d.get("old")]
+        if kind == "loops":
+            return self.a.seed + done if any(d["what"] in ("find", "loop") for d in lines) else None
+        some = [d for d in lines if d["what"] == "later" or d["what"] == "find" and d.get("old")]
         return sorted(some, key=lambda d: -d["cost"] / max(1e9, d.get("price") or d["cost"])) or None
 
     def run(self, kind, what, out):
-        return {"forms": self.forms, "search": self.search, "pairs": self.crossing, "waiting": self.waiting, "without": self.without}[kind](what, out)
+        return {"forms": self.forms, "search": self.search, "pairs": self.crossing, "waiting": self.waiting, "loops": self.loops, "without": self.without}[kind](what, out)
 
     def call(self, program, *more, out):
         with open(f"{out}.log", "w") as log:
-            subprocess.run([sys.executable, "-B", str(HERE / f"{program}.py"), self.name, *map(str, more), "--adapter", str(self.folder), "--jobs", str(self.a.jobs), "--out", f"{out}.json"], stdout=log, stderr=log, timeout=JOB_LIMIT_S)
+            subprocess.run([sys.executable, "-B", str(HERE / f"{program}.py"), self.name, *map(str, more), "--adapter", str(self.folder), "--jobs", str(self.a.jobs), "--out", f"{out}.json"], stdout=log, stderr=log, timeout=JOB_LIMIT_S, check=True)
         return json.loads(Path(f"{out}.json").read_text())
 
     def forms(self, _, out):
@@ -86,11 +89,23 @@ class Component:
         try:
             worker, _, since = state.get("crossed", "").partition(" ")
             d = self.call("pairs", f"{out}.states", "--shapes", f"{out}.forms", *(["--since", since] if since and worker == self.key[:KEY_PREFIX_LENGTH] else []), out=out)
-        except (OSError, ValueError, subprocess.TimeoutExpired):
+        except FAILURES:
             self.memory.change(lambda all: [x.update(failed=True) for x in all if x.get("n") == state["n"]])
             raise
         self.memory.crossed(state["n"], self.mark(lines))
         return take.lines_of_result(d, f"pairs behind {state['n']}")
+
+    def loops(self, seed, out):
+        open_before = [d["n"] for d in self.memory.of("open")]
+        lines = lambda rows: take.lines_of_loops(rows, f"loops {seed}")
+        try:
+            rows = self.call("loops", self.memory.path, "--seconds", self.a.loop_seconds, "--seed", seed, "--untimed", out=out)
+        except subprocess.SubprocessError:
+            if Path(f"{out}.json").exists():
+                self.add(lines(json.loads(Path(f"{out}.json").read_text())))
+            raise
+        self.memory.drop(open_before)
+        return lines(rows)
 
     def waiting(self, some, out, turn=WAITING_TURN_S):
         end, new, gone, again = time.time() + turn, [], [], {}
@@ -141,6 +156,12 @@ def history(path):
     return [json.loads(line) for line in Path(path).read_text().splitlines()] if Path(path).exists() else []
 
 
+def loops_are_due(log, component):
+    rows = [r for r in log if r["component"] == component]
+    last = max((i for i, r in enumerate(rows) if r["kind"] == "loops"), default=None)
+    return bool(rows) if last is None else sum(r["seconds"] for r in rows[last + 1:]) >= rows[last]["seconds"]
+
+
 def next_job(ways, log):
     spent, last = collections.Counter(), collections.defaultdict(list)
     for r in log:
@@ -169,6 +190,8 @@ def report(log):
         out.append(f"{c:12} {k:8} {len(l):4} jobs {sum(r['seconds'] for r in l) / 60:6.0f} min  gain {sum(r['score'] for r in l):6.1f}  of it in the second half {sum(r['score'] for r in l if r['at'] > end / 2):6.1f}  states {sum(r['states'] for r in l):3}  failed {sum(bool(r.get('failed')) for r in l)}")
     best = sorted((g for r in log for g in r["gains"]), key=lambda g: -g[2])
     out += [f"  {g[2]:.2e} (before {g[1]:.2e}) {g[0]}" for g in best[:15]]
+    loops = {(r["component"], g[0]): (r, g) for r in log for g in r.get("loops", ())}
+    out += [f"  {g[2]:12,.0f} (before {g[1]:12,.0f}) {r['component']} {g[0]}" for r, g in sorted(loops.values(), key=lambda t: (t[1][0].split()[-1], -t[1][2]))]
     return out
 
 
@@ -207,6 +230,7 @@ def main():
     ap.add_argument("--hours", type=float, default=8, help="how long")
     ap.add_argument("--jobs", type=int, default=16, help="processes of each job")
     ap.add_argument("--budget", type=float, default=DEFAULT_BUDGET, help="instructions of an ordinary search")
+    ap.add_argument("--loop-seconds", type=float, default=600, help="time of a job of the kind `loops`; the next one of its component comes when its other jobs took as long")
     ap.add_argument("--seed", type=int, default=1000, help="seed of the first search; later ones count up")
     ap.add_argument("--kinds", nargs="+", default=JOB_KINDS[:-1], help="kinds of jobs to do")
     ap.add_argument("--leave", nargs="+", default=["begin", "alone"], help="phases that the kind `without` leaves out")
@@ -239,17 +263,18 @@ def main():
     folder.mkdir(parents=True, exist_ok=True)
     while time.time() - start < 3600 * a.hours:
         done = collections.Counter((r["component"], r["kind"]) for r in log)
-        ways = {(n, k): w for k in a.kinds for n, c in components.items() if (w := c.candidate(k, done[n, k])) is not None}
+        ways = {(n, k): w for k in a.kinds for n, c in components.items() if (k != "loops" or a.kinds == ["loops"] or loops_are_due(log, n)) and (w := c.candidate(k, done[n, k])) is not None}
         n, kind = next_job(list(ways), log)
         c, at, failed, states = components[n], time.time(), None, []
         try:
             new = c.run(kind, ways[n, kind], folder / f"{len(log)}.{n}.{kind}")
             gains = c.add(new)
             states = c.add(c.states([line for what, *_, line in gains if what in ("find", "later")]))
-        except (OSError, ValueError, subprocess.TimeoutExpired) as x:
+        except FAILURES as x:
             gains, failed = [], repr(x)[:200]
         row = {"at": round(before + time.time() - start), "component": n, "kind": kind, "seconds": round(time.time() - at, 1), "score": round(take.doublings(gains), 2), "states": len(states),
-               "gains": [[f"{line['target']} after {line.get('a') or 'nothing'}", old or 0, now] for what, _, old, now, line in gains if what == "find" and now >= take.CAUSE_COST], **({"failed": failed} if failed else {})}
+               "gains": [[f"{line['target']} after {line.get('a') or 'nothing'}", old or 0, now] for what, _, old, now, line in gains if what == "find" and now >= take.CAUSE_COST],
+               "loops": [[f"{line['call']} {line['list']}", old or 0, now] for old, now, line in take.better_loops(gains)], **({"failed": failed} if failed else {})}
         log.append(row)
         with open(a.log, "a") as f:
             f.write(json.dumps(row) + "\n")

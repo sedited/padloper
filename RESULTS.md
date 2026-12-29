@@ -72,10 +72,16 @@ merge it.
 
 ## rounds.py
 For runs of hours. It does one job after the other: `search` is an ordinary `find.py` with a new seed, `forms` looks for expensive arguments of
-single calls, `pairs` tries what one call changes for another in a full state, `waiting` runs what was too expensive when it came up. Most of
-the time goes to the kinds that found the most lately. If it is stopped, only the running job is lost: with the same `--log` it goes on.
-`--show` prints what it found and when.
+single calls, `pairs` tries what one call changes for another in a full state, `waiting` runs what was too expensive when it came up, `loops`
+is a `loops.py` that starts from the finds and loops of the memory. Most of the time goes to the kinds that found the most lately. If it is
+stopped, only the running job is lost: with the same `--log` it goes on. A job that ended with an error is `FAILED`. `--show` prints what it
+found and when.
+
+The gain of a job is in doublings: a find or a loop that is twice as expensive as the best one before it counts 1. The first loop of a call
+in a list (for each unit sent, in a second) counts 1 as well, but not if it only comes from a saved one; less than 10% more counts nothing.
+Loops take at most half of the time of a component, `--loop-seconds` each time.
 
 The memory (`--memory`) has a file for each component, a line for each find and each state with its program. Only the best for each place
-stays. It belongs to a worker: after a new build the finds run again before they count. `--fill` puts earlier results into it. What is
+stays, for loops the best of each call, list and trigger; `open` are loops that were not confirmed in time, the next job of the kind `loops`
+begins with them. It belongs to a worker: after a new build the finds run again before they count. `--fill` puts earlier results into it. What is
 worth saving does not go to the saved programs by itself: give the results of the jobs, `LOG.jobs/*.search.json`, to `replay.py --take`.

@@ -1294,7 +1294,7 @@ class Loops:
         if not self.out or time.time() < self.sums["written"] + pause:
             return
         self.sums["written"] = time.time()
-        rough = [self.rough(k, l[0]) for k, l in self.ranked().items() if k not in self.done] + self.open
+        rough = [{**self.rough(k, l[0]), "unconfirmed": True} for k, l in self.ranked().items() if k not in self.done] + self.open
         part = Path(f"{self.out}.{os.getpid()}.part")
         part.write_text(json.dumps([{**row, "component": self.s.raw["component"], "seed": self.seed, **({"on": self.on} if self.on else {})} for row in self.results() + rough]))
         part.replace(self.out)
@@ -1393,6 +1393,12 @@ class Loops:
         return self.results()
 
 
+def from_memory(paths):
+    lines = [json.loads(line) for path in paths for line in Path(path).read_text().splitlines()]
+    finds = [{"target": d["target"], "claim": d["cost"], "program": d["program"]} for d in sorted((d for d in lines if d["what"] == "find"), key=lambda d: -d["n"])]
+    return {"results": finds, "seed": 0}, [d for d in lines if d["what"] in ("loop", "open")]
+
+
 def given(files, schema, least):
     found = {(json.dumps(r["program"]["steps"]), caller(r["target"][5:])): r["target"][5:] for f in files if isinstance(f, dict) for r in [*f["results"], *f.get("variants", ())] if r["claim"] >= least and caller(r["target"][5:]) not in schema.outside}
     searched = {json.dumps(r["program"]["steps"]) for f in files if isinstance(f, dict) and "seed" in f for r in [*f["results"], *f.get("variants", ())]}
@@ -1437,7 +1443,7 @@ def print_loops(out, schema):
 def main():
     ap = argparse.ArgumentParser(prog="loops")
     ap.add_argument("component", help="name of the adapter")
-    ap.add_argument("results", nargs="+", help="files that find.py or loops.py wrote")
+    ap.add_argument("results", nargs="+", help="files that find.py or loops.py wrote, or a memory of rounds.py (.jsonl)")
     ap.add_argument("--adapter", help="folder of a worker that is built already")
     ap.add_argument("--from-cost", type=float, default=1e5, help="leave out results below this cost")
     ap.add_argument("--cap", type=float, default=4e10, help="instructions that one try may normally cost")
@@ -1451,10 +1457,10 @@ def main():
     a = ap.parse_args()
     e = Engine(Path(a.adapter) if a.adapter else place("out") / a.component, UNLIMITED_BUDGET, a.jobs)
     inner = [Schema(json.loads(f.read_text())) for f in sorted(e.folder.parent.glob("*/schema.json"))]
-    files = [json.loads(Path(f).read_text()) for f in a.results]
-    programs, loops, hand = given(files, e.schema, a.from_cost)
+    finds, known = from_memory(f for f in a.results if f.endswith(".jsonl"))
+    programs, loops, hand = given([finds, *(json.loads(Path(f).read_text()) for f in a.results if not f.endswith(".jsonl"))], e.schema, a.from_cost)
     before = json.loads(Path(a.out).read_text()) if a.out and Path(a.out).exists() and not a.forget else []
-    saved = ((), ()) if a.forget else remembered(e.schema, [d for _, d in replay.load([a.component])], before, loops)
+    saved = ((), ()) if a.forget else remembered(e.schema, [*(d for _, d in replay.load([a.component])), *known], before, loops)
     try:
         e.check_seeds()
         l = Loops(e, a.cap, a.seconds, a.out, a.seed, a.given, not a.untimed)

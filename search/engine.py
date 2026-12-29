@@ -26,6 +26,7 @@ ANSWER_FIELDS = ["steps", "calls", "skipped", "ins", "max", "max_step", "max_at"
 COST_FIELDS = ANSWER_FIELDS[:10]
 SHARED_SLOTS, PLACES_PER_CALL, PLACE_BYTES = 1 << 16, 1 << 20, 16
 PR_SET_PDEATHSIG = 1
+FIRST_TO_END_WITHOUT_MEMORY = "1000"
 PART_SEPARATOR, ODD_COST_WEIGHT = "+", 0.5
 EXPENSIVE_PART_SHARE, EXPENSIVE_PART_COST, OTHER_EXPENSIVE_PARTS = 0.1, 1e9, 4
 CAUSE_COST, COST_CLASS_FACTOR = 1e8, 4
@@ -272,13 +273,20 @@ def room(part):
     return {**os.environ, **({"PADLOPER_ROOM": str(max(1, int(most / part) >> 20))} if most else {})}
 
 
+def started(command, **how):
+    process = subprocess.Popen(command, **how)
+    with contextlib.suppress(OSError):
+        Path(f"/proc/{process.pid}/oom_score_adj").write_text(FIRST_TO_END_WITHOUT_MEMORY)
+    return process
+
+
 class Keeper:
     def __init__(self, worker):
         with socket.socket(socket.AF_UNIX) as door:
             door.bind("")
             door.listen(4096)
             self.at = door.getsockname()
-            self.process = subprocess.Popen([str(worker)], stdin=door, env=room(3))
+            self.process = started([str(worker)], stdin=door, env=room(3))
         self.there, self.owner = set(), os.getpid()
 
     @staticmethod
@@ -347,7 +355,7 @@ class Engine:
 
     def start(self, exe):
         more = [str(self.file)] if exe == "worker_cov" else []
-        return subprocess.Popen([str(self.folder / exe), *more], pass_fds=[self.file] * len(more), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=self.env)
+        return started([str(self.folder / exe), *more], pass_fds=[self.file] * len(more), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=self.env)
 
     @property
     def spent(self):
