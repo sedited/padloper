@@ -24,7 +24,9 @@ from pathlib import Path
 
 
 ANSWER_FIELDS = ["steps", "calls", "skipped", "ins", "max", "max_step", "max_at", "odd", "whole", "cut", "meters", "shape", "digest", "sent", "loop", "waited", "pass", "looks", "paid", "room"]
-COST_FIELDS = ANSWER_FIELDS[:10]
+COST_FIELDS = [*ANSWER_FIELDS[:10], "kins", "l2", "max_kins", "max_l2"]
+MISS_INSTRUCTIONS = json.loads((Path(__file__).parent / "price.json").read_text())["miss"]
+TIME_PREFIX, LEAST_TIME_GAIN, LEAST_TIME_LEAD = "time:", 1.1, 1.25
 SHARED_SLOTS, PLACES_PER_CALL, PLACE_BYTES = 1 << 16, 1 << 20, 16
 PR_SET_PDEATHSIG, ENDING_TAKES_S = 1, 1
 FIRST_TO_END_WITHOUT_MEMORY, ENDED_BY_THE_KERNEL = "1000", "signal 9"
@@ -44,9 +46,9 @@ HIGH_LEVEL_SHARE, LARGE_STATE_CALLS = 0.5, 100
 PR_SET_PDEATHSIG = 1
 
 
-class Find(collections.namedtuple("Find", "cost spent text skip setup inner odd seeds at rest")):
-    def __new__(cls, cost, spent, program, skip=0, setup=0, inner=None, odd=(), seeds=(), at=(), rest=None):
-        return super().__new__(cls, cost, spent, json.dumps(program), skip, setup, inner, odd, seeds, at, rest)
+class Find(collections.namedtuple("Find", "cost spent text skip setup inner odd seeds at rest other")):
+    def __new__(cls, cost, spent, program, skip=0, setup=0, inner=None, odd=(), seeds=(), at=(), rest=None, other=None):
+        return super().__new__(cls, cost, spent, json.dumps(program), skip, setup, inner, odd, seeds, at, rest, other)
 
     def __reduce__(self):
         return Find._make, (tuple(self),)
@@ -54,6 +56,17 @@ class Find(collections.namedtuple("Find", "cost spent text skip setup inner odd 
     @property
     def program(self):
         return json.loads(self.text)
+
+    @property
+    def ins(self):
+        return min(self.cost, self.other or self.cost)
+
+    @property
+    def time(self):
+        return max(self.cost, self.other or self.cost)
+
+    def again(self, c):
+        return self._replace(cost=min(self.cost, c["max"]), inner=c.get("with"), seeds=[self.cost, *c["seeds"]], at=c.get("at", self.at), other=c.get("other"))
 
 
 class Schema:
@@ -192,12 +205,57 @@ def until(program, call):
     return {**program, "steps": [*steps[:-1], ended(steps[-1], call["max_at"])]}
 
 
+def estimated_time(ins, kernel_ins, misses):
+    return ins + kernel_ins + MISS_INSTRUCTIONS * misses
+
+
+def by_time(target):
+    return target.startswith(TIME_PREFIX)
+
+
+def untimed(target):
+    return target.removeprefix(TIME_PREFIX)
+
+
+def same_execution(target):
+    n = untimed(target)
+    return {n, n + PART_SEPARATOR + n} if PART_SEPARATOR not in n else {n}
+
+
+def times(a):
+    calls, out = a["calls"], {}
+    if a.get("odd") or not any("max_l2" in c for c in calls.values()):
+        return out
+
+    def alone(c):
+        return estimated_time(c["max"], c.get("max_kins", 0), c.get("max_l2", 0))
+
+    for n, c in calls.items():
+        out[n] = alone(c)
+    for n, l in a.get("whole", {}).items():
+        for part, c in l.items():
+            step = (a.get("steps") or [])[c["max_step"]:][:1] or [{}]
+            apart = sum(v * alone(calls[k]) / max(1, calls[k]["max"]) if k in calls else v for k, v in c.get("with", {}).items())
+            out[n + PART_SEPARATOR + part] = max(c["max"], int(min(estimated_time(c["max"], step[0]["kins"], step[0]["l2"]) if "l2" in step[0] else math.inf, apart or c["max"])))
+    return out
+
+
+def with_times(calls, a):
+    found, inside = times(a), a.get("whole", {})
+    out = {n: {**c, "other": found[n]} if n in found else c for n, c in calls.items()}
+    for n, c in calls.items():
+        if found.get(n, 0) >= CAUSE_COST and n not in inside:
+            itself = PART_SEPARATOR in n and n in same_execution(caller(n))
+            out[TIME_PREFIX + (caller(n) if itself else n)] = {**c, "max": found[n], "other": c["max"]}
+    return out
+
+
 def most_expensive(a, odd=False):
     calls = {**a["calls"], **{n + PART_SEPARATOR + part: c for n, l in a.get("whole", {}).items() for part, c in l.items()}}
     if odd:
         calls = {n: c for n, c in calls.items() if c["max"] > c.get("fair", c["max"])}
     else:
-        calls = {n: {"max": c["fair"], "max_step": c["fair_step"], "max_at": c["fair_at"]} if "fair" in c else c for n, c in calls.items()}
+        calls = with_times({n: {"max": c["fair"], "max_step": c["fair_step"], "max_at": c["fair_at"]} if "fair" in c else c for n, c in calls.items()}, a)
     return {n: c for n, c in calls.items() if "cut" not in a or a["cut"] != [c["max_step"], c["max_at"]]}
 
 
@@ -205,6 +263,15 @@ def shown(costs):
     order = sorted(costs, key=lambda t: -costs[t])
     near = [t for t in order if costs[t] >= EXPENSIVE_PART_SHARE * costs[order[0]]]
     return {*near, *[t for t in order[len(near):] if costs[t] >= EXPENSIVE_PART_COST][:OTHER_EXPENSIVE_PARTS]}
+
+
+def listed(out):
+    parts = collections.defaultdict(dict)
+    for n, l in out.items():
+        if PART_SEPARATOR in n:
+            parts[caller(n)][n] = l[0].cost
+    kept = {n for costs in parts.values() for n in shown(costs)}
+    return {n: l for n, l in out.items() if PART_SEPARATOR not in n or n in kept}
 
 
 def caller(target):
@@ -505,14 +572,14 @@ class Engine:
         own = [len(before) + i for i in own] if a.get("odd", 0) == sum(a["steps"][i]["odd"] for i in own) else ()
         for (n, odd), c in [((n, odd), c) for odd in (False, True) for n, c in most_expensive(a, odd).items()]:
             at = len(before) + c.get("max_step", 0)
-            kind = None if odd or c["max"] < CAUSE_COST or n in self.schema.build else (n, " ".join(sorted(names(steps[at - 1]))) if at else "", int(math.log(c["max"], COST_CLASS_FACTOR)), lists_of(self.schema, last_call(ended(steps[at], c.get("max_at", 0)))))
+            kind = None if odd or c["max"] < CAUSE_COST or n in self.schema.build or by_time(n) else (n, " ".join(sorted(names(steps[at - 1]))) if at else "", int(math.log(c["max"], COST_CLASS_FACTOR)), lists_of(self.schema, last_call(ended(steps[at], c.get("max_at", 0)))))
             new = kind and c["max"] > SLIGHTLY_MORE * (self.seen[kind].cost if kind in self.seen else 0)
-            if new or n not in self.schema.build and c["max"] and self.worth((n, odd), c["max"], spent):
+            if new or untimed(n) not in self.schema.build and c["max"] and self.worth((n, odd), c["max"], spent):
                 run = {"steps": steps, "digest": "none"}
                 if not any(names(s) & self.schema.outside for s in steps[:at]):
                     short = until(run, {**c, "max_step": at}) if a.get("stopped") or a.get("odd") else run
                     rest = json.dumps(steps[at]) if a.get("stopped") and not a.get("odd") and count(short["steps"][at]) < count(steps[at]) else None
-                    find = Find(c["max"], spent, short, len(before), setup, None, [i for i in own if i <= at] if odd else (), at=(at, c["max_at"]), rest=rest)
+                    find = Find(c["max"], spent, short, len(before), setup, None, [i for i in own if i <= at] if odd else (), at=(at, c["max_at"]), rest=rest, other=c.get("other"))
                     self.note((n, odd), find)
                     if new:
                         self.journal.add("seen", kind, find)
@@ -521,12 +588,15 @@ class Engine:
                 self.record(q, b, spent + b["spent"], steps, spent)
 
     def finds(self, odd=False):
-        out, parts = {n: l for (n, x), l in self.best.items() if x == odd and l}, collections.defaultdict(dict)
-        for n, l in out.items():
-            if PART_SEPARATOR in n:
-                parts[caller(n)][n] = l[0].cost
-        kept = {n for costs in parts.values() for n in shown(costs)}
-        return {n: l for n, l in out.items() if PART_SEPARATOR not in n or n in kept}
+        return listed({n: l for (n, x), l in self.best.items() if x == odd and l and not by_time(n)})
+
+    def slowest(self, confirmed):
+        plain, slow = self.finds(), listed({n: l for (n, x), l in self.best.items() if not x and l and by_time(n)})
+
+        def known(n):
+            same = {*same_execution(n), untimed(n).split(PART_SEPARATOR)[-1]}
+            return max([plain[m][0].time for m in same if m in plain] + [confirmed[m].time for m in same if m in confirmed], default=0)
+        return {n: l for n, l in slow.items() if l[0].cost > LEAST_TIME_LEAD * known(n)}
 
     def kept(self, finds):
         l = sorted(finds, key=lambda t: -t.cost)

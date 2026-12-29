@@ -15,12 +15,17 @@ Add                       97,800,512  in one step: Add 93,201,400, Sort 4,599,11
 - Every find ran again with two other seeds. The number is the smallest of the three. A line `does not count` names a call that was expensive
   with one seed only.
 - `the program costs` is the price of everything that has to be sent, the way to the state included.
+- `NAME N by time M the slowest` is a second find for the same call: not the most instructions, but the longest estimated time. The estimate is the
+  instructions of the call, those of the kernel for it and a price for each cache miss (`search/price.json`). It is listed only from 1e8 up and if it is more than a
+  quarter above the estimate of every other find of the same call and part, and of the part alone, because misses are never the same twice. The search
+  does not look for such finds, it keeps the slowest of what it tries anyway.
 - Times and cache misses come from runs at the end. `THE MACHINE WAS LOADED` means that they are too high; instructions are not affected.
 - With `--places` the finds come a second time, grouped by cause. Two finds have the same cause if at least half of their work is in the
   same functions. The number of causes says more about a search than its most expensive find.
 
-The file of `--out` has the same with the programs: in `results`, `target` is `call:NAME` for a call alone and `step:NAME` for one with
-everything inside. While a search runs, the most expensive calls so far are in `FILE.part`, not yet confirmed.
+The file of `--out` has the same with the programs: in `results`, `target` is `call:NAME` for a call alone, `step:NAME` for one with
+everything inside and `time:NAME` for the slowest by estimate. `claim` always counts instructions, `estimate` the estimated time in instructions;
+the `seeds` of a `time:NAME` are estimates. While a search runs, the most expensive calls so far are in `FILE.part`, not yet confirmed.
 
 With `--from FILES` a search also begins with what others found: results of `find.py` or `loops.py`, saved programs, or files of a memory, of components whose workers are built beside this one. States are carried over where a call of this component has the arguments of theirs. What their programs make for an argument of this one is tried in every call, a little of it first, then as much as a run may cost, the most work for each unit sent first. It takes at most a fifth of the budget; the lines `carried` and `values` of the log say what came of it.
 
@@ -97,6 +102,7 @@ What one component finds is tried in the others by jobs of the kind `carry`: a `
 
 The memory (`--memory`) has a file for each component, a line for each find and each state with its program. Only the best for each place
 stays, for loops the best of each call, list and trigger; `open` are loops that were not confirmed in time, the next job of the kind `loops`
-begins with them. It belongs to a worker: after a new build the finds run again before they count. `--fill` puts earlier results and
+begins with them. Finds by time have places of their own, and one counts as better or as a gain only if it is more than a quarter above.
+It belongs to a worker: after a new build the finds run again before they count. `--fill` puts earlier results and
 saved programs into it; without that the run begins from nothing. What is
 worth saving does not go to the saved programs by itself: give the results of the jobs, `LOG.jobs/*.search.json`, to `replay.py --take`.

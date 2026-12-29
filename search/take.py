@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import loops
 import replay
-from engine import CAUSE_COST, CLEARLY_MORE, HIGH_LEVEL_SHARE, PART_SEPARATOR, Schema, count, names
+from engine import CAUSE_COST, CLEARLY_MORE, HIGH_LEVEL_SHARE, LEAST_TIME_LEAD, PART_SEPARATOR, Schema, by_time, count, names
 from project import place
 
 REPLAY_CAP, LEAST_SAVED_COST, LONGEST_LINE = 2e11, 1e5, 20000
@@ -237,11 +237,20 @@ class Memory:
     def add(self, new):
         def f(lines):
             number, gains, places = max((d.get("n", 0) for d in lines), default=0), [], {}
-            first, part = number, lambda d: (*((d["list"], d["call"]) if steady(d) else (d["target"].split(":", 1)[1].split(PART_SEPARATOR)[-1],)), bool(d.get("settings")))
+            first = number
+
+            def part(d):
+                return (*((d["list"], d["call"]) if steady(d) else (d["target"].split(":", 1)[1].split(PART_SEPARATOR)[-1], by_time(d["target"]))), bool(d.get("settings")))
             known = {}
+
+            def know(d):
+                known[part(d)] = max(known.get(part(d), 0), d["cost"])
+                if d["what"] == "find":
+                    name, _, own = part(d)
+                    known[name, True, own] = max(known.get((name, True, own), 0), d.get("estimate", d["cost"]))
             for d in lines:
                 if d["what"] == "find" or steady(d):
-                    known[part(d)] = max(known.get(part(d), 0), d["cost"])
+                    know(d)
             for d in lines:
                 places.setdefault(self.place(d), d)
             for d in new:
@@ -262,7 +271,7 @@ class Memory:
                 if d["what"] != "state":
                     gains.append((d["what"], self.place(d), known.get(part(d), 0) if d["what"] == "find" or steady(d) else 0, d.get("cost", 0), line))
                 if d["what"] == "find" or steady(d):
-                    known[part(d)] = max(known.get(part(d), 0), d["cost"])
+                    know(d)
             for kind, l in states_by_high_levels([d for d in lines if d["what"] == "state"]).items():
                 had = any(d["n"] <= first or "crossed" in d for d in l)
                 for mark in {d["crossed"] for d in l if "crossed" in d}:
@@ -287,7 +296,7 @@ class Memory:
     def better(new, old):
         if steady(new):
             return bool(old.get("old")) or new["cost"] > old["cost"]
-        return new.get("cost", 0) > (1 if old.get("old") else replay.SLOWER_FACTOR) * old.get("cost", 0)
+        return new.get("cost", 0) > (LEAST_TIME_LEAD if by_time(old.get("target", "")) else 1 if old.get("old") else replay.SLOWER_FACTOR) * old.get("cost", 0)
 
     def crossed(self, number, mark):
         def f(lines):
@@ -304,8 +313,8 @@ def lines_of_result(d, source):
     out = []
     for r in d.get("results", ()):
         if r.get("claim"):
-            out.append({"what": "find", "target": r["target"], "a": r.get("a", "").split(" ")[0], "operator": r.get("operator", False), "cost": r["claim"], "program": {"steps": r["program"]["steps"]}, "from": source,
-                        **{k: r[k] for k in ("cut", "price", "alone", "sent") if r.get(k) is not None}})
+            out.append({"what": "find", "target": r["target"], "a": r.get("a", "").split(" ")[0], "operator": r.get("operator", False), "cost": r["estimate" if by_time(r["target"]) else "claim"], "program": {"steps": r["program"]["steps"]}, "from": source,
+                        **{k: r[k] for k in ("cut", "price", "alone", "sent", "estimate") if r.get(k) is not None}})
     for r in d.get("later", ()):
         out.append({"what": "later", "target": r["target"], "a": r["a"].split(" ")[0], "operator": r["operator"], "cost": r["cost"], "price": r["price"], "cut": r["cut"], "program": {"steps": r["program"]["steps"]}, "from": source})
     return out
@@ -329,7 +338,7 @@ def better_loops(gains):
 
 
 def doublings(gains):
-    return sum(math.log2(now / before) if before else 1 for before, now, _ in better_loops(gains)) + sum(math.log2(now / max(CAUSE_COST / 2, before or 0)) for what, _, before, now, _ in gains if what == "find" and now >= CAUSE_COST and now > max(CAUSE_COST / 2, before or 0))
+    return sum(math.log2(now / before) if before else 1 for before, now, _ in better_loops(gains)) + sum(math.log2(now / max(CAUSE_COST / 2, before or 0)) for what, _, before, now, line in gains if what == "find" and now >= CAUSE_COST and now > max(CAUSE_COST / 2, (LEAST_TIME_LEAD if by_time(line["target"]) else 1) * (before or 0)))
 
 
 def branch(root, name, files, note):

@@ -13,16 +13,18 @@ import time
 from pathlib import Path
 
 import fill
-from engine import ANY_RUN_CAP, CAUSE_COST, COST_FIELDS, NEGLIGIBLE_COST, UNLIMITED_BUDGET, Engine, caller, causes, finished, is_object
+from engine import (
+    ANY_RUN_CAP, CAUSE_COST, COST_FIELDS, LEAST_TIME_GAIN, NEGLIGIBLE_COST, TIME_PREFIX, UNLIMITED_BUDGET, Engine, by_time,
+    caller, causes, estimated_time, finished, is_object,
+)
 
-SHAPE_FIELDS = [*COST_FIELDS, "l2", "kins", "meters", "room"]
-LEVEL_PREFIX, TIME_PREFIX = "level:", "time:"
-MISS_INSTRUCTIONS = json.loads((Path(__file__).parent / "price.json").read_text())["miss"]
+SHAPE_FIELDS = [*COST_FIELDS, "meters", "room"]
+LEVEL_PREFIX = "level:"
 RAISE_WAYS = ("", "other", "beyond")
 TURN_BUDGET, FIRST_TURN_FORMS, LATER_TURN_FORMS, TURNS_PER_NARROWING = 1e10, 30, 5, 6
 SHAPES_PER_ASK, MOVES_PER_ROUND, SHAPE_RUN_CAP = 4, 64, 1.5e10
 SMALL_FORM_PRICE, LEAST_GUESSED_PRICE, MIDDLE_FORM_PRICE = 2e7, 1e6, 1e8
-LEAST_COST_GAIN, LEAST_TIME_GAIN, LEAST_REFINED_COST = 1.02, 1.1, 1e6
+LEAST_COST_GAIN, LEAST_REFINED_COST = 1.02, 1e6
 LADDER_FACTOR, OBJECTS_PER_KIND, POSTPONED_SHARE = 4, 1 << 14, 0.1
 RAISE_BUDGET, FORMS_TO_RAISE, RAISES_AT_ONCE = 3e11, 3, 32
 MULTIPLYING_GAIN, LIMIT_FILL_SHARE = 1.2, 0.995
@@ -34,7 +36,7 @@ def text(x):
 
 
 def gain(target):
-    return LEAST_TIME_GAIN if target.startswith(TIME_PREFIX) else LEAST_COST_GAIN
+    return LEAST_TIME_GAIN if by_time(target) else LEAST_COST_GAIN
 
 
 def ladder(lo, hi):
@@ -209,7 +211,7 @@ class Search:
         last = a["steps"][n - 1]
         out = {t: c.get("fair", c["max"]) for t, c in causes(a, {call}).items() if caller(t) == call}
         if last.get("calls", 0) > last.get("skipped", 0):
-            out[TIME_PREFIX + call] = last.get("ins", 0) + last.get("kins", 0) + MISS_INSTRUCTIONS * last.get("l2", 0)
+            out[TIME_PREFIX + call] = estimated_time(*(last.get(k, 0) for k in ("ins", "kins", "l2")))
         return {**out, **{LEVEL_PREFIX + m: v for m, v in (a.get("meters") or {}).items() if v}}
 
     def cost(self, call, all):
@@ -376,8 +378,6 @@ class Search:
         todo = []
         for c in self.calls:
             for t, forms in self.wait[c].items():
-                if t.startswith(TIME_PREFIX):
-                    continue
                 for v, small in sorted(forms.values(), key=lambda f: -f[0])[:FORMS_TO_RAISE]:
                     if not {self.name(c, small, t, way) for way in RAISE_WAYS} <= self.raised:
                         todo.append((c, t, small))
@@ -398,7 +398,7 @@ class Search:
         turns = collections.Counter()
         for i, (calculated, c, t, *_) in enumerate(rows):
             turns[c, t] += 1
-            rows[i] = (2 if t.startswith(LEVEL_PREFIX) else int(calculated < CAUSE_COST), turns[c, t], -calculated, *rows[i][1:])
+            rows[i] = (2 if t.startswith(LEVEL_PREFIX) else int(by_time(t) or calculated < CAUSE_COST), turns[c, t], -calculated, *rows[i][1:])
         rows.sort(key=lambda x: x[:3])
         wait, run = collections.defaultdict(collections.deque), []
         for x in rows:
@@ -441,7 +441,7 @@ class Search:
                 for v, costs in zip(points, all):
                     self.offer(call, {**chosen, k: v}, costs)
                 got = [c.get(target, 0) for c in all]
-                if not points or max(got) <= cost * (gain(target) if target.startswith(TIME_PREFIX) else 1):
+                if not points or max(got) <= cost * (gain(target) if by_time(target) else 1):
                     hi = points[0] if points else hi
                     continue
                 cost, lo = max(zip(got, points))
@@ -494,7 +494,7 @@ class Search:
                     continue
                 name = " ".join([g["note"] for g in self.given if g.get("note") and all(chosen.get((p, n)) == v for p, n, v in g["set"])] + [f"{p + '.' if p else ''}{n}={x if len(str(x)) < 40 else '...'}" for (p, n), x in chosen.items() if x != plain[p, n]])
                 f = out.setdefault((call, name), {"call": call, "name": name, "chosen": [[*k, x] for k, x in chosen.items()], "costs": {}, "levels": {}, "times": {}})
-                f["levels" if t.startswith(LEVEL_PREFIX) else "times" if t.startswith(TIME_PREFIX) else "costs"][t.removeprefix(LEVEL_PREFIX).removeprefix(TIME_PREFIX)] = v
+                f["levels" if t.startswith(LEVEL_PREFIX) else "times" if by_time(t) else "costs"][t.removeprefix(LEVEL_PREFIX).removeprefix(TIME_PREFIX)] = v
         return list(out.values())
 
     def tell(self):

@@ -19,7 +19,7 @@ import pairs
 import replay
 import take
 import transfer
-from engine import DEFAULT_BUDGET, ENDED_BY_THE_KERNEL, LARGE_STATE_CALLS, LOST_TO_MEMORY, PART_SEPARATOR, Schema, caller, count, memory_left, names, settings, taken_by_the_kernel
+from engine import DEFAULT_BUDGET, ENDED_BY_THE_KERNEL, LARGE_STATE_CALLS, LOST_TO_MEMORY, PART_SEPARATOR, Schema, by_time, caller, count, memory_left, names, same_execution, settings, taken_by_the_kernel, times
 
 HERE = Path(__file__).resolve().parent
 LATEST_JOBS, EVEN_TIME_SHARE = 3, 0.3
@@ -91,7 +91,7 @@ class Component:
     def forms(self, _, out):
         d = self.call("shapes", out=out)
         self.memory.change(lambda lines: next(x for x in lines if x["what"] == "worker").update(forms=True))
-        return [{"what": "form", "form": f, "cost": max([*f["costs"].values(), 0])} for f in d["forms"]]
+        return [{"what": "form", "form": f, "cost": max([*(f["costs"] or f["times"]).values(), 0])} for f in d["forms"]]
 
     def search(self, seed, out):
         return take.lines_of_result(self.call("find", "--seed", seed, "--budget", self.a.budget, out=out), f"search {seed}")
@@ -215,6 +215,9 @@ def remembered(path, _):
 def cost_of_target(a, target):
     if not a.get("ok") or a.get("odd"):
         return 0
+    if by_time(target):
+        found = times(a)
+        return max((found.get(n, 0) for n in same_execution(target)), default=0)
     kind, name = target.split(":", 1)
     parts = a.get("whole", {}).get(caller(name), {})
     if kind == "call" or not parts:

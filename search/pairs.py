@@ -317,7 +317,7 @@ class PairsBehindState:
         start = time.time()
         self.missing = collections.defaultdict(set)
         first = [*forms(self.s, self.state, self.missing), *shaped(self.s, self.state, self.found_forms)]
-        second = [*forms(self.s, self.state, self.missing, SECOND_CALL_OFFSET), *shaped(self.s, self.state, [f for f in self.found_forms if f["costs"]], SECOND_CALL_OFFSET)]
+        second = [*forms(self.s, self.state, self.missing, SECOND_CALL_OFFSET), *shaped(self.s, self.state, [f for f in self.found_forms if f["costs"] or f.get("times")], SECOND_CALL_OFFSET)]
         alone = self.many([ask(f.steps, SECOND_CALL_CAP) for f in second], CALLS_PER_ASK)
         self.alone = [last_call_of(a, f, self.inner) for f, a in zip(second, alone)]
         ran = {i for i, (f, a) in enumerate(zip(second, alone)) if step_ran(a, len(f.make))}

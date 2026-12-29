@@ -6,7 +6,7 @@ import os
 import statistics
 from pathlib import Path
 
-from engine import PART_SEPARATOR, caller
+from engine import PART_SEPARATOR, caller, estimated_time, untimed
 
 MEASURED_RUNS, CPUS_PER_RUN = 5, 8
 MEASURE_SHARE, LEAST_MEASURE_BUDGET = 0.15, 1e11
@@ -20,7 +20,12 @@ def running():
     return int(Path("/proc/loadavg").read_text().split()[3].split("/")[0])
 
 
+def estimate(ins, m):
+    return estimated_time(ins, m["kernel_ins"], m["misses"])
+
+
 def parts(a, target, program=None, sent="sent"):
+    target = untimed(target)
     if a.get("rounds"):
         late = a["rounds"][len(a["rounds"]) // 2:]
         return {k: (max if k == "peak" else statistics.fmean)([r[k] for r in late]) for k in COST_KINDS}
