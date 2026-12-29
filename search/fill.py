@@ -445,9 +445,11 @@ class Climb:
             for t in sorted((t for l in self.table.values() for t in l.values()), key=lambda t: -self.merit(t[3], t[2])):
                 top.setdefault(self.kind(t[1]), t)
             new = [t[1] for t in top.values() if t[4][0] < self.cap]
-            if not new:
+            before = self.e.spent
+            if new:
+                self.tell(new, self.cap)
+            if self.e.spent <= before:
                 break
-            self.tell(new, self.cap)
         return self
 
     def tidy(self, job):
