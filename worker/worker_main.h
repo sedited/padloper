@@ -590,12 +590,18 @@ struct Before {
 
 // ---------------------------------------------------------------- code-path counters (worker_cov only)
 extern "C" { extern u64* padloper_cov_counts; extern uint32_t padloper_cov_n; extern uint32_t* padloper_cov_hit; extern uint32_t padloper_cov_hits; }
+#ifdef PADLOPER_CMP
+extern "C" { extern bool padloper_compared_on; extern uint64_t padloper_compared_n; extern int64_t padloper_compared[4096][3]; }
+#endif
 
 // ---------------------------------------------------------------- programs
 struct Val { i64 b{0}, r{0}, m{0}, s{0}, n{0}, e{0}; std::vector<i64> k, plain; bool is_plain{false}; };
 struct Step { int call{-1}; i64 n{1}; bool rounds{false}; std::vector<Val> args; std::vector<Step> body; }; // rounds: each repeat is a round of its own
 using Pairs = std::vector<std::pair<uint32_t, u64>>;
 struct Program { std::vector<Step> steps; int from{-1}, to{-1}; i64 rounds{0}, pass{-1}, odd{-1}; std::vector<i64> looks; std::string digest{"end"}, cov{"none"}; i64 edge{-1}; bool all{true}; std::set<std::string, std::less<>> only; bool trace{false}, make{false}; u64 max_ins{0}; std::vector<Program> tries;
+#ifdef PADLOPER_CMP
+    bool compared{false};
+#endif
 #ifdef PADLOPER_FULL
     bool inside{false}; std::vector<Places::Want> places;
 #endif
@@ -681,6 +687,9 @@ inline Program parse_program(const Json& u, const Schema& sc)
     if (u.has("only")) { p.all = false; for (size_t i = 0; i < u["only"].size(); ++i) p.only.insert(u["only"][i].string("only")); }
     if (u.has("trace")) p.trace = u["trace"].yes();
     if (u.has("make")) p.make = u["make"].yes();
+#ifdef PADLOPER_CMP
+    if (u.has("compared")) p.compared = u["compared"].yes();
+#endif
     if (u.has("odd")) p.odd = u["odd"].number("odd");
     if (u.has("max_ins")) p.max_ins = u["max_ins"].number("max_ins");
 #ifdef PADLOPER_FULL
@@ -869,7 +878,13 @@ struct Runner {
     {
         top = i; StepStat& st = ss[i]; const i64 live0 = g_live; g_step_peak = live0;
         forget();
+#ifdef PADLOPER_CMP
+        padloper_compared_n = 0; padloper_compared_on = p.compared && i + 1 == int(p.steps.size());
+#endif
         rec(p.steps[i]);
+#ifdef PADLOPER_CMP
+        padloper_compared_on = false;
+#endif
         st.sum.peak = std::max<u64>(st.sum.peak, g_step_peak - live0);
         if ((last || stopped) && want("meters")) c.meters(st.meters); // a looped step reports the state after its last round only
         if ((last || stopped) && p.digest == "steps") c.digest(st.dig, st.shape);
@@ -899,6 +914,15 @@ struct Runner {
     void hexarr(std::string& o, const char* k, const std::vector<u64>& v) const { if (!want(k)) return; o += '"'; o += k; o += "\":["; for (size_t i = 0; i < v.size(); ++i) { if (i) o += ','; o += hex(v[i]); } o += "],"; }
     void put_meters(std::string& o, const std::vector<i64>& v) const { if (!want("meters")) return; o += "\"meters\":{"; for (size_t i = 0; i < v.size(); ++i) put(o, sc.meters[i].name, v[i]); close(o); o += ','; }
     static void close(std::string& o) { if (o.back() == ',') o.pop_back(); o += '}'; }
+#ifdef PADLOPER_CMP
+    static void put_compared(std::string& o) // each once, in the order in which they were seen last
+    {
+        std::set<std::array<i64, 3>> seen; std::vector<std::array<i64, 3>> all;
+        for (u64 k = padloper_compared_n, end = k - std::min<u64>(k, std::size(padloper_compared)); k-- > end;) { const auto& x = padloper_compared[k % std::size(padloper_compared)]; if (std::array<i64, 3> y{x[0], x[1], x[2]}; seen.insert(y).second) all.push_back(y); }
+        o += "\"compared\":["; for (size_t i = all.size(); i-- > 0;) o += (o.back() == '[' ? "[" : ",[") + std::to_string(all[i][0]) + ',' + std::to_string(all[i][1]) + ',' + std::to_string(all[i][2]) + ']';
+        o += "],";
+    }
+#endif
     static void put_cov(std::string& o, const char* k, const Pairs& pairs) { o += '"'; o += k; o += "\":["; bool f = true; for (const auto& [e, n] : pairs) { if (!f) o += ','; f = false; o += '[' + std::to_string(e) + ',' + std::to_string(n) + ']'; } o += "],"; }
 
     std::string run()
@@ -952,6 +976,9 @@ struct Runner {
             if (p.digest == "steps") o += "\"digest\":" + hex(s.dig) + ",\"shape\":" + hex(s.shape) + ",";
             if (p.trace) arr(o, "trace", s.trace);
             if (!s.cov.empty()) put_cov(o, "cov", s.cov);
+#ifdef PADLOPER_CMP
+            if (p.compared && i + 1 == n) put_compared(o);
+#endif
             close(o);
         }
         if (want("steps")) o += "],";

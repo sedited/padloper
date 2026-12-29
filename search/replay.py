@@ -20,8 +20,11 @@ REPLAY_SEEDS, SAME_COST_TOLERANCE = (0, 1, 2), 1e-4
 
 
 def build(component, src, out):
-    d = Path(out) / component
-    r = subprocess.run([str(place("build", HERE.parent / "build.sh")), component, str(src), str(d)], capture_output=True, text=True)
+    return build_in(Path(out) / component, component, src)
+
+
+def build_in(d, component, src, *how):
+    r = subprocess.run([str(place("build", HERE.parent / "build.sh")), *how, component, str(src), str(d)], capture_output=True, text=True)
     if r.returncode:
         raise SystemExit(f"{component}: build failed\n{r.stderr[-2000:]}")
     return d

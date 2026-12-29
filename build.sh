@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
-ASK= && [ "${1:-}" != --ask ] || { ASK=1; shift; }
-[ $# = 3 ] || { echo "usage: build.sh [--ask] COMPONENT SRC OUTDIR   (where padloper.json is; SRC: the source tree, \"\" for the usual one; --ask: build nothing, 0 if it is up to date)" >&2; exit 2; }
+ASK= CMP=
+case ${1:-} in --ask) ASK=1; shift ;; --compared) CMP=1; shift ;; esac
+[ $# = 3 ] || { echo "usage: build.sh [--ask|--compared] COMPONENT SRC OUTDIR   (where padloper.json is; SRC: the source tree, \"\" for the usual one; --ask: build nothing, 0 if it is up to date; --compared: only worker_cmp, for the worker that is there)" >&2; exit 2; }
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 mapfile -t AT < <(python3 "$HERE/search/project.py" adapters settings)
 [ ${#AT[@]} = 2 ] || exit 2
@@ -34,7 +35,9 @@ key() {
     LC_ALL=C comm -12 <(printf '%s\n' "${NAMES[@]}") <(find "${USED[@]}" "${SHARED[@]}" -type f -printf '%f\n' | LC_ALL=C sort -u) | sed 's/^/both /'
   } | sha256sum | cut -d' ' -f1
 }
-if [ -x "$OUT/worker" ] && [ -f "$OUT/files" ] && [ "$(cat "$OUT/key" 2>/dev/null)" = "$(key "$OUT/files")" ]; then exit 0; fi
+if [ -x "$OUT/worker" ] && [ -f "$OUT/files" ] && [ "$(cat "$OUT/key" 2>/dev/null)" = "$(key "$OUT/files")" ]; then
+  [ -n "$CMP" ] && ! cmp -s "$OUT/key" "$OUT/key_cmp" || exit 0
+elif [ -n "$CMP" ]; then echo "$C: the worker in $OUT is not up to date" >&2; exit 1; fi
 [ -z "$ASK" ] || exit 1
 WRAP=(-Wl,--wrap=malloc,--wrap=free,--wrap=calloc,--wrap=realloc)
 T=$(mktemp -d "$OUT/obj.XXXXXX")
@@ -45,10 +48,18 @@ while read -r F; do
   case $F in =*) WRAP+=(-Wl,--wrap="${F#=}"); continue ;; esac
   X=() P=$SRC/$F
   case $F in @*) P=$A/$C/${F#@}; X=(-fno-access-control) ;; esac
+  if [ -n "$CMP" ]; then "$CXX" "${FLAGS[@]}" -fsanitize-coverage=trace-pc-guard,pc-table,trace-cmp "${X[@]}" -c "$P" -o "$T/cmp$N.o" & PIDS+=($!); OBJ+=("$T/cmp$N.o") N=$((N + 1)); continue; fi
   "$CXX" "${FLAGS[@]}" "${X[@]}" -MMD -MF "$T/part$N.d" -c "$P" -o "$T/part$N.o" & PIDS+=($!)
   "$CXX" "${FLAGS[@]}" -fsanitize-coverage=trace-pc-guard,pc-table "${X[@]}" -MMD -MF "$T/cov$N.d" -c "$P" -o "$T/cov$N.o" & PIDS+=($!)
   OBJ+=("$T/part$N.o") COV+=("$T/cov$N.o") N=$((N + 1))
 done < <(sources "$C")
+if [ -n "$CMP" ]; then
+  for P in "$A/$C/adapter.cpp" "$HERE/worker/cov.cpp"; do "$CXX" "${FLAGS[@]}" -DPADLOPER_COV -DPADLOPER_CMP -c "$P" -o "$T/$(basename "$P").o" & PIDS+=($!); done
+  for P in "${PIDS[@]}"; do wait "$P"; done
+  "$CXX" -no-pie "${WRAP[@]}" "${OBJ[@]}" "$T/adapter.cpp.o" "$T/cov.cpp.o" "${LIBS[@]}" -lm -o "$T/worker_cmp"
+  mv "$T/worker_cmp" "$OUT/" && cp "$OUT/key" "$OUT/key_cmp"
+  exit 0
+fi
 "$CXX" "${FLAGS[@]}" -MMD -MF "$T/adapter.d" -c "$A/$C/adapter.cpp" -o "$T/adapter.o" & PIDS+=($!)
 "$CXX" "${FLAGS[@]}" -DPADLOPER_FULL -MMD -MF "$T/full.d" -c "$A/$C/adapter.cpp" -o "$T/full.o" & PIDS+=($!)
 "$CXX" "${FLAGS[@]}" -MMD -MF "$T/nocov.d" -c "$HERE/worker/cov.cpp" -o "$T/nocov.o" & PIDS+=($!)

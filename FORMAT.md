@@ -14,9 +14,10 @@ A folder for each component with
 - **`worker`**: runs programs and says what each call cost. Every cost in a result comes from it. With `--schema` it prints the schema.
 - **`worker_cov`**: the same calls with counters on the code paths. It shows the search which programs reach something new; no cost in a result comes from it. Its argument is the number of an open file, see Code paths.
 - **`worker_full`**: the same with more to measure: time, memory, allocations, and where in the code the work is done. It is a program of its own because one instruction more in the allocator would change every cost. It is only asked about finished finds.
+- **`worker_cmp`**: only for `find.py --compared`, and only built then: like `worker_cov`, and it also says which values the code compared, see Compared values. It is a program of its own because that slows it down.
 - **`key`**: any text that changes with the build. It tells whether earlier results still belong to this worker, for `replay.py` and for the memory of long runs.
 
-`build.sh` puts these five files there. A project that names a script of its own as `build` in `padloper.json` has it called with the same arguments, `[--ask] COMPONENT SRC OUTDIR`, and it has to leave the same five in OUTDIR. SRC may be empty. With `--ask` it builds nothing and ends with 0 if OUTDIR is up to date. If it cannot build it ends with another number and says why on its error output. `replay.py` and `find.py` call it every time, so it should do nothing if nothing changed, and then leave `key` as it is.
+`build.sh` puts these files there. A project that names a script of its own as `build` in `padloper.json` has it called with the same arguments, `[--ask|--compared] COMPONENT SRC OUTDIR`, and it has to leave the same in OUTDIR. SRC may be empty. With `--ask` it builds nothing and ends with 0 if OUTDIR is up to date. With `--compared` it builds only `worker_cmp`, for the worker that is in OUTDIR; a script that can't has to end with another number, then `find.py --compared` ends with what it said. If it cannot build it ends with another number and says why on its error output. `replay.py` and `find.py` call it every time, so it should do nothing if nothing changed, and then leave `key` as it is.
 
 A worker reads one program for each line of its input and answers each with one line, in the same order. Every program starts with an empty component, so programs cannot influence each other. The same program has to cost the same every time; what is drawn at random has to be fixed. The searches refuse a worker that cannot answer the program `{"steps":[],"seed":1}`.
 
@@ -59,6 +60,7 @@ What triggers and prices mean is in [ADAPTERS.md](ADAPTERS.md).
  "trace":true,                            optional: the instructions of every call, step by step
  "make":true,                             optional: the answer also has "made"
  "cov":"new"|"last"|"each"|EDGE|"none",   worker_cov only, "none" if it is left out
+ "compared":true,                         worker_cmp only, optional: the last step also has "compared", what the code compared in it
  "only":["steps","ins",...],              optional: the answer has only the fields with these names, at every level, also in its tries
  "odd":N,                                 optional: stop when more than N calls were odd ones
  "seed":N,                                optional: a new component whose random numbers start from N; 0: the usual ones, only the addresses differ
@@ -116,6 +118,8 @@ How it ended:
 `worker_cov` numbers the edges of the code. With `"cov":"last"` the last step has the count of every edge it ran, with a number only that of this edge, with `"each"` every step has all its counts. With `"new"` each step that is a single call has only the edges that are worth an answer: the count is at least what the search asks for, and no shorter program had it before.
 
 For that the worker maps the file whose number is its argument, shared with all other processes of the search: 2^20 cells for each call, in the order of the schema, one for each edge, each of four 32-bit numbers. The first is the count that is worth an answer, the second the length of the shortest program that had it, the third how many programs came by, up to 1,000, the fourth whether the search took it on. The search writes the first and the last, the worker the others.
+
+**Compared values.** With `"compared":true` the last step has `"compared":[[place,a,b],...]`: the two values of each comparison of whole numbers that the component's code made in it, each once, in the order in which they were seen last, at most the last 4,096 comparisons. `place` is where in the code, any number that stays the same in a build; a switch counts as a comparison with each of its first 32 cases. A call that was skipped has them too, its last ones say what ended it. The search changes a number of the program by 1 and looks which side follows: the other side says which number would fit. The compiler may turn two bounds into one comparison, `lo <= n && n <= hi` into `n - lo < hi - lo + 1`, so neither side has to be the number itself. `cov` is never asked of worker_cmp.
 
 **Groups.** The line `{"group":N}` says that the next N lines are small programs that only ask for counts. `worker_cov` may run them one after the other in one process if it puts back all memory in between, and answers each with its own line. If one crashes, its answer says so and the rest go on. `worker` ignores the line, so a cost always comes from a process of its own.
 

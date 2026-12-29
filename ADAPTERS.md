@@ -25,7 +25,7 @@ An optional entry `build` names a script of the project's own that is called in 
 
 `settings.sh` is read by `build.sh` and sets `CXX` (clang++, for the counters of code paths), `FLAGS` and `LIBS`, both arrays. `SRC` is the source tree as it was given to `build.sh`; it may be empty, then the file sets the usual one.
 
-`build.sh COMPONENT SRC OUTDIR` builds `worker`, `worker_cov` (counts code paths), `worker_full` (also time, cache misses and memory) and `schema.json`. It builds again only if something changed that the last build read.
+`build.sh COMPONENT SRC OUTDIR` builds `worker`, `worker_cov` (counts code paths), `worker_full` (also time, cache misses and memory) and `schema.json`. It builds again only if something changed that the last build read. `build.sh --compared COMPONENT SRC OUTDIR` adds `worker_cmp` to a folder that is up to date (says what the code compares); `find.py --compared` calls it.
 
 ## What an adapter brings
 A folder with the name of the component, with `adapter.cpp` and `sources`. Each line of `sources` is one of
