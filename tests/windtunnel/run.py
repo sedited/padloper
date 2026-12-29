@@ -488,10 +488,10 @@ def classify_diff(ba: dict, ca: dict) -> tuple[str, float, float, float]:
     d_mean = cm - bm
     d_med = cmed - bmed
     combined_se = math.hypot(bse, cse)
-    thresh = max(5.0, 1.5 * combined_se)
-    if d_mean >= thresh and d_med >= 5.0:
+    thresh = max(5.0, 2 * combined_se)
+    if d_mean >= thresh:
         return "BETTER", d_mean, d_med, thresh
-    if d_mean <= -thresh and d_med <= -5.0:
+    if d_mean <= -thresh:
         return "WORSE", d_mean, d_med, thresh
     return "NO DIFF", d_mean, d_med, thresh
 
