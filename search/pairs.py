@@ -321,7 +321,7 @@ def affordable(items, price, money):
 class PairsBehindState:
     def __init__(self, engine, steps, log, found=(), since=None, money=math.inf, price=None, key=None):
         self.since, self.end, self.stop = since, engine.spent + money, engine.spent + money
-        self.long, self.cap = min(FIRST_CALL_CAP, money / 10), ANY_RUN_CAP if price is None else 2 * price + 1e9
+        self.long, self.cap = min(FIRST_CALL_CAP, money / 10), ANY_RUN_CAP if price is None else min(2 * price + 1e9, money)
         self.found_forms = found
         self.e, self.s, self.steps, self.log, self.key = engine, engine.schema, steps, log, key or text(steps)
         self.state, self.inner = ObjectNumbers(self.s, steps), {n for n, c in self.s.calls.items() if c.get("auto")}
@@ -455,7 +455,9 @@ class PairsBehindState:
                 quiet.setdefault((x[0].call, x[1]), x)
         common = list({text(x[2]): x for l in itertools.zip_longest(ways.values(), effects.values(), quiet.values()) for x in l if x}.values())
         expensive_budget = min(EXPENSIVE_PAIRS_BUDGET, max(0, self.end - self.e.spent))
-        some, left = affordable(common if self.since is None else [x for x in common if x[0].name in late], lambda x: self.price[text(x[2])] + sum(y[3] for _, y in forms_that_use_what(*x[:2]) if y[3] > LIGHT_CALL_COST), expensive_budget / 2)
+        own_price = {text(x[2]): sum(y[3] for _, y in forms_that_use_what(*x[:2]) if y[3] > LIGHT_CALL_COST) for x in common}
+        some = [x for x in common if own_price[text(x[2])] and (self.since is None or x[0].name in late)]
+        some, left = affordable(some, lambda x: self.price[text(x[2])] + own_price[text(x[2])], expensive_budget / 2)
         collections.deque(behind(some, collections.defaultdict(list), True), 0)
         lists, kinds, done = {}, collections.defaultdict(list), set()
         for i in sorted(expensive_ones, key=lambda i: self.alone[i][3]):
@@ -477,9 +479,8 @@ class PairsBehindState:
                     done.add((k, i))
                     money -= price
             return sorted(behind([x for x, _ in plan.values()], {k: l for k, (_, l) in plan.items()}, None), key=lambda t: -max(t[1].values(), default=0)), money
-        risen, rest = cross(in_order([l[0] for l in kinds.values()]), expensive_budget / 4)
-        left += expensive_budget / 4 + rest
-        _, left = cross(((x, i) for x, r in risen for i in expensive_ones if second[i].call in {caller(t) for t in r}), left)
+        risen, left = cross(in_order([l[0] for l in kinds.values()]), expensive_budget / 4 + left)
+        _, left = cross(((x, i) for x, r in risen for i in expensive_ones if second[i].call in {caller(t) for t in r}), expensive_budget / 4 + left)
         cross(in_order(expensive_ones), left)
         self.paid("expensive calls behind some")
         self.idle = [f.name for i, f in enumerate(second) if i not in ran]
