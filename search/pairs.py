@@ -190,9 +190,19 @@ def forms(schema, state, missing, apart=0, given=None):
         if c.get("auto") or call in schema.build or call in schema.settings or c.get("finish"):
             continue
         plain, objects = [("", {})], [a for a in c["args"] if is_object(a)]
+        high = {a["name"]: a["hi"] for a in c["args"] if a["kind"] == "int" and not a.get("options") and a["hi"] > a["lo"]}
+        if len(high) > 1:
+            plain.append((" " + " ".join(f"{k}={v}" for k, v in high.items()), high))
+        for a in c["args"]:
+            if not is_object(a) and not a.get("options") and a["hi"] > a["lo"]:
+                plain.append((f" {a['name']}={a['hi']}", {a["name"]: [a["hi"]] if a["kind"] == "list" else a["hi"]}))
+        for a in c["args"]:
+            if a.get("options") and high:
+                for v in range(1, len(a["options"])):
+                    plain.append((f" {a['name']}={v} " + " ".join(f"{k}={w}" for k, w in high.items()), {**high, a["name"]: [v] if a["kind"] == "list" else v}))
         for a in c["args"]:
             if not is_object(a):
-                for v in range(1, len(a["options"])) if a.get("options") else {a["hi"], *a.get("learned", ())} - {a["lo"]}:
+                for v in range(1, len(a["options"])) if a.get("options") else {*a.get("learned", ())} - {a["lo"], a["hi"]}:
                     plain.append((f" {a['name']}={v}", {a["name"]: [v] if a["kind"] == "list" else v}))
         if given is not None:
             lists = [a for a in objects if a["kind"] == "list"]

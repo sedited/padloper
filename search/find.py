@@ -173,7 +173,7 @@ class Instance:
         for (k, _), (how, g, _) in self.where.items():
             if how in REPEATING_WAYS:
                 n, wide = sizes.get(k, (0, 1))
-                own = n // (wide if how == "group" else 1) if how != "many" and n else max(1, top[k] - used.get(k, n) - 8)
+                own = max(1, n // (wide if how == "group" else 1)) if how != "many" and n else max(1, top[k] - used.get(k, n) - 8)
                 out[g] = min(out[g], own)
         return out
 
@@ -407,9 +407,20 @@ class Search:
         return out or [([], {q: ("new", 0, 0)}, 1)]
 
     def values(self, base):
+        args = self.s.calls[base["c"]]["args"]
+        high = {a["name"]: a["hi"] for a in args if a["kind"] == "int" and not a.get("options") and a["hi"] > a["lo"]}
         out = [base]
-        for a in self.s.calls[base["c"]]["args"]:
-            for v in range(1, len(a["options"])) if a.get("options") else () if is_object(a) else {a["hi"], *a.get("learned", ())} - {a["lo"]}:
+        if len(high) > 1:
+            out.append({**base, "a": {**base["a"], **high}})
+        for a in args:
+            if not is_object(a) and not a.get("options") and a["hi"] > a["lo"]:
+                out.append({**base, "a": {**base["a"], a["name"]: [a["hi"]] if a["kind"] == "list" else a["hi"]}})
+        for a in args:
+            if a.get("options") and high:
+                for v in range(1, len(a["options"])):
+                    out.append({**base, "a": {**base["a"], **high, a["name"]: [v] if a["kind"] == "list" else v}})
+        for a in args:
+            for v in range(1, len(a["options"])) if a.get("options") else () if is_object(a) else {*a.get("learned", ())} - {a["lo"], a["hi"]}:
                 out.append({**base, "a": {**base["a"], a["name"]: [v] if a["kind"] == "list" else v}})
         return out
 
@@ -492,7 +503,7 @@ class Search:
         return done
 
     def call_all(self, state, order):
-        price, least = self.price[state] or min(self.e.budget / 200, EMPTY_STATE_PRICE), self.e.budget / 1e6
+        price, least = self.price[state] or min(self.own, self.e.budget / 10, EMPTY_STATE_PRICE), self.e.budget / 1e6
 
         def tried(xs, each):
             for x in xs:
@@ -509,7 +520,7 @@ class Search:
             most = {}
             for (call, _), (v, cut, _) in got.items():
                 most[caller(call)] = max(most.get(caller(call), 0), v * (not cut))
-            return most, [x for (call, _), (v, cut, x) in got.items() if cut and v > most[caller(call)]]
+            return most, [x for (call, _), (v, cut, x) in got.items() if cut]
 
         def further(xs):
             most, cut = tried(xs, price / SINGLE_TRY_DIVISOR)
