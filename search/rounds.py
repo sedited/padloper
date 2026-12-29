@@ -28,9 +28,9 @@ WAITING_TURN_S, JOB_LIMIT_S = 120, 3600
 STATE_RUN_CAP, LABEL_CAP, NEW_CAUSE_GAIN = 3e11, 1e11, 10
 CHEAP_STATE_EVERY, SETTING_STATE_EVERY = 6, 10
 KEY_PREFIX_LENGTH, CARRIED_STATES_PER_JOB, MEMORIES_READ = 12, 8, 64
-ONE_AT_A_TIME = "forms", "carry", "waiting", "loops"
+ONE_AT_A_TIME = "forms", "carry", "waiting", "loops", "compared"
 GUESSED_GB_PER_PROCESS, MEMORY_MARGIN, FREE_MEMORY_SHARE, WATCH_EVERY_S = 0.5, 1.2, 0.9, 3
-JOB_KINDS = "forms", "search", "carry", "pairs", "waiting", "loops", "without"
+JOB_KINDS = "forms", "search", "carry", "pairs", "waiting", "loops", "compared", "without"
 DRAWN_AT_RANDOM = "search", "without"
 RESTING_TIME_SHARE, SEARCH_PATIENCE_S, USUAL_PATIENCE_S = 0.5, 1200, 300
 
@@ -56,7 +56,7 @@ class Component:
         lines = self.memory.lines()
         if kind == "forms":
             return None if any(d["what"] == "worker" and d.get("forms") for d in lines) else True
-        if kind in ("search", "without"):
+        if kind in ("search", "without", "compared"):
             return self.a.seed + done
         if kind == "carry":
             return self.of_others(lines) or None
@@ -77,7 +77,7 @@ class Component:
         return sorted(some, key=lambda d: -instructions(d) / max(1e9, d.get("price") or instructions(d))) or None
 
     def run(self, kind, what, out):
-        return {"forms": self.forms, "search": self.search, "carry": self.carry, "pairs": self.crossing, "waiting": self.waiting, "loops": self.loops, "without": self.without}[kind](what, out)
+        return {"forms": self.forms, "search": self.search, "carry": self.carry, "pairs": self.crossing, "waiting": self.waiting, "loops": self.loops, "compared": self.compared, "without": self.without}[kind](what, out)
 
     def call(self, program, *more, out):
         command = [sys.executable, "-B", str(HERE / f"{program}.py"), self.name, *map(str, more), "--adapter", str(self.folder), "--jobs", str(self.jobs), "--out", f"{out}.json"]
@@ -126,6 +126,9 @@ class Component:
 
     def without(self, seed, out):
         return take.lines_of_result(self.call("find", "--seed", seed, "--budget", self.a.budget, "--leave", *self.a.leave, out=out), f"search {seed} without {' '.join(self.a.leave)}")
+
+    def compared(self, seed, out):
+        return take.lines_of_result(self.call("find", "--compared", "--seed", seed, "--budget", self.a.budget, "--pairs", 0, "--leave", "begin", "alone", "changes", "combine", out=out), f"compared {seed}")
 
     def crossing(self, state, out):
         lines = self.memory.lines()
