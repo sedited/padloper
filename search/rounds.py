@@ -2,19 +2,21 @@ from __future__ import annotations
 
 import argparse
 import collections
+import contextlib
+import copy
 import json
 import math
 import os
 import subprocess
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
 import pairs
 import replay
 import take
-from engine import DEFAULT_BUDGET, PART_SEPARATOR, Schema, caller, count, names, settings
+from engine import DEFAULT_BUDGET, ENDED_BY_THE_KERNEL, LOST_TO_MEMORY, PART_SEPARATOR, Schema, caller, count, memory_left, names, settings, taken_by_the_kernel
 
 HERE = Path(__file__).resolve().parent
 LATEST_JOBS, EVEN_TIME_SHARE = 3, 0.3
@@ -22,12 +24,15 @@ WAITING_TURN_S, JOB_LIMIT_S = 120, 3600
 LARGE_STATE_CALLS, STATE_RUN_CAP = 100, 3e11
 CHEAP_STATE_EVERY, SETTING_STATE_EVERY = 6, 10
 KEY_PREFIX_LENGTH = 12
-FAILURES = OSError, ValueError, subprocess.SubprocessError
+ONE_AT_A_TIME = "forms", "waiting", "loops"
+GUESSED_GB_PER_PROCESS, MEMORY_MARGIN, FREE_MEMORY_SHARE, WATCH_EVERY_S = 0.5, 1.2, 0.9, 3
 JOB_KINDS = "forms", "search", "pairs", "waiting", "loops", "without"
 RESTING_TIME_SHARE, LEAST_RESTING_S = 0.5, 1200
 
 
 class Component:
+    jobs, room, process, used, peak = 1, 0, None, 0, 0
+
     def __init__(self, name, folder, a):
         self.name, self.folder, self.a = name, Path(folder), a
         self.memory = take.Memory(a.memory, name)
@@ -42,7 +47,7 @@ class Component:
     def mark(self, lines):
         return f"{self.key[:KEY_PREFIX_LENGTH]} {max((d['n'] for d in lines if d['what'] == 'form'), default=0)}"
 
-    def candidate(self, kind, done):
+    def candidate(self, kind, done, crossing=()):
         lines = self.memory.lines()
         if kind == "forms":
             return None if any(d["what"] == "worker" and d.get("forms") for d in lines) else True
@@ -50,7 +55,7 @@ class Component:
             return self.a.seed + done
         if kind == "pairs":
             mark = self.mark(lines)
-            states = [d for d in lines if d["what"] == "state" and d.get("crossed") != mark and not d.get("failed")]
+            states = [d for d in lines if d["what"] == "state" and d.get("crossed") != mark and not d.get("failed") and d["n"] not in crossing]
             turn = done % SETTING_STATE_EVERY == SETTING_STATE_EVERY - 1
             states = [d for d in states if bool(d.get("settings")) == turn] or [d for d in states if turn or not d.get("settings")]
             finds = [(json.dumps(d["program"]["steps"]), d["cost"]) for d in lines if d["what"] == "find"]
@@ -68,8 +73,14 @@ class Component:
         return {"forms": self.forms, "search": self.search, "pairs": self.crossing, "waiting": self.waiting, "loops": self.loops, "without": self.without}[kind](what, out)
 
     def call(self, program, *more, out):
-        with open(f"{out}.log", "w") as log:
-            subprocess.run([sys.executable, "-B", str(HERE / f"{program}.py"), self.name, *map(str, more), "--adapter", str(self.folder), "--jobs", str(self.a.jobs), "--out", f"{out}.json"], stdout=log, stderr=log, timeout=JOB_LIMIT_S, check=True)
+        command = [sys.executable, "-B", str(HERE / f"{program}.py"), self.name, *map(str, more), "--adapter", str(self.folder), "--jobs", str(self.jobs), "--out", f"{out}.json"]
+        with open(f"{out}.log", "w") as log, subprocess.Popen(command, stdout=log, stderr=log, env={**os.environ, "PADLOPER_JOB_ROOM": str(int(self.room * 1e9) >> 20)}) as self.process:
+            try:
+                self.process.wait(JOB_LIMIT_S)
+            finally:
+                self.process.kill()
+        if self.process.returncode:
+            raise RuntimeError(next((line for line in reversed(Path(f"{out}.log").read_text().splitlines()) if line.strip()), f"{program}.py ended with {self.process.returncode}"))
         return json.loads(Path(f"{out}.json").read_text())
 
     def forms(self, _, out):
@@ -90,8 +101,9 @@ class Component:
         try:
             worker, _, since = state.get("crossed", "").partition(" ")
             d = self.call("pairs", f"{out}.states", "--shapes", f"{out}.forms", *(["--since", since] if since and worker == self.key[:KEY_PREFIX_LENGTH] else []), out=out)
-        except FAILURES:
-            self.memory.change(lambda all: [x.update(failed=True) for x in all if x.get("n") == state["n"]])
+        except Exception:
+            if not self.short_of_memory():
+                self.memory.change(lambda all: [x.update(failed=True) for x in all if x.get("n") == state["n"]])
             raise
         self.memory.crossed(state["n"], self.mark(lines))
         return take.lines_of_result(d, f"pairs behind {state['n']}")
@@ -100,8 +112,8 @@ class Component:
         open_before = [d["n"] for d in self.memory.of("open")]
         lines = lambda rows: take.lines_of_loops(rows, f"loops {seed}")
         try:
-            rows = self.call("loops", self.memory.path, "--seconds", self.a.loop_seconds, "--seed", seed, "--untimed", out=out)
-        except subprocess.SubprocessError:
+            rows = self.call("loops", self.memory.path, "--seconds", self.a.loop_seconds, "--seed", seed, "--untimed", "--forget", out=out)
+        except Exception:
             if Path(f"{out}.json").exists():
                 self.add(lines(json.loads(Path(f"{out}.json").read_text())))
             raise
@@ -115,8 +127,8 @@ class Component:
             if time.time() > end:
                 return d, None
             a = replay.run(self.folder / "worker", {"steps": d["program"]["steps"], "digest": "none", "seed": 1})
-            return d, cost_of_target(a, d["target"])
-        with ThreadPoolExecutor(max(1, self.a.jobs // 2)) as pool:
+            return d, None if a.get("err") in (ENDED_BY_THE_KERNEL, "worker exit -9") else cost_of_target(a, d["target"])
+        with ThreadPoolExecutor(max(1, self.jobs // 2)) as pool:
             for d, cost in pool.map(one, some):
                 if cost is not None and d["what"] == "find":
                     again[d["n"]] = cost
@@ -127,6 +139,26 @@ class Component:
         self.memory.drop([*gone, *(n for n, cost in again.items() if not cost)])
         self.memory.change(lambda lines: [(d.update(cost=again[d["n"]]), d.pop("old", None)) for d in lines if d.get("n") in again])
         return new
+
+    def begin(self, kind, what, out, jobs, room):
+        job = copy.copy(self)
+        job.kind, job.what, job.out, job.jobs, job.room, job.begun, job.taken, job.failed = kind, what, out, jobs, room, time.time(), taken_by_the_kernel(), None
+        return job
+
+    def whole(self):
+        try:
+            gains = self.add(self.run(self.kind, self.what, self.out))
+            return gains, self.add(self.states([line for what, *_, line in gains if what in ("find", "later")]))
+        except Exception as x:
+            self.failed = str(x)[:200] or repr(x)
+            return [], []
+
+    def short_of_memory(self):
+        log = Path(f"{self.out}.log")
+        return self.process is not None and (log.exists() and LOST_TO_MEMORY in log.read_text() or self.process.returncode != 0 and taken_by_the_kernel() > self.taken)
+
+    def seconds(self):
+        return round(time.time() - self.begun, 1)
 
     def states(self, lines):
         known, heads = {json.dumps(d["program"]["steps"]) for d in self.memory.of("state")}, {}
@@ -139,7 +171,7 @@ class Component:
         def one(steps):
             a = replay.run(self.folder / "worker", {"steps": steps, "digest": "none", "max_ins": int(STATE_RUN_CAP), "only": ["meters", "spent", "odd"]})
             return {"what": "state", "program": {"steps": steps}, "meters": a["meters"], "spent": a["spent"]} if a.get("ok") and not a.get("stopped") and not a.get("odd") and a.get("meters") else None
-        with ThreadPoolExecutor(max(1, self.a.jobs // 4)) as pool:
+        with ThreadPoolExecutor(max(1, self.jobs // 4)) as pool:
             return [d for d in pool.map(one, [s for t, s in heads.items() if t not in known]) if d]
 
 
@@ -155,6 +187,41 @@ def cost_of_target(a, target):
 
 def history(path):
     return [json.loads(line) for line in Path(path).read_text().splitlines()] if Path(path).exists() else []
+
+
+def memory_used(jobs):
+    inside = collections.defaultdict(list)
+    for path in Path("/proc").glob("[0-9]*/stat"):
+        with contextlib.suppress(OSError):
+            inside[int(path.read_text().rpartition(")")[2].split()[1])].append(int(path.parent.name))
+    for job in jobs:
+        kib, left = 0, [job.process.pid] if job.process and job.process.returncode is None else []
+        while left:
+            pid = left.pop()
+            left += inside[pid]
+            with contextlib.suppress(OSError):
+                kib += next((int(line.split()[1]) for line in Path(f"/proc/{pid}/smaps_rollup").read_text().splitlines() if line.startswith("Pss:")), 0)
+        job.used = kib * 1024 / 1e9
+        job.peak = max(job.peak, job.used)
+
+
+def fitting(log, way, most_jobs, free, room, alone):
+    rows = [r for r in log if r["component"] == way[0] and r.get("jobs")]
+    own = [r for r in rows if r["kind"] == way[1]]
+    limit = max(1, min([most_jobs, *(r["jobs"] // 2 for r in own if r.get("short"))]))
+    each = lambda rows: [r["memory"] / r["jobs"] * (1 + bool(r.get("short"))) for r in rows if r.get("memory")]
+    need = MEMORY_MARGIN * max(each(own) or [GUESSED_GB_PER_PROCESS, *each(rows)])
+    jobs = min(limit, free, int(room / need))
+    return (jobs, jobs * need) if jobs >= (1 if alone else (limit + 1) // 2) else None
+
+
+def of_this_worker(log, key):
+    return [r for r in log if r.get("worker", key) == key]
+
+
+def keeps_failing(rows, kind):
+    rows = [r for r in rows if r["kind"] == kind][-LATEST_JOBS:]
+    return len(rows) == LATEST_JOBS and all(r.get("failed") and not (r.get("short") and r["jobs"] > 1) for r in rows)
 
 
 def loops_are_due(log, component):
@@ -179,6 +246,12 @@ def brought_last(log, component):
     r, idle = log[i], sum(x["seconds"] for x in log[i + 1:] if x["component"] == component)
     best = [f"{what} {now:.3g} (before {old:.3g})" for what, old, now in sorted([*r["gains"], *r.get("loops", ())], key=lambda g: -g[2] / max(1, g[1]))[:1]]
     return f"{component}: {', '.join([*best, f'gain {r['score']}'])} by {r['kind']} after {r['at'] / 60:.0f} minutes, then {idle / 60:.0f} minutes of its own without anything"
+
+
+def outcome(rows, component):
+    last = {r["kind"]: r for r in rows}
+    failing = [f"{k} {'keeps failing' if keeps_failing(rows, k) else 'failed'}, last with: {r['failed']}" for k, r in last.items() if r.get("failed")]
+    return "; ".join([brought_last(rows, component), *["it rests"] * rests(rows, component), *failing])
 
 
 def next_job(ways, log):
@@ -207,7 +280,9 @@ def report(log):
         ways[r["component"], r["kind"]].append(r)
     for (c, k), l in ways.items():
         out.append(f"{c:12} {k:8} {len(l):4} jobs {sum(r['seconds'] for r in l) / 60:6.0f} min  gain {sum(r['score'] for r in l):6.1f}  of it in the second half {sum(r['score'] for r in l if r['at'] > end / 2):6.1f}  states {sum(r['states'] for r in l):3}  failed {sum(bool(r.get('failed')) for r in l)}")
-    out += [brought_last(log, c) + ("; it rests" if rests(log, c) else "") for c in dict.fromkeys(r["component"] for r in log)]
+    for c in dict.fromkeys(r["component"] for r in log):
+        rows = [r for r in log if r["component"] == c]
+        out.append(outcome(of_this_worker(rows, rows[-1].get("worker")), c))
     best = sorted((g for r in log for g in r["gains"]), key=lambda g: -g[2])
     out += [f"  {g[2]:.2e} (before {g[1]:.2e}) {g[0]}" for g in best[:15]]
     loops = {(r["component"], g[0]): (r, g) for r in log for g in r.get("loops", ())}
@@ -248,7 +323,9 @@ def main():
     ap.add_argument("--memory", help="folder for what is known, a file for each component")
     ap.add_argument("--log", required=True, help="the run goes on from here if it exists")
     ap.add_argument("--hours", type=float, default=8, help="how long")
-    ap.add_argument("--jobs", type=int, default=16, help="processes of each job")
+    ap.add_argument("--jobs", type=int, default=16, help="most processes of one job")
+    ap.add_argument("--processes", type=int, default=os.cpu_count() or 1, help="processes of all jobs together, all processors if it is left out")
+    ap.add_argument("--gb", type=float, help="memory for all jobs together, most of what is free if it is left out")
     ap.add_argument("--budget", type=float, default=DEFAULT_BUDGET, help="instructions of an ordinary search")
     ap.add_argument("--loop-seconds", type=float, default=600, help="time of a job of the kind `loops`; the next one of its component comes when its other jobs took as long")
     ap.add_argument("--seed", type=int, default=1000, help="seed of the first search; later ones count up")
@@ -268,6 +345,7 @@ def main():
         if on := json.loads(subprocess.run([str(c.folder / "worker"), "--schema"], capture_output=True, text=True, check=True).stdout).get("on"):
             raise SystemExit(f"{c.name}: the memory is for workers without options, on is {', '.join(on)}")
         c.memory.worker(c.key)
+        c.jobs = a.jobs
     for path, finds, states in fill_memory(a.memory, components, a.fill):
         print(f"{path}: {finds} finds, {states} new states", flush=True)
     for name, path in (x.split("=", 1) for x in a.states):
@@ -281,29 +359,73 @@ def main():
         return
     folder, before, start = Path(f"{a.log}.jobs"), log[-1]["at"] if log else 0, time.time()
     folder.mkdir(parents=True, exist_ok=True)
-    while time.time() - start < 3600 * a.hours:
-        done = collections.Counter((r["component"], r["kind"]) for r in log)
-        awake = {n: c for n, c in components.items() if not rests(log, n)}
-        ways = {(n, k): w for k in a.kinds for n, c in awake.items() if (k != "loops" or a.kinds == ["loops"] or loops_are_due(log, n)) and (w := c.candidate(k, done[n, k])) is not None}
-        if not ways:
-            print(f"nothing to do any more for {', '.join(awake)}" if awake else "all components rest: the latest half of the time of each brought nothing", flush=True)
-            break
-        n, kind = next_job(list(ways), log)
-        c, at, failed, states = components[n], time.time(), None, []
-        try:
-            new = c.run(kind, ways[n, kind], folder / f"{len(log)}.{n}.{kind}")
-            gains = c.add(new)
-            states = c.add(c.states([line for what, *_, line in gains if what in ("find", "later")]))
-        except FAILURES as x:
-            gains, failed = [], repr(x)[:200]
-        row = {"at": round(before + time.time() - start), "component": n, "kind": kind, "seconds": round(time.time() - at, 1), "score": round(take.doublings(gains), 2), "states": len(states),
+    most, running, started = a.gb or FREE_MEMORY_SHARE * memory_left() / 1e9, {}, len(log)
+    keys = {n: c.key[:KEY_PREFIX_LENGTH] for n, c in components.items()}
+    room = most * min(1, a.jobs / a.processes)
+    print(f"{a.processes} processes and {most:.1f} GB for all jobs together", flush=True)
+
+    def ways_now():
+        mine = {n: of_this_worker([r for r in log if r["component"] == n], keys[n]) for n in components}
+        active = collections.Counter((job.name, job.kind) for job in running.values())
+        done = active + collections.Counter((r["component"], r["kind"]) for r in log)
+        crossing = {n: [job.what["n"] for job in running.values() if job.name == n and job.kind == "pairs"] for n in components}
+        ways = {}
+        for kind in a.kinds:
+            for n, c in components.items():
+                if rests(mine[n], n) or keeps_failing(mine[n], kind) or active[n, kind] and kind in ONE_AT_A_TIME or kind == "loops" and a.kinds != ["loops"] and not loops_are_due(mine[n], n):
+                    continue
+                if (what := c.candidate(kind, done[n, kind], crossing[n])) is not None:
+                    ways[n, kind] = what
+        return ways
+
+    def begin(pool, now, ways):
+        free, used = a.processes - sum(job.jobs for job in running.values()), sum(job.used for job in running.values())
+        left = min(memory_left() / 1e9, most - used) - sum(max(0, job.need - job.used) for job in running.values())
+        while free and ways:
+            n, kind = next_job(list(ways), now)
+            if fits := fitting(log, (n, kind), min(a.jobs, a.processes), free, left, not running):
+                job = components[n].begin(kind, ways[n, kind], folder / f"{started}.{n}.{kind}", fits[0], room)
+                job.need = fits[1]
+                running[pool.submit(job.whole)] = job
+                return True
+            del ways[n, kind]
+        return False
+
+    def end(job, gains, states):
+        short = job.short_of_memory()
+        row = {"at": round(before + time.time() - start), "component": job.name, "kind": job.kind, "seconds": job.seconds(), "score": round(take.doublings(gains), 2), "states": len(states),
                "gains": [[f"{line['target']} after {line.get('a') or 'nothing'}", old or 0, now] for what, _, old, now, line in gains if what == "find" and now >= take.CAUSE_COST],
-               "loops": [[f"{line['call']} {line['list']}", old or 0, now] for old, now, line in take.better_loops(gains)], **({"failed": failed} if failed else {})}
+               "loops": [[f"{line['call']} {line['list']}", old or 0, now] for old, now, line in take.better_loops(gains)],
+               "worker": keys[job.name], "jobs": job.jobs, "memory": round(job.peak, 2), **({"failed": job.failed} if job.failed else {}), **({"short": True} if short else {})}
         log.append(row)
         with open(a.log, "a") as f:
             f.write(json.dumps(row) + "\n")
-        print(f"[{row['at']}s] {n} {kind}: {row['seconds']}s, gain {row['score']}, {len(states)} new states" + (f", FAILED {failed}" if failed else ""), flush=True)
-    print("what each component brought last:", *(brought_last(log, n) for n in components), sep="\n  ", flush=True)
+        print(f"[{row['at']}s] {job.name} {job.kind}: {row['seconds']}s, {job.jobs} processes, {job.peak:.1f} GB, gain {row['score']}, {len(states)} new states" + ", lost processes to memory" * short + (f", FAILED {job.failed}" if job.failed else ""), flush=True)
+
+    with ThreadPoolExecutor(a.processes) as pool:
+        changed, told = True, False
+        while True:
+            if changed and time.time() - start < 3600 * a.hours:
+                now = [*(r for r in log if not (r.get("failed") and r.get("short"))), *({"component": job.name, "kind": job.kind, "seconds": max(WAITING_TURN_S, job.seconds()), "score": 0} for job in running.values())]
+                ways = ways_now()
+                nothing_left = not ways
+                if begin(pool, now, ways):
+                    started += 1
+                    continue
+                if nothing_left and not running:
+                    print("nothing is left to do: every component rests, has no jobs or keeps failing", flush=True)
+                    break
+                if not running and not told:
+                    told = True
+                    print(f"no job fits into the {memory_left() / 1e9:.1f} GB that are free, waiting for more", flush=True)
+            elif not running:
+                break
+            done, _ = wait(running, WATCH_EVERY_S, FIRST_COMPLETED) if running else (time.sleep(WATCH_EVERY_S), None)
+            memory_used(running.values())
+            for f in done or ():
+                end(running.pop(f), *f.result())
+            changed = bool(done) or not running
+    print("what each component brought last:", *(outcome(of_this_worker([r for r in log if r["component"] == n], keys[n]), n) for n in components), sep="\n  ", flush=True)
 
 
 if __name__ == "__main__":

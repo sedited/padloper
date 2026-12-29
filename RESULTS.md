@@ -71,10 +71,10 @@ rare calls or more than a day without anything else. What they replace is taken 
 merge it.
 
 ## rounds.py
-For runs of hours. It does one job after the other: `search` is an ordinary `find.py` with a new seed, `forms` looks for expensive arguments of
+For runs of hours. It does several jobs at a time: `search` is an ordinary `find.py` with a new seed, `forms` looks for expensive arguments of
 single calls, `pairs` tries what one call changes for another in a full state, `waiting` runs what was too expensive when it came up, `loops`
 is a `loops.py` that starts from the finds and loops of the memory. Most of the time goes to the kinds that found the most lately. If it is
-stopped, only the running job is lost: with the same `--log` it goes on. A job that ended with an error is `FAILED`. `--show` prints what it
+stopped, only the running jobs are lost: with the same `--log` it goes on. A job that ended with an error is `FAILED`. `--show` prints what it
 found and when.
 
 The gain of a job is in doublings: a find or a loop that is twice as expensive as the best one before it counts 1. The first loop of a call
@@ -82,11 +82,17 @@ in a list (for each unit sent, in a second) counts 1 as well, but not if it only
 nor does a loop below 10 instructions for each unit or half of the time.
 Loops take at most half of the time of a component, `--loop-seconds` each time.
 
-A component rests once more than half of the time of its jobs, and at least 20 minutes, brought no gain. The others get its time. When all of
-them rest the run ends before `--hours` and says what each component brought last. The log decides this: a run with the same `--log` ends at
-once, a new log begins again. A rest does not show that nothing is left: rare finds come late, mostly in large components.
+`--processes` and `--gb` are for all jobs together, without them all processors and most of the free memory. `--jobs` is the most for one job.
+A job starts only if the memory is there that earlier jobs of its component took. If the kernel took a process of it away, the next ones of
+its kind have half as many processes.
+
+A component rests once more than half of the time of its jobs, and at least 20 minutes, brought no gain. A kind of job that failed three
+times in a row is left out for its component. The others get the time. When nothing is left the run ends before `--hours` and says what each
+component brought last, and the last error. The log decides this: a run with the same `--log` ends at once, a new log or a new build of the
+worker begins again. A rest does not show that nothing is left: rare finds come late, mostly in large components.
 
 The memory (`--memory`) has a file for each component, a line for each find and each state with its program. Only the best for each place
 stays, for loops the best of each call, list and trigger; `open` are loops that were not confirmed in time, the next job of the kind `loops`
-begins with them. It belongs to a worker: after a new build the finds run again before they count. `--fill` puts earlier results into it. What is
+begins with them. It belongs to a worker: after a new build the finds run again before they count. `--fill` puts earlier results and
+saved programs into it; without that the run begins from nothing. What is
 worth saving does not go to the saved programs by itself: give the results of the jobs, `LOG.jobs/*.search.json`, to `replay.py --take`.

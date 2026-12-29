@@ -1460,7 +1460,7 @@ def main():
     finds, known = from_memory(f for f in a.results if f.endswith(".jsonl"))
     programs, loops, hand = given([finds, *(json.loads(Path(f).read_text()) for f in a.results if not f.endswith(".jsonl"))], e.schema, a.from_cost)
     before = json.loads(Path(a.out).read_text()) if a.out and Path(a.out).exists() and not a.forget else []
-    saved = ((), ()) if a.forget else remembered(e.schema, [*(d for _, d in replay.load([a.component])), *known], before, loops)
+    saved = remembered(e.schema, [*(() if a.forget else (d for _, d in replay.load([a.component]))), *known], before, loops)
     try:
         e.check_seeds()
         l = Loops(e, a.cap, a.seconds, a.out, a.seed, a.given, not a.untimed)

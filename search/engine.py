@@ -25,8 +25,9 @@ from pathlib import Path
 ANSWER_FIELDS = ["steps", "calls", "skipped", "ins", "max", "max_step", "max_at", "odd", "whole", "cut", "meters", "shape", "digest", "sent", "loop", "waited", "pass", "looks", "paid", "room"]
 COST_FIELDS = ANSWER_FIELDS[:10]
 SHARED_SLOTS, PLACES_PER_CALL, PLACE_BYTES = 1 << 16, 1 << 20, 16
-PR_SET_PDEATHSIG = 1
-FIRST_TO_END_WITHOUT_MEMORY = "1000"
+PR_SET_PDEATHSIG, ENDING_TAKES_S = 1, 1
+FIRST_TO_END_WITHOUT_MEMORY, ENDED_BY_THE_KERNEL = "1000", "signal 9"
+LOST_TO_MEMORY = "THE KERNEL TOOK A PROCESS AWAY, THERE WAS NO MEMORY LEFT"
 PART_SEPARATOR, ODD_COST_WEIGHT = "+", 0.5
 EXPENSIVE_PART_SHARE, EXPENSIVE_PART_COST, OTHER_EXPENSIVE_PARTS = 0.1, 1e9, 4
 CAUSE_COST, COST_CLASS_FACTOR = 1e8, 4
@@ -275,10 +276,28 @@ class Journal:
         return self.agreed[key]
 
 
-def unit():
+def limited_units():
     at = Path("/sys/fs/cgroup") / Path("/proc/self/cgroup").read_text().split("::")[-1].strip().lstrip("/")
-    limits = [(p / "memory.max").read_text().strip() for p in (at, *at.parents) if (p / "memory.max").is_file()]
-    return min((int(v) for v in limits if v != "max"), default=None)
+    limits = [(p, (p / "memory.max").read_text().strip()) for p in (at, *at.parents) if (p / "memory.max").is_file()]
+    return [(p, int(v)) for p, v in limits if v != "max"]
+
+
+def unit():
+    own = [int(os.environ["PADLOPER_JOB_ROOM"]) << 20] if "PADLOPER_JOB_ROOM" in os.environ else []
+    return min([*own, *(v for _, v in limited_units())], default=None)
+
+
+def numbers(path):
+    return {k.rstrip(":"): int(v) for k, v, *_ in map(str.split, Path(path).read_text().splitlines())}
+
+
+def memory_left():
+    units = [most - int((p / "memory.current").read_text()) + numbers(p / "memory.stat")["inactive_file"] for p, most in limited_units()]
+    return min([numbers("/proc/meminfo")["MemAvailable"] << 10, *units])
+
+
+def taken_by_the_kernel():
+    return sum(numbers(p / "memory.events")["oom_kill"] for p, _ in limited_units()[:1])
 
 
 def room(part):
@@ -341,7 +360,7 @@ class Engine:
     def __init__(self, folder, budget, jobs, log=print, setting=()):
         self.folder, self.budget, self.jobs, self.log, self.setting = folder, budget, jobs, log, list(setting)
         self.schema = Schema(json.loads((folder / "schema.json").read_text()))
-        self.sums, self.env = Shared({"spent": 0, "held": 0, "runs": 0, "heap": 0, "full": 0}), room(jobs)
+        self.sums, self.env = Shared({"spent": 0, "held": 0, "runs": 0, "heap": 0, "full": 0, "lost": 0}), room(jobs)
         self.lock = multiprocessing.get_context("fork").RLock()
         self.best, self.workers, self.slots, self.until, self.own, self.cheap = {}, {}, [], None, 0, budget / 1e3
         self.keeper, self.journal = Keeper(folder / "worker"), Journal()
@@ -392,6 +411,9 @@ class Engine:
                 answers = [later(json.loads(p.stdout.readline()), self.setting) for _ in group or [program]]
                 return {"ok": True, "spent": sum(a["spent"] for a in answers), "group": answers} if group else answers[0]
             except (OSError, ValueError):
+                if p := self.workers.get(exe):
+                    with contextlib.suppress(subprocess.TimeoutExpired):
+                        self.sums.add("lost", p.wait(ENDING_TAKES_S) == -signal.SIGKILL)
                 self.renew(exe)
         return {"ok": False, "spent": 0}
 
@@ -439,6 +461,7 @@ class Engine:
                 for b in (a, *a.get("tries", ())):
                     self.sums["heap"] = max(self.sums["heap"], b.get("heap", 0))
                     self.sums["full"] += b.get("full", False)
+                    self.sums["lost"] += b.get("err") == ENDED_BY_THE_KERNEL
         if not a.get("ok"):
             return None
         if exe == "worker":
@@ -533,7 +556,7 @@ class Engine:
             with open(source, "rb") as pipe:
                 raw = pipe.read()
             if not raw:
-                raise RuntimeError("a process of the search ended early")
+                raise RuntimeError("a process of the search ended early" + f": {LOST_TO_MEMORY}" * (os.waitpid(pid, 0)[1] == signal.SIGKILL))
             gc.disable()
             out.append(pickle.loads(raw))
             gc.enable()
@@ -558,7 +581,7 @@ class Engine:
         return self.map(one, items)
 
     def told(self):
-        return f"highest heap of one run {self.sums['heap'] / 1e6:,.0f} MB" + (f"; {self.sums['full']:.0f} RUNS WERE STOPPED BECAUSE THE UNIT HAD HARDLY ANY MEMORY LEFT" if self.sums["full"] else "")
+        return f"highest heap of one run {self.sums['heap'] / 1e6:,.0f} MB" + (f"; {self.sums['full']:.0f} RUNS WERE STOPPED BECAUSE THE UNIT HAD HARDLY ANY MEMORY LEFT" if self.sums["full"] else "") + (f"; {self.sums['lost']:.0f} runs lost: {LOST_TO_MEMORY}" if self.sums["lost"] else "")
 
     def close(self):
         for self.workers in (*self.slots, self.workers):
