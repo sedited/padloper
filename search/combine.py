@@ -575,11 +575,11 @@ class Combine:
                 self.sums["open"] = max(self.sums["open"], self.sums["paid"] + money * OPEN_MONEY_SHARE)
         for where in {place(key) for key, _ in gains}:
             self.e.journal.tell("edits", where, [(key, gain) for key, gain in gains if place(key) == where])
-        return True
+        return bool(a) or not maker
 
     def work(self, money):
         idle, self.sums["open"] = 0, max(self.sums["open"], money * OPEN_MONEY_SHARE)
-        self.purse = max(MAKER_SHARE * money, LEAST_MAKER_SHARE * self.e.budget)
+        self.purse = min(max(MAKER_SHARE * money, LEAST_MAKER_SHARE * self.e.budget), max(0, self.e.budget - self.e.spent))
         while idle < IDLE_VISITS:
             with self.sums.lock:
                 self.sums["turn"] += 1
@@ -593,11 +593,12 @@ class Combine:
             worth = [(found[t][0].cost / found[t][0].spent ** 0.5) ** 0.7 for t in order]
             finds, share = list({l[0].text + str(l[0].at): l[0] for l in found.values()}.values()), money / VISIT_DIVISOR / 2
             cheapest = lambda l: min((f for f in l if f.cost > 0.9 * l[0].cost), key=lambda f: f.spent)
-            tuned, still = 0, 0 if r.random() < MAKER_SHARE or money <= 0 else IDLE_TUNINGS
+            tuned, gained, still = 0, 0, 0 if r.random() < MAKER_SHARE or money <= 0 else IDLE_TUNINGS
             target = r.choice(order)
             f = cheapest(found[target])
             while still < IDLE_TUNINGS and self.visit(r, f, finds, share, money, True):
                 old, f = f, cheapest(self.e.finds().get(target, found[target]))
-                tuned, still = tuned + 1, 0 if f.cost > SLIGHTLY_MORE * old.cost else still + 1
+                better = f.cost > SLIGHTLY_MORE * old.cost
+                tuned, gained, still = tuned + 1, gained + better, 0 if better else still + 1
             target = max(order, key=lambda t: worth[order.index(t)]) if turn == 1 else r.choices(order, worth)[0]
-            idle = 0 if tuned or self.visit(r, cheapest(found[target]), finds, share, money) else idle + 1
+            idle = 0 if gained or not tuned and self.visit(r, cheapest(found[target]), finds, share, money) else idle + 1
