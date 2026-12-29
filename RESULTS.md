@@ -82,6 +82,10 @@ in a list (for each unit sent, in a second) counts 1 as well, but not if it only
 nor does a loop below 10 instructions for each unit or half of the time.
 Loops take at most half of the time of a component, `--loop-seconds` each time.
 
+A component rests once more than half of the time of its jobs, and at least 20 minutes, brought no gain. The others get its time. When all of
+them rest the run ends before `--hours` and says what each component brought last. The log decides this: a run with the same `--log` ends at
+once, a new log begins again. A rest does not show that nothing is left: rare finds come late, mostly in large components.
+
 The memory (`--memory`) has a file for each component, a line for each find and each state with its program. Only the best for each place
 stays, for loops the best of each call, list and trigger; `open` are loops that were not confirmed in time, the next job of the kind `loops`
 begins with them. It belongs to a worker: after a new build the finds run again before they count. `--fill` puts earlier results into it. What is

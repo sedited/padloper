@@ -24,6 +24,7 @@ CHEAP_STATE_EVERY, SETTING_STATE_EVERY = 6, 10
 KEY_PREFIX_LENGTH = 12
 FAILURES = OSError, ValueError, subprocess.SubprocessError
 JOB_KINDS = "forms", "search", "pairs", "waiting", "loops", "without"
+RESTING_TIME_SHARE, LEAST_RESTING_S = 0.5, 1200
 
 
 class Component:
@@ -162,6 +163,24 @@ def loops_are_due(log, component):
     return bool(rows) if last is None else sum(r["seconds"] for r in rows[last + 1:]) >= rows[last]["seconds"]
 
 
+def last_gain(log, component):
+    return max((i for i, r in enumerate(log) if r["component"] == component and r["score"] > 0), default=-1)
+
+
+def rests(log, component):
+    whole, since = (sum(r["seconds"] for r in rows if r["component"] == component) for rows in (log, log[last_gain(log, component) + 1:]))
+    return since > max(LEAST_RESTING_S, RESTING_TIME_SHARE * whole)
+
+
+def brought_last(log, component):
+    i = last_gain(log, component)
+    if i < 0:
+        return f"{component}: nothing"
+    r, idle = log[i], sum(x["seconds"] for x in log[i + 1:] if x["component"] == component)
+    best = [f"{what} {now:.3g} (before {old:.3g})" for what, old, now in sorted([*r["gains"], *r.get("loops", ())], key=lambda g: -g[2] / max(1, g[1]))[:1]]
+    return f"{component}: {', '.join([*best, f'gain {r['score']}'])} by {r['kind']} after {r['at'] / 60:.0f} minutes, then {idle / 60:.0f} minutes of its own without anything"
+
+
 def next_job(ways, log):
     spent, last = collections.Counter(), collections.defaultdict(list)
     for r in log:
@@ -171,9 +190,9 @@ def next_job(ways, log):
     if fresh:
         return fresh[0]
     starved = min(ways, key=lambda w: spent[w])
-    if spent[starved] < EVEN_TIME_SHARE * sum(spent.values()) / len(ways):
+    if spent[starved] < EVEN_TIME_SHARE * sum(spent[w] for w in ways) / len(ways):
         return starved
-    return max(ways, key=lambda w: sum(r["score"] for r in last[w][-LATEST_JOBS:]) / max(1, sum(r["seconds"] for r in last[w][-LATEST_JOBS:])))
+    return max(ways, key=lambda w: (sum(r["score"] for r in last[w][-LATEST_JOBS:]) / max(1, sum(r["seconds"] for r in last[w][-LATEST_JOBS:])), -spent[w]))
 
 
 def report(log):
@@ -188,6 +207,7 @@ def report(log):
         ways[r["component"], r["kind"]].append(r)
     for (c, k), l in ways.items():
         out.append(f"{c:12} {k:8} {len(l):4} jobs {sum(r['seconds'] for r in l) / 60:6.0f} min  gain {sum(r['score'] for r in l):6.1f}  of it in the second half {sum(r['score'] for r in l if r['at'] > end / 2):6.1f}  states {sum(r['states'] for r in l):3}  failed {sum(bool(r.get('failed')) for r in l)}")
+    out += [brought_last(log, c) + ("; it rests" if rests(log, c) else "") for c in dict.fromkeys(r["component"] for r in log)]
     best = sorted((g for r in log for g in r["gains"]), key=lambda g: -g[2])
     out += [f"  {g[2]:.2e} (before {g[1]:.2e}) {g[0]}" for g in best[:15]]
     loops = {(r["component"], g[0]): (r, g) for r in log for g in r.get("loops", ())}
@@ -263,7 +283,11 @@ def main():
     folder.mkdir(parents=True, exist_ok=True)
     while time.time() - start < 3600 * a.hours:
         done = collections.Counter((r["component"], r["kind"]) for r in log)
-        ways = {(n, k): w for k in a.kinds for n, c in components.items() if (k != "loops" or a.kinds == ["loops"] or loops_are_due(log, n)) and (w := c.candidate(k, done[n, k])) is not None}
+        awake = {n: c for n, c in components.items() if not rests(log, n)}
+        ways = {(n, k): w for k in a.kinds for n, c in awake.items() if (k != "loops" or a.kinds == ["loops"] or loops_are_due(log, n)) and (w := c.candidate(k, done[n, k])) is not None}
+        if not ways:
+            print(f"nothing to do any more for {', '.join(awake)}" if awake else "all components rest: the latest half of the time of each brought nothing", flush=True)
+            break
         n, kind = next_job(list(ways), log)
         c, at, failed, states = components[n], time.time(), None, []
         try:
@@ -279,6 +303,7 @@ def main():
         with open(a.log, "a") as f:
             f.write(json.dumps(row) + "\n")
         print(f"[{row['at']}s] {n} {kind}: {row['seconds']}s, gain {row['score']}, {len(states)} new states" + (f", FAILED {failed}" if failed else ""), flush=True)
+    print("what each component brought last:", *(brought_last(log, n) for n in components), sep="\n  ", flush=True)
 
 
 if __name__ == "__main__":
