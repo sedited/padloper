@@ -30,12 +30,20 @@ STEADY_SHARE, SAME_RATE_SHARE, EQUAL_RATE_SHARE = 0.8, 0.97, 0.998
 LEAST_RATE, LOOPS_KEPT, DENSE_PROGRAMS = 10, 3, 8
 KNOWN_LOOP_CAP_FACTOR, STEADY_RUN_CAP_FACTOR, HEAVY_LOOP_DIVISOR = 10, 5, 10
 EVERY_CALL_ALIKE = "every call alike"
-COMBED_WAYS, COMBED_LEAD, COMB_RUNS, COMB_TIME_SHARE, COMB_SLICE_S = 1000, 1.2, 20, 0.65, 2
+COMBED_WAYS, COMBED_LEAD, COMB_RUNS = 1000, 1.2, 20
+# about what these changes took before slices held them to a share; with 0.3 one of two searches lost most of its rate (one seed)
+COMB_TIME_SHARE = 0.65
+# short, so that a heavy loop does not use up the share of a light one
+COMB_SLICE_S = 2
 TIMED_WORK, LAST_PRIORITY, CYCLE_PRIORITY = ("mix", "saved", "unfold", "known", "carry", "judge", "cycles", "wind", "late", "comb", "climb"), 1e9, 1e8
 UNFOLD_CAP_SHARES = 0.1, 0.6
 START_END, SEARCH_END, PROVE_END, RESTART_END, POLISH_END, SHAKE_END = 0.25, 0.55, 0.72, 0.8, 0.9, 0.96
 GIVEN_TIME_SHARE, MIX_TIME_SHARE, SHRINK_TIME_SHARE = 0.5, 0.2, 0.1
-PASS_S, PROOF_PASS_S, WRITE_PAUSE_S = (22, 0), (0, 60, 1), 5
+# a loop is rated with and without time going by in a round, the better one counts
+PASS_S = 22, 0
+# the last one only if a loop does not last without time going by
+PROOF_PASS_S = 0, 60, 1
+WRITE_PAUSE_S = 5
 LOOP_TOTALS = "ins", "sent", "waited"
 INSTRUCTIONS_PER_SECOND, MICROSECONDS_PER_SECOND = 3e9, 1e6
 

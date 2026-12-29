@@ -12,7 +12,9 @@ from pathlib import Path
 from engine import CAUSE_COST
 
 LEAST_LABEL_COST, SAMPLES_PER_CALL, LEAST_SAMPLE_DISTANCE = 1e7, 4000, 300_000
-SAME_CAUSE_SHARE, LEAST_PLACE_SHARE = 0.5, 0.002
+# a judgement: with 0.3 or 0.7 the same finds had 13 or 41 causes instead of 24, so counts compare searches and mean little alone
+SAME_CAUSE_SHARE = 0.5
+LEAST_PLACE_SHARE = 0.002
 OWN_NAMESPACE = "padloper::"
 
 

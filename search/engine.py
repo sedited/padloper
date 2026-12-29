@@ -17,6 +17,7 @@ import select
 import signal
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 import traceback
@@ -26,7 +27,9 @@ from pathlib import Path
 ANSWER_FIELDS = ["steps", "calls", "skipped", "ins", "max", "max_step", "max_at", "odd", "whole", "cut", "meters", "shape", "digest", "sent", "loop", "waited", "pass", "looks", "paid", "room"]
 TIME_FIELDS = ["kins", "l2", "max_kins", "max_l2"]
 COST_FIELDS = [*ANSWER_FIELDS[:10], *TIME_FIELDS]
-MISS_INSTRUCTIONS = json.loads((Path(__file__).parent / "price.json").read_text())["miss"]
+PRICE = json.loads((Path(__file__).parent / "price.json").read_text())
+# fitted to measured times: 409 on the processor in price.json, anything from 300 to 500 fits nearly as well
+MISS_INSTRUCTIONS = PRICE["miss"]
 TIME_PREFIX, LEAST_TIME_GAIN, LEAST_TIME_LEAD, LEAD_BELOW_CAUSE_COST = "time:", 1.1, 1.25, 2
 SHARED_SLOTS, PLACES_PER_CALL, PLACE_BYTES = 1 << 16, 1 << 20, 16
 PR_SET_PDEATHSIG, ENDING_TAKES_S = 1, 1
@@ -224,6 +227,16 @@ def until(program, call):
 
 def estimated_time(ins, kernel_ins, misses):
     return ins + kernel_ins + MISS_INSTRUCTIONS * misses
+
+
+@functools.cache
+def warn_of_other_processor():
+    try:
+        cpu = next((l.partition(":")[2].strip() for l in Path("/proc/cpuinfo").read_text().splitlines() if l.startswith("model name")), "")
+    except OSError:
+        cpu = ""
+    if cpu != PRICE["cpu"]:
+        print(f"warning: estimated times are for {PRICE['cpu']}, this is {cpu or 'an unknown processor'}: measure `miss` in search/price.json again", file=sys.stderr, flush=True)
 
 
 def by_time(target):
@@ -483,6 +496,7 @@ class Engine:
     setting, folder = (), None
 
     def __init__(self, folder, budget, jobs, log=print, setting=()):
+        warn_of_other_processor()
         self.folder, self.budget, self.jobs, self.log, self.setting = folder, budget, jobs, log, list(setting)
         self.schema = Schema(json.loads((folder / "schema.json").read_text()))
         self.schema.learn(json.loads(os.environ.get("PADLOPER_LEARNED", "[]")))

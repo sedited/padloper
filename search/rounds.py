@@ -20,7 +20,7 @@ import places
 import replay
 import take
 import transfer
-from engine import CAUSE_COST, CLEARLY_MORE, COST_FIELDS, DEFAULT_BUDGET, ENDED_BY_THE_KERNEL, LARGE_STATE_CALLS, LOST_TO_MEMORY, PART_SEPARATOR, Schema, by_time, caller, count, finished, instructions, memory_left, names, same_execution, settings, taken_by_the_kernel, times
+from engine import CAUSE_COST, CLEARLY_MORE, COST_FIELDS, DEFAULT_BUDGET, ENDED_BY_THE_KERNEL, LARGE_STATE_CALLS, LOST_TO_MEMORY, PART_SEPARATOR, Schema, by_time, caller, count, finished, instructions, memory_left, names, same_execution, settings, taken_by_the_kernel, times, warn_of_other_processor
 
 HERE = Path(__file__).resolve().parent
 FAILED_JOBS_IN_A_ROW, SHORTEST_LOOPS_S, LONGEST_LOOPS_S = 3, 120, 600
@@ -32,7 +32,9 @@ ONE_AT_A_TIME = "forms", "carry", "waiting", "loops", "compared"
 GUESSED_GB_PER_PROCESS, MEMORY_MARGIN, FREE_MEMORY_SHARE, WATCH_EVERY_S = 0.5, 1.2, 0.9, 3
 JOB_KINDS = "forms", "search", "carry", "pairs", "waiting", "loops", "compared", "without"
 DRAWN_AT_RANDOM = "search", "without"
-RESTING_TIME_SHARE, SEARCH_PATIENCE_S, USUAL_PATIENCE_S = 0.5, 1200, 300
+RESTING_TIME_SHARE, USUAL_PATIENCE_S = 0.5, 300
+# replayed on logs of 43 hours: 20 minutes keep 88% of the gain in 17 hours, 25 minutes 91% in 20
+SEARCH_PATIENCE_S = 1200
 
 
 class Component:
@@ -440,6 +442,7 @@ def main():
     if a.show:
         print(*report(log), sep="\n")
         return
+    warn_of_other_processor()
     components = {n: Component(n, f, a) for n, f in (c.split("=") for c in a.components)}
     for c in components.values():
         if on := json.loads(subprocess.run([str(c.folder / "worker"), "--schema"], capture_output=True, text=True, check=True).stdout).get("on"):
