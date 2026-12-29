@@ -44,7 +44,7 @@ SHORT_RUN_CAP, ANY_RUN_CAP, MAKE_CAP = 1e9, 1e13, 1e10
 COST_MARGIN, CAP_MARGIN, LOOSE_CAP_MARGIN, COST_GUESS_MARGIN = 1.1, 1.3, 1.5, 1.5
 CONFIRM_SEEDS = 1, 2
 HIGH_LEVEL_SHARE, LARGE_STATE_CALLS = 0.5, 100
-LEARNED_PER_ARGUMENT, LEARNED_SHARE = 4, 0.5
+LEARNED_PER_ARGUMENT = 4
 PR_SET_PDEATHSIG = 1
 
 
@@ -107,10 +107,8 @@ class Schema:
                     a["learned"] = [*(x for x in a.get("learned", ()) if x != v), v][-LEARNED_PER_ARGUMENT:]
 
     def limit(self, r, a, usual, numbers=None):
-        if a.get("learned") and r.random() < LEARNED_SHARE:
-            return r.choice(a["learned"])
         lo, hi = bounds(a)
-        return r.choice([v for v in (self.limits if numbers is None else numbers) if lo <= v <= hi] or [usual])
+        return r.choice([*(v for v in (self.limits if numbers is None else numbers) if lo <= v <= hi), *a.get("learned", ())] or [usual])
 
     def apart(self, call):
         return min(self.triggers[t] for t in self.calls[call]["trigger"] if t in self.triggers)
