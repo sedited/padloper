@@ -513,7 +513,7 @@ class Combine:
             front, make, rest, made = maker
             at, price = json.dumps(make), f.cost + max(0, f.spent - f.cost) * sum(map(count, [make, *rest])) / sum(counts)
         cap, state = int(CAP_MARGIN * price + TRY_SLACK), named(front)
-        reach = CAP_MARGIN * f.spent * (len(front) > 0 and not self.e.keeper.has(state))
+        reach = CAP_MARGIN * (max(0, f.spent - f.cost) if maker else f.spent) * (len(front) > 0 and not self.e.keeper.has(state))
         share = self.purse / MAKER_VISITS if maker else share
         if reach > (share if maker else money / RERUN_CAP_FACTOR / 2):
             return False
