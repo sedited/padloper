@@ -478,7 +478,7 @@ struct Component {
     struct Made { i64 ins, sent; };
     static inline bool making{false};
     static inline std::map<std::vector<i64>, Made> made;
-    static void make(std::vector<i64> value, i64 ins, i64 sent) { Made& x = made.try_emplace(std::move(value), Made{ins, sent}).first->second; x.ins = std::max(x.ins, ins); }
+    static void tell_made(std::vector<i64> value, i64 ins, i64 sent) { Made& x = made.try_emplace(std::move(value), Made{ins, sent}).first->second; x.ins = std::max(x.ins, ins); }
     // The program goes on with another call than the one before.
     virtual void other_call() {}
     int last_call{-1};
