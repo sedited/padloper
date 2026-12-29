@@ -4,6 +4,7 @@ import collections
 import itertools
 import json
 import math
+import re
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -17,8 +18,25 @@ TOP_NUMBER_SHARE, LEAST_LEVEL_SHARE = 0.9, 0.1
 MAKING_PROGRAMS, MAKING_ROUNDS, DENSEST_VALUES, SMALL_USE_COST, LARGE_USE_SHARES = 10, 2, 3, 1e9, (0.9, 0.5, 0.2)
 
 
-def fits(a, b):
+def said(a):
+    return a["name"].removesuffix("s")
+
+
+def equal(a, b):
     return (a["name"], a["kind"], a.get("of")) == (b["name"], b["kind"], b.get("of"))
+
+
+def fits(a, b):
+    return equal(a, b) or (a["kind"], b["kind"]) == ("id", "list") and (said(a), a["of"]) == (said(b), b["of"])
+
+
+def words(name):
+    return [w.lower() for w in re.findall(r"[A-Z]*[a-z0-9]+|[A-Z]+", name)]
+
+
+def told_apart(one, other):
+    short, long = sorted((words(one), words(other)), key=lambda l: len("".join(l)))
+    return len("".join(long)) - len("".join(short)) if "".join(long).startswith("".join(short)) or all(any(w.startswith(v) for w in long) for v in short) else math.inf
 
 
 def meant(call, outer):
@@ -26,10 +44,12 @@ def meant(call, outer):
     for n, c in outer.calls.items():
         if any(map(is_object, c["args"])) and not any(map(is_object, call["args"])):
             continue
-        without = [a for a in call["args"] if not any(fits(a, b) for b in c["args"])]
+        without, apart = [a for a in call["args"] if not any(fits(a, b) for b in c["args"])], told_apart(call["name"], n)
         same = any(fits(a, c["args"][0]) for a in call["args"]) if n in outer.build else set(call["trigger"]) & set(c["trigger"])
-        if not c.get("auto") and n not in outer.outside and same and all(a["kind"] in ("choice", "list") for a in without) and any(a["kind"] != "choice" for a in call["args"] if a not in without):
-            found.append((sum(a["kind"] == "list" for a in without), len(without), len(c["args"]) - len(call["args"]) + len(without), n))
+        shared = [a for a in call["args"] if a not in without and a["kind"] != "choice"]
+        telling = apart < math.inf or any(not is_object(a) or said(a) != a["of"] for a in shared)
+        if not c.get("auto") and n not in outer.outside and same and shared and telling and all(a["kind"] in ("choice", "list") for a in without):
+            found.append((sum(a["kind"] == "list" for a in without), apart == math.inf, len(without), len(c["args"]) - len(call["args"]) + len(without), apart, n))
     return min(found)[-1] if found else None
 
 
@@ -43,13 +63,22 @@ def shares_objects(inner, outer):
 
 def sender(outer, call):
     made = outer.calls[call]["args"][0]
-    takes = [(len(c["args"]), n) for n, c in outer.calls.items() if not c.get("auto") and n not in outer.build and n not in outer.outside and any(fits(made, a) for a in c["args"])]
+    takes = [(len(c["args"]), n) for n, c in outer.calls.items() if not c.get("auto") and n not in outer.build and n not in outer.outside and any(equal(made, a) for a in c["args"])]
     return min(takes)[1] if call in outer.build and takes else None
 
 
 def held(a, v):
     lo, hi = bounds(a)
     return min(hi, max(lo, v)) if isinstance(v, int) and a["kind"] in ("int", "choice") else v
+
+
+def placed(args, name, v):
+    a = args.get(name) or next((a for a in args.values() if a["kind"] == "list" and is_object(a) and said(a) == name.removesuffix("s")), None)
+    if not a:
+        return {}
+    if a["kind"] == "list" and is_object(a) and not isinstance(v, list):
+        v = {**v, "n": v.get("n", 1)} if isinstance(v, dict) else [v]
+    return {a["name"]: held(a, v)}
 
 
 def carried(steps, ways, outer):
@@ -60,7 +89,7 @@ def carried(steps, ways, outer):
             out += [{**s, "s": body}] if body else []
         elif s["c"] in ways:
             args = {a["name"]: a for a in outer.calls[ways[s["c"]]]["args"]}
-            step = {**s, "c": ways[s["c"]], "a": {n: held(args[n], v) for n, v in s["a"].items() if n in args}}
+            step = {**s, "c": ways[s["c"]], "a": {k: x for n, v in s["a"].items() for k, x in placed(args, n, v).items()}}
             then, made = sender(outer, step["c"]), next(iter(args))
             step.pop("n", None) if then else None
             out.append({"n": s.get("n", 1), "s": [step, {"c": then, "a": {made: step["a"].get(made, 0)}}]} if then else step)
@@ -143,7 +172,7 @@ def found(files):
             for state, finds in remembered(lines):
                 prior = {"steps": len(state["program"]["steps"]), "meters": state["meters"], "spent": state["spent"]} if state else {}
                 rows += [(d["cost"], d["program"], prior) for d in finds] or [(0, state["program"], prior)]
-            yield Path(f).stem, rows + loops_in_turns([d for d in lines if d["what"] == "loop"], lambda d: d["cost"])
+            yield Path(f).stem, rows + loops_in_turns([d for d in lines if d["what"] in ("loop", "open")], lambda d: d["cost"])
         elif lines:
             yield Path(f).stem, [(max(d["costs"].values()), d["program"], {}) for d in lines]
         else:

@@ -115,7 +115,7 @@ class Component:
                 continue
             (lines, groups), old = remembered(path, path.stat().st_mtime_ns), {*done.get(name, ())}
             if name in makers:
-                given[name] = [d for d in lines if d["what"] in ("find", "loop") and d["n"] not in old]
+                given[name] = [d for d in lines if d["what"] in ("find", "loop", "open") and d["n"] not in old]
             elif transfer.shares_objects(Schema(json.loads((folder / "schema.json").read_text())), self.schema):
                 turns.append([(name, l) for l in groups if any(d["n"] not in old for d in l)])
         for name, l in [x for turn in itertools.zip_longest(*turns) for x in turn if x][:CARRIED_STATES_PER_JOB]:
