@@ -503,7 +503,7 @@ class Search:
         return done
 
     def call_all(self, state, order):
-        price, least = self.price[state] or min(self.own, self.e.budget / 10, EMPTY_STATE_PRICE), self.e.budget / 1e6
+        price, least = self.price[state] or min(max(self.own, self.e.budget / 200), self.e.budget / 10, EMPTY_STATE_PRICE), self.e.budget / 1e6
 
         def tried(xs, each):
             for x in xs:
