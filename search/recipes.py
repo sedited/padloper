@@ -6,13 +6,13 @@ import json
 import math
 import random
 
-from engine import PLACES_PER_CALL, Shared, bounds, is_object, whole
+from engine import LARGEST_RUN_DIVISOR, PLACES_PER_CALL, Shared, bounds, is_object, whole
 
 WALK_STEPS, WALK_SHARE = 60, 0.35
 PROGRAMS_PER_GROUP, COVERAGE_RUN_CAP = 16, 30_000_000
 NEXT_COUNT_FACTOR, COUNTED_METER_TOP = 4, 1000
 LEAST_PAYMENT_DIVISOR = 1000
-FITTED_STEPS, FITTED_FORMS, FITTED_VALUES = 3, 4, 8
+FITTED_STEPS, FITTED_FORMS, FITTED_VALUES, FITTED_RUN_CAP = 3, 4, 8, 1e9
 CELL_NEED, CELL_LENGTH, CELL_SEEN, CELL_TAKEN = range(4)
 
 
@@ -217,6 +217,9 @@ class Recipes:
         parts = [group[i:i + PROGRAMS_PER_GROUP] for i in range(0, len(group), PROGRAMS_PER_GROUP)]
         for p, a in ((p, a) for part in parts for p, a in zip(part, self.trace([{"steps": p, "cov": "new"} for p in part], self.grouped()))):
             if not a:
+                if self.compared and (text := json.dumps(p)) not in self.known:
+                    self.known.add(text)
+                    self.e.ask({"steps": p, "digest": "none"}, min(FITTED_RUN_CAP, self.e.budget / LARGEST_RUN_DIVISOR))
                 continue
             self.sums.add("ins", sum(z["ins"] for z in a["steps"]))
             self.sums.add("steps", len(p))
