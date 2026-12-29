@@ -591,11 +591,13 @@ class Combine:
                 return
             order = sorted(found, key=lambda t: found[t][0].spent)
             worth = [(found[t][0].cost / found[t][0].spent ** 0.5) ** 0.7 for t in order]
-            target = max(order, key=lambda t: worth[order.index(t)]) if turn == 1 else r.choices(order, worth)[0]
             finds, share = list({l[0].text + str(l[0].at): l[0] for l in found.values()}.values()), money / VISIT_DIVISOR / 2
             cheapest = lambda l: min((f for f in l if f.cost > 0.9 * l[0].cost), key=lambda f: f.spent)
-            f, tuned, still = cheapest(found[target]), 0, 0 if r.random() < MAKER_SHARE or money <= 0 else IDLE_TUNINGS
+            tuned, still = 0, 0 if r.random() < MAKER_SHARE or money <= 0 else IDLE_TUNINGS
+            target = r.choice(order)
+            f = cheapest(found[target])
             while still < IDLE_TUNINGS and self.visit(r, f, finds, share, money, True):
                 old, f = f, cheapest(self.e.finds().get(target, found[target]))
                 tuned, still = tuned + 1, 0 if f.cost > SLIGHTLY_MORE * old.cost else still + 1
-            idle = 0 if tuned or self.visit(r, f, finds, share, money) else idle + 1
+            target = max(order, key=lambda t: worth[order.index(t)]) if turn == 1 else r.choices(order, worth)[0]
+            idle = 0 if tuned or self.visit(r, cheapest(found[target]), finds, share, money) else idle + 1
