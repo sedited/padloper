@@ -18,7 +18,7 @@ WRITTEN_OUT_CALLS, NUMBERING_WAYS = 20000, ("outer", "inner", "both")
 LEARN_SHARE, LEARN_BUDGET_CAP, FURTHER_SHARE, FILL_ROUNDS = 0.015, 3e12, 0.03, 2
 # just below 1 / LARGEST_RUN_DIVISOR: the search leaves out states that cost more
 STATE_SHARE = 0.039
-PHASES_PER_BATCH, PHASES_BEHIND_STATE, PHASES_PER_KIND = 64, 8, 6
+PHASES_PER_BATCH, PHASES_BEHIND_STATE, PHASES_PER_KIND, DRAWS_PER_PHASE = 64, 8, 6, 8
 CAP_STAGES, PHASE_TRY_COST, ROUND_DOUBLINGS = (1, 8), 1e7, 20
 NEW_LEVEL_GAIN, NOTICED_LEVEL, NEARLY_FULL_LEVEL = 0.04, 0.05, 0.9
 SLIGHT_LEVEL_GAIN = NEW_LEVEL_GAIN / 5
@@ -416,16 +416,26 @@ class Climb:
         unit = money / len(stages) / PHASES_PER_BATCH / turns / stages[0]
         ways = [(p, q) for n in self.calls for i, p in enumerate(self.simple(n)) for k, q in enumerate(self.shapes) if not k or (not i or p["inner"] > 1) and self.s.owned & {of for _, of, _ in self.s.objects[n]}]
         seeds = [*seeds, *({**p, "shape": self.shapes[0]} for _, p in meetings(self.e, self.used)), *({**copy.deepcopy(p), "shape": q} for p, q in ways if q != self.shapes[0] or not self.best(1))]
+        tried = {}
+
+        def fresh(phase):
+            text = json.dumps({**phase, "rounds": 0}, sort_keys=True)
+            old, tried[text] = tried.get(text, 0), self.cap
+            return old < self.cap
+
         for k in stages:
-            end, first, left = self.e.spent + money / len(stages), [*seeds, *self.best(32)], PHASES_PER_BATCH * turns * 4 * stages[0] // k
-            seeds, self.cap, fit = (), unit * k, PHASES_BEHIND_STATE if self.before else PHASES_PER_BATCH
+            self.cap = unit * k
+            end, first, left = self.e.spent + money / len(stages), [p for p in [*seeds, *self.best(32)] if fresh(p)], PHASES_PER_BATCH * turns * 4 * stages[0] // k
+            seeds, fit = (), PHASES_BEHIND_STATE if self.before else PHASES_PER_BATCH
             while left > 0 and self.e.spent < end:
                 many, spent = min(PHASES_PER_BATCH, left, max(8, PHASES_PER_BATCH * turns * stages[0] // k), fit), self.e.spent
                 known = [list(l.values()) for l in self.table.values() if l]
-                more = [self.child(self.r.choice(self.r.choice(known))[1]) if known and self.r.random() < 0.85 else self.start() for _ in range(max(0, many - len(first)))]
-                self.tell((first + more)[:many], self.cap)
+                drawn = (self.child(self.r.choice(self.r.choice(known))[1]) if known and self.r.random() < 0.85 else self.start() for _ in range(DRAWS_PER_PHASE * many))
+                now = [*first[:many], *itertools.islice(filter(fresh, drawn), max(0, many - len(first)))]
                 first, left = first[many:], left - many
-                fit = max(1, int((end - self.e.spent) * many / max(1, self.e.spent - spent)))
+                if now:
+                    self.tell(now, self.cap)
+                    fit = max(1, int((end - self.e.spent) * len(now) / max(1, self.e.spent - spent)))
         return self
 
     def sure(self, money, cap):
