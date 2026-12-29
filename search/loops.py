@@ -38,7 +38,7 @@ COMB_SLICE_S = 2
 TIMED_WORK, LAST_PRIORITY, CYCLE_PRIORITY = ("mix", "saved", "unfold", "known", "carry", "judge", "cycles", "wind", "late", "comb", "climb"), 1e9, 1e8
 UNFOLD_CAP_SHARES = 0.1, 0.6
 START_END, SEARCH_END, PROVE_END, RESTART_END, POLISH_END, SHAKE_END = 0.25, 0.55, 0.72, 0.8, 0.9, 0.96
-GIVEN_TIME_SHARE, MIX_TIME_SHARE, SHRINK_TIME_SHARE = 0.5, 0.2, 0.1
+GIVEN_TIME_SHARE, MIX_TIME_SHARE, SHRINK_TIME_SHARE = 0.5, 0.3, 0.1
 # a loop is rated with and without time going by in a round, the better one counts
 PASS_S = 22, 0
 # the last one only if a loop does not last without time going by
