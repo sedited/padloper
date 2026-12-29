@@ -12,6 +12,6 @@ example:
 test:
     python3 -m unittest discover -s tests
 
-[doc('Run the paired positive/mirror wind-tunnel benchmark (~20s)')]
+[doc('Run the paired positive/mirror wind-tunnel benchmark (12 pairs x 8 seeds; e.g. --pairs p8)')]
 windtunnel *ARGS:
-    python3 tests/windtunnel/run.py --parallel 9 --jobs 2 {{ARGS}}
+    python3 tests/windtunnel/run.py --parallel 16 --jobs 1 {{ARGS}}

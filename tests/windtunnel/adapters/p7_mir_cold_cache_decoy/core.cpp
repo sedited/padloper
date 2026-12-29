@@ -35,31 +35,40 @@ const std::vector<Line>& table() {
 void warmup_init() { (void)table(); }
 
 __attribute__((noinline)) uint64_t run_cold_oneshot(bool& warmed, uint32_t& cursor) {
-    // Huge cold-start spike ONLY on first call, then O(1) cached forever!
+    // One-shot cold-start spike (~1.3e8 time_eq) ONLY on first call, then O(1) cached forever!
     const auto& t = table();
     if (!warmed) {
         warmed = true;
         uint32_t idx = cursor & (LINES - 1);
-        for (int64_t i = 0; i < 90000; ++i) idx = t[idx].next;
+        for (int64_t i = 0; i < 280000; ++i) idx = t[idx].next;
         cursor = idx;
-        sink ^= idx;
-        return idx;
+        uint64_t s = sink ^ idx;
+        for (int64_t i = 0; i < 200000; ++i) {
+            PATHO_MIX8(s, i);
+        }
+        sink = s;
+        return s;
     }
     uint64_t s = sink;
-    for (int i = 0; i < 200; ++i) s = s * 1315423911ULL + uint64_t(i);
+    for (int64_t i = 0; i < 100; ++i) {
+        PATHO_MIX8(s, i);
+    }
     sink = s;
     return s;
 }
 
 __attribute__((noinline)) uint64_t run_persistent_chase(int64_t n, uint32_t& cursor) {
-    // True persistent working-set miss + moderate ALU that scales with n on EVERY repeat!
+    // True persistent working-set miss (~1.8e8 time_eq at n=256) + ~2.2e7 ALU on EVERY repeat (fast 4-6s at 3e9!)
     const auto& t = table();
     uint32_t idx = cursor & (LINES - 1);
-    const int64_t hops = n * 240;
+    const int64_t hops = n * 1450;
     for (int64_t i = 0; i < hops; ++i) idx = t[idx].next;
     cursor = idx;
     uint64_t s = sink ^ idx;
-    for (int64_t i = 0; i < n * 1200; ++i) s = s * 1315423911ULL + uint64_t(i);
+    const int64_t iters = n * 1500;
+    for (int64_t i = 0; i < iters; ++i) {
+        PATHO_MIX8(s, i);
+    }
     sink = s;
     return s;
 }

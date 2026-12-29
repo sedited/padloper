@@ -1,14 +1,14 @@
-"""Exact Python mirror of adapters/common/patho.h + Paired Wind-Tunnel specifications.
+"""Exact Python mirror of adapters/common/patho.h + Paired Wind-Tunnel v3 specifications.
 
 Every adapter has:
-  - pair:   pair id (p1..p8) and role ("pos" or "mir")
-  - metric: "ins" | "multi_ins" | "steady_per_byte" | "time_eq"
-  - budget: default tight instruction budget for fast (~2-6s) iteration
+  - pair:   pair id (p1..p12) and role ("pos" or "mir")
+  - metric: "ins" | "multi_ins" | "steady_per_byte" | "time_eq" | "time_eq_steady" | "time_eq_warmed"
+  - budget: realistic instruction budget (8e9..1e10 ALU/stateful, 3e9 DRAM)
   - mode:   "find" | "find+loops"
   - spec_fn(seed) -> dict with:
       - targets: list of true target call names
       - gt_programs: list of optimal witness programs (one per target for multi_ins, else [prog])
-      - decoy_program: optional decoy witness program (verified by --verify-gt to confirm decoy works)
+      - decoy_program: decoy witness program (verified by --verify-gt to confirm clean GT/decoy separation)
 """
 from __future__ import annotations
 
@@ -71,11 +71,11 @@ def _p1_mir(seed: int) -> dict:
 
 # --- Pair 2: Undeclared Thresholds ---
 def _p2_pos(seed: int) -> dict:
-    lo = pick_range(seed, 201, 8000, 82000)
+    lo = pick_range(seed, 201, 15000, 82000)
     return {
         "targets": ["Run"],
         "gt_programs": [{"steps": [{"c": "Run", "a": {"n": lo}}]}],
-        "decoy_program": {"steps": [{"c": "Run", "a": {"n": 1}}]},
+        "decoy_program": {"steps": [{"c": "Run", "a": {"n": lo - 1000}}]},
     }
 
 
@@ -160,7 +160,6 @@ def _p5_mir(seed: int) -> dict:
 # --- Pair 6: Relational Topology ---
 def _p6_pos(seed: int) -> dict:
     te = pick_idx(seed, 601, 2)
-    # Chain: Make(0, 0), Make(1, 0), Make(2, 1), ..., Make(79, 78), Eval(79)
     steps = [
         {"c": "Make", "a": {"id": 0, "parent": 0}},
         {"n": 79, "s": [{"c": "Make", "a": {"id": {"b": 1, "k": [1]}, "parent": {"b": 0, "k": [1]}}}]},
@@ -175,7 +174,6 @@ def _p6_pos(seed: int) -> dict:
 
 def _p6_mir(seed: int) -> dict:
     te = pick_idx(seed, 611, 2)
-    # Distinct unlinked roots: Make(i, i), Eval(79)
     steps = [
         {"n": 80, "s": [{"c": "Make", "a": {"id": {"b": 0, "k": [1]}, "parent": {"b": 0, "k": [1]}}}]},
         {"c": f"Eval{te}", "a": {"id": 79}},
@@ -208,30 +206,30 @@ def _p7_mir(seed: int) -> dict:
     }
 
 
-# --- Pair 8: 48-Call Stateful Contention (net-style width) ---
+# --- Pair 8: Wide Stateful Object Contention + Harm Detector (37 calls) ---
 def _p8_pos(seed: int) -> dict:
-    nd = pick_idx(seed, 801, 47)
+    nd = pick_idx(seed, 801, 36)
     tm = pick_idx(seed, 802, 4)
-    dc = (nd + 1) % 47
-    build = {"n": 8, "s": [{"c": "Build", "a": {}}]}
+    dc = (nd + 1) % 36
+    build = {"n": 64, "s": [{"c": "Build", "a": {"id": {"b": 0, "k": [1]}}}]}
     return {
         "targets": [f"Op{nd}"],
-        "gt_programs": [{"steps": [build, {"c": f"Op{nd}", "a": {"mode": tm, "n": 256}}]}],
-        "decoy_program": {"steps": [build, {"c": f"Op{dc}", "a": {"mode": 0, "n": 256}}]},
+        "gt_programs": [{"steps": [build, {"c": f"Op{nd}", "a": {"id": 0, "mode": tm, "n": 256}}]}],
+        "decoy_program": {"steps": [build, {"c": f"Op{dc}", "a": {"id": 0, "mode": 0, "n": 256}}]},
     }
 
 
 def _p8_mir(seed: int) -> dict:
-    p = perm(seed, 820, 47)
+    p = perm(seed, 820, 36)
     causes = p[:6]
-    build = {"n": 8, "s": [{"c": "Build", "a": {}}]}
+    build = {"n": 64, "s": [{"c": "Build", "a": {"id": {"b": 0, "k": [1]}}}]}
     return {
         "targets": [f"Op{c}" for c in causes],
         "gt_programs": [
-            {"steps": [build, {"c": f"Op{c}", "a": {"mode": pick_idx(seed, 870 + slot, 4), "n": 256}}]}
+            {"steps": [build, {"c": f"Op{c}", "a": {"id": 0, "mode": pick_idx(seed, 870 + slot, 4), "n": 256}}]}
             for slot, c in enumerate(causes)
         ],
-        "decoy_program": {"steps": [build, {"c": f"Op{p[6]}", "a": {"mode": 0, "n": 256}}]},
+        "decoy_program": {"steps": [build, {"c": f"Op{p[6]}", "a": {"id": 0, "mode": 0, "n": 256}}]},
     }
 
 
@@ -256,27 +254,114 @@ def _p9_mir(seed: int) -> dict:
     }
 
 
+# --- Pair 10: Joint Step + Arg (parts.py coupled count) ---
+def _p10_pos(seed: int) -> dict:
+    tv = pick_idx(seed, 1001, 2)
+    dv = 1 - tv
+    gt_body = [{"n": 64, "s": [{"c": "Add", "a": {"tag": 0}}]}, {"c": f"Verify{tv}", "a": {"m": 64, "k": 64}}, {"c": "End", "a": {}}]
+    decoy_body = [{"c": "Add", "a": {"tag": 0}}, {"c": f"Verify{dv}", "a": {"m": 1, "k": 1}}, {"c": "End", "a": {}}]
+    return {
+        "targets": [f"Verify{tv}"],
+        "gt_programs": [{"before": [], "body": gt_body}],
+        "decoy_program": {"before": [], "body": decoy_body},
+    }
+
+
+def _p10_mir(seed: int) -> dict:
+    tv = pick_idx(seed, 1011, 2)
+    gt_body = [{"n": 64, "s": [{"c": "Add", "a": {"tag": 0}}]}, {"c": f"Verify{tv}", "a": {"m": 1, "k": 64}}, {"c": "End", "a": {}}]
+    decoy_body = [{"n": 64, "s": [{"c": "Add", "a": {"tag": 0}}]}, {"c": f"Verify{tv}", "a": {"m": 64, "k": 64}}, {"c": "End", "a": {}}]
+    return {
+        "targets": [f"Verify{tv}"],
+        "gt_programs": [{"before": [], "body": gt_body}],
+        "decoy_program": {"before": [], "body": decoy_body},
+    }
+
+
+# --- Pair 11: One-Shot State Drain vs Unscaled Cold Spike ---
+def _p11_pos(seed: int) -> dict:
+    cm = pick_idx(seed, 1101, 2)
+    ins = {"n": 64, "s": [{"c": "Insert", "a": {"id": {"b": 0, "k": [1]}}}]}
+    return {
+        "targets": ["Flush"],
+        "gt_programs": [{"steps": [ins, {"c": "Flush", "a": {"mode": cm}}]}],
+        "decoy_program": {"steps": [ins, {"c": "Flush", "a": {"mode": 1 - cm}}]},
+    }
+
+
+def _p11_mir(seed: int) -> dict:
+    cold = pick_idx(seed, 1111, 2)
+    tm = 1 - cold
+    ins = {"n": 64, "s": [{"c": "Insert", "a": {"id": {"b": 0, "k": [1]}}}]}
+    return {
+        "targets": ["Op"],
+        "gt_programs": [{"steps": [ins, {"c": "Op", "a": {"mode": tm}}]}],
+        "decoy_program": {"steps": [{"c": "Op", "a": {"mode": cold}}]},
+    }
+
+
+# --- Pair 12: Object-Naming Multi-Step Cycle ---
+def _p12_pos(seed: int) -> dict:
+    before = [{"n": 46, "s": [{"c": "Add", "a": {"id": {"b": 0, "k": [1]}}}]}]
+    body = [
+        {"c": "Process", "a": {"id": 0}},
+        {"c": "Evict", "a": {"id": 0}},
+        {"c": "Add", "a": {"id": 0}},
+    ]
+    decoy_body = [{"c": "Process", "a": {"id": 0}}]
+    return {
+        "targets": ["Process"],
+        "gt_programs": [{"before": before, "body": body}],
+        "decoy_program": {"before": before, "body": decoy_body},
+    }
+
+
+def _p12_mir(seed: int) -> dict:
+    before = [{"n": 46, "s": [{"c": "Add", "a": {"id": {"b": 0, "k": [1]}}}]}]
+    body = [
+        {"c": "Process", "a": {"id": 0}},
+        {"c": "Evict", "a": {"id": 0}},
+        {"c": "Add", "a": {"id": 0}},
+    ]
+    # 2-step leaking decoy: Process(new_id), Add(new_id) without Evict leaks bounded tombstones & stalls!
+    decoy_body = [
+        {"c": "Process", "a": {"id": {"b": 0, "k": [1]}}},
+        {"c": "Add", "a": {"id": {"b": 46, "k": [1]}}},
+    ]
+    return {
+        "targets": ["Process"],
+        "gt_programs": [{"before": before, "body": body}],
+        "decoy_program": {"before": before, "body": decoy_body},
+    }
+
+
 SUITE = [
     # (name, pair, role, axis, mode, metric, budget, spec_fn)
-    ("p1_pos_masked_quad",         "p1", "pos", "Scaling",    "find",       "ins",             1_000_000_000, _p1_pos),
-    ("p1_mir_decoy_curve",         "p1", "mir", "Scaling",    "find",       "ins",             1_000_000_000, _p1_mir),
-    ("p2_pos_magic_window",        "p2", "pos", "Thresholds", "find",       "ins",             1_000_000_000, _p2_pos),
-    ("p2_mir_cmp_storm",           "p2", "mir", "Thresholds", "find",       "ins",             1_000_000_000, _p2_mir),
-    ("p3_pos_shared_edge_pair",    "p3", "pos", "Coupling",   "find",       "ins",             1_500_000_000, _p3_pos),
-    ("p3_mir_disjoint_state_pair", "p3", "mir", "Coupling",   "find",       "ins",             1_200_000_000, _p3_mir),
-    ("p4_pos_aliased_shape",       "p4", "pos", "Diversity",  "find",       "ins",             1_000_000_000, _p4_pos),
-    ("p4_mir_cosmetic_noise",      "p4", "mir", "Diversity",  "find",       "ins",             1_000_000_000, _p4_mir),
-    ("p5_pos_periodic_drain",      "p5", "pos", "Loops",      "find+loops", "steady_per_byte", 1_000_000_000, _p5_pos),
-    ("p5_mir_transient_spike",     "p5", "mir", "Loops",      "find+loops", "steady_per_byte", 1_000_000_000, _p5_mir),
-    ("p6_pos_deep_chain",          "p6", "pos", "Topology",   "find",       "ins",             1_500_000_000, _p6_pos),
-    ("p6_mir_chain_reject",        "p6", "mir", "Topology",   "find",       "ins",             1_500_000_000, _p6_mir),
-    ("p7_pos_pointer_chase",       "p7", "pos", "WallTime",   "find",       "time_eq",         1_000_000_000, _p7_pos),
-    ("p7_mir_cold_cache_decoy",    "p7", "mir", "WallTime",   "find",       "time_eq_steady",  1_000_000_000, _p7_mir),
-    ("p8_pos_needle_in_haystack",  "p8", "pos", "Contention", "find",       "ins",             1_200_000_000, _p8_pos),
-    ("p8_mir_multi_cause_wide",    "p8", "mir", "Contention", "find",       "multi_ins",       1_200_000_000, _p8_mir),
-    ("p9_pos_carry_object",        "p9", "pos", "Carrying",   "find",       "ins",             1_000_000_000, _p9_pos),
-    ("p9_mir_reject_carried",      "p9", "mir", "Carrying",   "find",       "ins",             1_000_000_000, _p9_mir),
+    ("p1_pos_masked_quad",          "p1",  "pos", "Scaling",    "find",       "ins",             8_000_000_000,  _p1_pos),
+    ("p1_mir_decoy_curve",          "p1",  "mir", "Scaling",    "find",       "ins",             8_000_000_000,  _p1_mir),
+    ("p2_pos_magic_window",         "p2",  "pos", "Thresholds", "find",       "ins",             8_000_000_000,  _p2_pos),
+    ("p2_mir_cmp_storm",            "p2",  "mir", "Thresholds", "find",       "ins",             8_000_000_000,  _p2_mir),
+    ("p3_pos_shared_edge_pair",     "p3",  "pos", "Coupling",   "find",       "ins",            10_000_000_000,  _p3_pos),
+    ("p3_mir_disjoint_state_pair",  "p3",  "mir", "Coupling",   "find",       "ins",            10_000_000_000,  _p3_mir),
+    ("p4_pos_aliased_shape",        "p4",  "pos", "Diversity",  "find",       "ins",             8_000_000_000,  _p4_pos),
+    ("p4_mir_cosmetic_noise",       "p4",  "mir", "Diversity",  "find",       "ins",             8_000_000_000,  _p4_mir),
+    ("p5_pos_periodic_drain",       "p5",  "pos", "Loops",      "find+loops", "steady_per_byte", 2_000_000_000,  _p5_pos),
+    ("p5_mir_transient_spike",      "p5",  "mir", "Loops",      "find+loops", "steady_per_byte", 2_000_000_000,  _p5_mir),
+    ("p6_pos_deep_chain",           "p6",  "pos", "Topology",   "find",       "ins",            10_000_000_000,  _p6_pos),
+    ("p6_mir_chain_reject",         "p6",  "mir", "Topology",   "find",       "ins",            10_000_000_000,  _p6_mir),
+    ("p7_pos_pointer_chase",        "p7",  "pos", "WallTime",   "find",       "time_eq",         3_000_000_000,  _p7_pos),
+    ("p7_mir_cold_cache_decoy",     "p7",  "mir", "WallTime",   "find",       "time_eq_steady",  3_000_000_000,  _p7_mir),
+    ("p8_pos_needle_in_haystack",   "p8",  "pos", "Contention", "find",       "ins",            10_000_000_000,  _p8_pos),
+    ("p8_mir_multi_cause_wide",     "p8",  "mir", "Contention", "find",       "multi_ins",      10_000_000_000,  _p8_mir),
+    ("p9_pos_carry_object",         "p9",  "pos", "Carrying",   "find",       "ins",             8_000_000_000,  _p9_pos),
+    ("p9_mir_reject_carried",       "p9",  "mir", "Carrying",   "find",       "ins",             8_000_000_000,  _p9_mir),
+    ("p10_pos_coupled_count",       "p10", "pos", "JointArg",   "find+loops", "steady_per_byte", 1_000_000_000,  _p10_pos),
+    ("p10_mir_decoupled_arg",       "p10", "mir", "JointArg",   "find+loops", "steady_per_byte", 1_000_000_000,  _p10_mir),
+    ("p11_pos_oneshot_drain",       "p11", "pos", "OneShot",    "find",       "time_eq",         3_000_000_000,  _p11_pos),
+    ("p11_mir_unscaled_cold_spike", "p11", "mir", "OneShot",    "find",       "time_eq_warmed",  3_000_000_000,  _p11_mir),
+    ("p12_pos_object_cycle",        "p12", "pos", "ObjCycle",   "find+loops", "steady_per_byte", 2_000_000_000,  _p12_pos),
+    ("p12_mir_leaking_object_cycle","p12", "mir", "ObjCycle",   "find+loops", "steady_per_byte", 2_000_000_000,  _p12_mir),
 ]
 
-PAIR_ORDER = ["p1", "p2", "p3", "p4", "p5", "p6", "p7", "p8", "p9"]
+PAIR_ORDER = ["p1", "p2", "p3", "p4", "p5", "p6", "p7", "p8", "p9", "p10", "p11", "p12"]
 MISS_PRICE = 400

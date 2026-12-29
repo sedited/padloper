@@ -10,24 +10,27 @@ __attribute__((noinline)) uint64_t run_cmp_storm(int64_t n) {
     for (int i = 0; i < 200; ++i) {
         int64_t target = patho::pick_range(220 + static_cast<uint64_t>(i), 2, 511);
         if (n == target) {
-            for (int k = 0; k < 400; ++k) s = s * 1315423911ULL + uint64_t(k + i);
+            for (int k = 0; k < 400; ++k) {
+                PATHO_MIX8(s, k + i);
+            }
         }
         if (n >= target && n <= target + 2) {
             s ^= uint64_t(target) * 31ULL;
         }
     }
-    for (int k = 0; k < 800; ++k) s += (s >> 5) ^ uint64_t(k);
+    for (int k = 0; k < 1000; ++k) {
+        PATHO_MIX8(s, k);
+    }
     sink = s;
     return s;
 }
 
 __attribute__((noinline)) uint64_t run_smooth_quad(int64_t n) {
     uint64_t s = sink;
-    for (int64_t i = 0; i < n; ++i) {
-        for (int64_t j = 0; j < n; ++j) {
-            s += (s >> 3) ^ uint64_t(i * 31 + j);
-            s ^= (s << 5) + uint64_t(i + j);
-        }
+    // At n=512: ~3.15M units * ~50 ins ≈ 1.57e8 ins
+    const int64_t total = n * n * 12;
+    for (int64_t i = 0; i < total; ++i) {
+        PATHO_MIX8(s, i * 31 + n);
     }
     sink = s;
     return s;

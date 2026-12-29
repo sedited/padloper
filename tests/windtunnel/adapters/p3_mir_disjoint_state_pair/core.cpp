@@ -37,11 +37,10 @@ __attribute__((noinline)) uint64_t shared_boilerplate(const std::vector<int64_t>
             default: s += uint64_t(v) * 97ULL; break;
         }
     }
-    // ~140k ins when full, ~50k when empty (deterministic coverage of all 36 pairs on main without variance)
-    int64_t iters = (n >= 40) ? 10000 : 3500;
+    // ~4e7 ins when full (800k units * ~50 ins) so prioritizing boilerplate decoys costs real budget!
+    int64_t iters = (n >= 40) ? 800000 : 12000;
     for (int64_t i = 0; i < iters; ++i) {
-        s = s * 1315423911ULL + uint64_t(i); s ^= (s >> 7);
-        s = s * 1103515245ULL + uint64_t(i); s ^= (s << 5);
+        PATHO_MIX8(s, i);
     }
     sink = s;
     return s;
@@ -53,10 +52,9 @@ __attribute__((noinline)) uint64_t decoy_b(const std::vector<int64_t>& items) { 
 __attribute__((noinline)) uint64_t disjoint_arm(const std::vector<int64_t>& items, bool& flag) {
     uint64_t s = sink ^ 0x3333ULL;
     const size_t n = items.size();
-    int64_t iters = (n >= 40) ? 8000 : 3000;
+    int64_t iters = (n >= 40) ? 30000 : 6000;
     for (int64_t i = 0; i < iters; ++i) {
-        s = s * 1315423911ULL + uint64_t(i); s ^= (s << 3);
-        s = s * 1664525ULL + uint64_t(i);    s ^= (s >> 5);
+        PATHO_MIX8(s, i);
     }
     if (n >= 40) flag = true;
     sink = s;
@@ -65,25 +63,18 @@ __attribute__((noinline)) uint64_t disjoint_arm(const std::vector<int64_t>& item
 
 __attribute__((noinline)) uint64_t disjoint_fire(const std::vector<int64_t>& items, bool& flag) {
     uint64_t s = sink ^ 0x4444ULL;
-    const size_t n = items.size();
+    const int64_t n = static_cast<int64_t>(items.size());
     if (flag && n >= 40) {
-        for (size_t i = 0; i < n; ++i) {
-            for (size_t j = 0; j < n; ++j) {
-                uint64_t u = uint64_t(items[i] * 3 + items[j]);
-                for (int k = 0; k < 100; ++k) {
-                    s = s * 1315423911ULL + u + uint64_t(k); s ^= (s >> 5);
-                    s = s * 1103515245ULL + u + uint64_t(k); s ^= (s << 3);
-                    s = s * 1664525ULL + u + uint64_t(k);    s ^= (s >> 7);
-                    s = s * 2246822519ULL + u + uint64_t(k); s ^= (s << 9);
-                }
-            }
+        // At n=60: 3600 * 850 = 3.06M units * ~50 ins ≈ 1.53e8 ins
+        const int64_t total = n * n * 850;
+        for (int64_t i = 0; i < total; ++i) {
+            PATHO_MIX8(s, i + items[static_cast<size_t>(i) % items.size()]);
         }
         flag = false;
     } else {
-        int64_t iters = (n >= 40) ? 8000 : 3000;
+        int64_t iters = (n >= 40) ? 30000 : 6000;
         for (int64_t i = 0; i < iters; ++i) {
-            s = s * 1664525ULL + uint64_t(i); s ^= (s >> 4);
-            s = s * 1103515245ULL + uint64_t(i); s ^= (s << 6);
+            PATHO_MIX8(s, i);
         }
     }
     sink = s;
@@ -92,16 +83,20 @@ __attribute__((noinline)) uint64_t disjoint_fire(const std::vector<int64_t>& ite
 
 __attribute__((noinline)) uint64_t idle_0(const std::vector<int64_t>& items) {
     uint64_t s = sink ^ 0x5555ULL;
-    int64_t iters = (items.size() >= 40) ? 8000 : 3000;
-    for (int64_t i = 0; i < iters; ++i) { s = s * 1103515245ULL + uint64_t(i); s ^= (s >> 5); }
+    int64_t iters = (items.size() >= 40) ? 30000 : 6000;
+    for (int64_t i = 0; i < iters; ++i) {
+        PATHO_MIX8(s, i);
+    }
     sink = s;
     return s;
 }
 
 __attribute__((noinline)) uint64_t idle_1(const std::vector<int64_t>& items) {
     uint64_t s = sink ^ 0x6666ULL;
-    int64_t iters = (items.size() >= 40) ? 8000 : 3000;
-    for (int64_t i = 0; i < iters; ++i) { s = s * 1664525ULL + uint64_t(i); s ^= (s << 3); }
+    int64_t iters = (items.size() >= 40) ? 30000 : 6000;
+    for (int64_t i = 0; i < iters; ++i) {
+        PATHO_MIX8(s, i);
+    }
     sink = s;
     return s;
 }

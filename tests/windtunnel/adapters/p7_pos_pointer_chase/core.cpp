@@ -5,8 +5,6 @@
 namespace p7p {
 static volatile uint64_t sink = 1;
 
-// 64 MiB read-only pointer-chase table (1M cache lines of 64 bytes -> exceeds L2 & 32 MiB L3 slice).
-// Built once before measurement and shared via CoW across forked workers.
 struct Line {
     uint32_t next;
     uint32_t pad[15];
@@ -39,22 +37,27 @@ void warmup_init() { (void)table(); }
 __attribute__((noinline)) uint64_t run_pointer_chase(int64_t n, uint32_t& cursor) {
     const auto& t = table();
     uint32_t idx = cursor & (LINES - 1);
-    const int64_t hops = n * 300;
+    // At n=256: 358,400 hops (~1.5e8 miss_eq) + ~1.5e7 ALU -> ~1.65e8 time_eq, ~1.7e7 ins (fast 4-6s at 3e9!)
+    const int64_t hops = n * 1400;
     for (int64_t i = 0; i < hops; ++i) {
         idx = t[idx].next;
     }
     cursor = idx;
-    sink ^= idx;
-    return idx;
+    uint64_t s = sink ^ idx;
+    const int64_t alu = n * 1000;
+    for (int64_t i = 0; i < alu; ++i) {
+        PATHO_MIX8(s, i);
+    }
+    sink = s;
+    return s;
 }
 
 __attribute__((noinline)) uint64_t run_alu_decoy(int64_t n) {
-    // High instruction count (~2.2M ins at n=256), ZERO cache misses!
+    // Higher instruction count (~3.0e7 ins at n=256 > 1.7e7 chase ins), ZERO cache misses (~18% time_eq)!
     uint64_t s = sink;
-    const int64_t iters = n * 2100;
+    const int64_t iters = n * 2000;
     for (int64_t i = 0; i < iters; ++i) {
-        s = s * 1315423911ULL + uint64_t(i);
-        s ^= (s >> 7) + uint64_t(i * 3);
+        PATHO_MIX8(s, i);
     }
     sink = s;
     return s;

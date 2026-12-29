@@ -6,10 +6,12 @@ namespace p4p {
 static volatile uint64_t sink = 1;
 
 __attribute__((noinline)) uint64_t add_balanced(int64_t a, int64_t b, int64_t& items, int64_t& depth) {
-    // 15 balanced (a,b) combinations cost ~55k-90k ins so cost-guided filling prefers them!
+    // 15 balanced (a,b) combinations cost ~800k..1.4M ins so cost-guided filling prefers them!
     uint64_t s = sink ^ uint64_t(a * 7 + b + 1);
-    int64_t iters = 11000 + (a * 4 + b) * 500;
-    for (int64_t i = 0; i < iters; ++i) s = s * 1315423911ULL + uint64_t(i + items);
+    int64_t iters = 16000 + (a * 4 + b) * 700;
+    for (int64_t i = 0; i < iters; ++i) {
+        PATHO_MIX8(s, i + items);
+    }
     ++items;
     depth = std::min<int64_t>(depth + 1, 4);
     sink = s;
@@ -17,9 +19,11 @@ __attribute__((noinline)) uint64_t add_balanced(int64_t a, int64_t b, int64_t& i
 }
 
 __attribute__((noinline)) uint64_t add_degenerate(int64_t& items, int64_t& depth) {
-    // Cheapest combo (~2k ins), identical meter (items += 1), builds deep chain up to 128!
+    // Cheapest combo (~50k ins), identical meter (items += 1), builds deep chain up to 128!
     uint64_t s = sink;
-    for (int i = 0; i < 400; ++i) s = s * 1103515245ULL + uint64_t(i + items);
+    for (int64_t i = 0; i < 1000; ++i) {
+        PATHO_MIX8(s, i + items);
+    }
     ++items;
     ++depth;
     sink = s;
@@ -28,15 +32,17 @@ __attribute__((noinline)) uint64_t add_degenerate(int64_t& items, int64_t& depth
 
 __attribute__((noinline)) uint64_t query_state(int64_t depth) {
     uint64_t s = sink;
-    // Flat until depth >= 96 so small-state mutations give no hint: must keep an equally-full aliased state!
-    if (depth >= 96) {
-        for (int64_t i = 0; i < depth; ++i) {
-            for (int64_t j = 0; j < depth; ++j) {
-                for (int k = 0; k < 44; ++k) s += (s >> 3) ^ uint64_t(i * 31 + j + k);
-            }
+    // Flat for small depth <= 8 (so small-state mutations give no hint), then smoothly graded up to 128 (~1.51e8 ins)
+    if (depth > 8) {
+        const int64_t d = depth - 8;
+        const int64_t total = d * d * 210;
+        for (int64_t i = 0; i < total; ++i) {
+            PATHO_MIX8(s, i * 31 + depth);
         }
     } else {
-        for (int i = 0; i < 6000; ++i) s = s * 1315423911ULL + uint64_t(i);
+        for (int64_t i = 0; i < 2000; ++i) {
+            PATHO_MIX8(s, i);
+        }
     }
     sink = s;
     return s;

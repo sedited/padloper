@@ -1,26 +1,29 @@
-# Padloper Paired Wind-Tunnel
+# Padloper Paired Wind-Tunnel v3
 
-A fast (~20s) positive-vs-mirror benchmark suite for iterating on `padloper` search algorithms without overfitting to toy cases.
+A fast positive-vs-mirror benchmark suite at realistic proportions (`GT ≈ 1.5e8–2.2e8 > CAUSE_COST = 1e8`, `budget = 8e9–1e10` ALU/stateful, `3e9` DRAM) for iterating on `padloper` search algorithms without overfitting to toy cases.
 
 ## Design
-- **9 Positive ↔ Mirror pairs (`18` adapters):** each positive pathology is paired with a mirror image that looks identical on surface signals (small-$n$ slope, `cmp` guards, boilerplate edge overlap, cosmetic state jitter, transient loop spikes, chain fast-fail, one-shot cold cache misses, wide multi-cause contention, or rejected carried objects) so blunt heuristics trigger an `OVERFIT ALERT (pos↑ mir↓)`.
-- **Zero-recompile instance rotation (`PADLOPER_PATHO_SEED`):** adapters read `PADLOPER_PATHO_SEED` at runtime to randomize target call indices, modes, threshold windows, and permutations. Iterate on dev seeds `1, 2`; verify on unseen seeds `101, 102`.
-- **Independent verification:** every returned program/loop is independently replayed on the compiled `worker` binary (20-round steady replay for loops; steady 2nd-call `ins + 400*l2` replay for wall time).
+- **12 Positive ↔ Mirror pairs (`24` adapters):** each positive pathology is paired with a mirror image that looks identical on surface signals (`p1` Scaling, `p2` Thresholds, `p3` Coupling, `p4` Diversity, `p5` Loops, `p6` Topology, `p7` WallTime, `p8` Wide Contention + Harm Detector, `p9` Carrying, `p10` Joint Step + Arg, `p11` One-Shot State Drain vs Cold Spike, `p12` Object-Naming Multi-Step Cycle) so blunt heuristics trigger an `OVERFIT ALERT (pos↑ mir↓)`.
+- **Zero-recompile instance rotation (`PADLOPER_PATHO_SEED`):** adapters read `PADLOPER_PATHO_SEED` at runtime to randomize target call indices, modes, threshold windows, and permutations. The runner defaults to 8 seeds (`[1, 2, 3, 4, 101, 102, 103, 104]`); pass `--seeds ...` to override or `--pairs ...` to filter pairs.
+- **Independent verification & spread-aware comparison:** every returned program/loop is independently replayed on the compiled `worker` binary (20-round steady replay rejecting skipped rounds for loops; single/steady/warmed `ins + 400*l2` replay for wall time). `--compare` drops single overall averages and classifies each adapter via `mean ± sd` and `median` (`|Δmean| >= max(5.0, 1.5 * combined_se)` and `|Δmedian| >= 5.0`) into `Better / Worse / No difference` plus `OVERFIT ALERT (pos↑ mir↓)`.
 
 ## Usage
 ```sh
-# Run via justfile (dev seeds 1 2):
-just windtunnel --out baseline.json
+# Run all 12 pairs × 8 seeds (24 adapters × 8 seeds):
+just windtunnel
 
-# Unseen validation seeds (zero recompile):
-just windtunnel --seeds 101 102 --out val.json
+# Run a single pair × 8 seeds:
+just windtunnel --pairs p8
+
+# Verify all 192 GT witnesses (24 adapters × 8 seeds):
+python3 tests/windtunnel/run.py --verify-gt --parallel 16 --jobs 1
+
+# Run full 8-seed benchmark and save JSON report:
+python3 tests/windtunnel/run.py --parallel 16 --jobs 1 --out baseline.json
 
 # Compare two commits/worktrees using the exact same suite version:
-python3 tests/windtunnel/run.py --padloper /path/to/other-worktree --seeds 1 2 --parallel 9 --jobs 2 --out cand.json
+python3 tests/windtunnel/run.py --padloper /path/to/other-worktree --parallel 16 --jobs 1 --out cand.json
 python3 tests/windtunnel/run.py --compare tests/windtunnel/results/baseline.json tests/windtunnel/results/cand.json
-
-# Verify all empirical GT vs decoy gaps:
-python3 tests/windtunnel/run.py --verify-gt --seeds 1 2 101 102
 ```
 
 *Boundary:* passing the wind-tunnel filters out regressions and heuristic hacks quickly; changes still need to prove themselves on real targets.

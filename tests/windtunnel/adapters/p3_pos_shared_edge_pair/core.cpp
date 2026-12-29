@@ -33,17 +33,13 @@ __attribute__((noinline)) uint64_t shared_index_walk(const std::vector<int64_t>&
     return s;
 }
 
-// Seed-varied heavy base cost (~1.4e7 .. 3.2e7 ins when full) so it doesn't hug one inner constant.
+// Seed-varied heavy base cost (~2.0e7 .. 3.5e7 ins when full)
 __attribute__((noinline)) uint64_t heavy_base_spin(size_t n, uint64_t salt) {
     uint64_t s = sink ^ salt;
-    const int64_t full_iters = patho::pick_range(305, 520000, 1100000);
-    int64_t iters = (n >= 40) ? full_iters : 60000;
+    const int64_t full_iters = patho::pick_range(305, 400000, 700000);
+    int64_t iters = (n >= 40) ? full_iters : 20000;
     for (int64_t i = 0; i < iters; ++i) {
-        uint64_t u = uint64_t(i);
-        s = s * 1315423911ULL + u; s ^= (s >> 7) + u;
-        s = s * 1103515245ULL + u; s ^= (s << 5) + u;
-        s = s * 1664525ULL + u;    s ^= (s >> 3) + u;
-        s = s * 2246822519ULL + u; s ^= (s << 9) + u;
+        PATHO_MIX8(s, i);
     }
     sink = s;
     return s;
@@ -65,17 +61,11 @@ __attribute__((noinline)) uint64_t do_recompute(const std::vector<int64_t>& item
     uint64_t s = shared_index_walk(items);
     s ^= heavy_base_spin(items.size(), 808);
     if (dirty && items.size() >= 40) {
-        const size_t n = items.size();
-        for (size_t i = 0; i < n; ++i) {
-            for (size_t j = 0; j < n; ++j) {
-                uint64_t u = uint64_t(items[i] + items[j]);
-                for (int k = 0; k < 620; ++k) {
-                    s = s * 1315423911ULL + u + uint64_t(k); s ^= (s >> 7);
-                    s = s * 1103515245ULL + u + uint64_t(k); s ^= (s << 5);
-                    s = s * 1664525ULL + u + uint64_t(k);    s ^= (s >> 3);
-                    s = s * 2246822519ULL + u + uint64_t(k); s ^= (s << 9);
-                }
-            }
+        const int64_t n = static_cast<int64_t>(items.size());
+        // At n=60: 3600 * 800 = 2.88M units * ~50 ins ≈ 1.44e8 + base (~1.7e8 total)
+        const int64_t total = n * n * 800;
+        for (int64_t i = 0; i < total; ++i) {
+            PATHO_MIX8(s, i + items[static_cast<size_t>(i) % items.size()]);
         }
         dirty = false;
     }

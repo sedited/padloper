@@ -29,16 +29,17 @@ __attribute__((noinline)) int64_t Graph::eval(int which, int64_t id) const {
     const int true_eval = patho::pick_idx(611, 2);
     uint64_t s = sink;
     if (which != true_eval) {
-        for (int i = 0; i < 400; ++i) s = s * 1315423911ULL + uint64_t(i);
+        for (int64_t i = 0; i < 400; ++i) {
+            PATHO_MIX8(s, i);
+        }
         sink = s;
         return 1;
     }
-    // Pairwise scan over all distinct unlinked roots (~3.2M ins at 80 roots)
+    // Pairwise scan over all distinct unlinked roots (~1.50e8 ins at 80 roots)
     const int64_t n = static_cast<int64_t>(roots.size());
-    for (int64_t i = 0; i < n; ++i) {
-        for (int64_t j = 0; j < n; ++j) {
-            for (int k = 0; k < 100; ++k) s += (s >> 3) ^ uint64_t(roots[i] * 31 + roots[j] + k);
-        }
+    const int64_t total = n * n * 470;
+    for (int64_t i = 0; i < total; ++i) {
+        PATHO_MIX8(s, i * 31 + roots[static_cast<size_t>(i) % roots.size()]);
     }
     sink = s;
     return n;

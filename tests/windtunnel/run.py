@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""Fast Paired Positive-vs-Mirror Wind-Tunnel Runner for padloper.
+"""Fast Paired Positive-vs-Mirror Wind-Tunnel v3 Runner for padloper.
 
 Usage examples:
-  # Build adapters (only recompiles when adapter or worker/ changes) & verify ground truths:
-  python3 tests/windtunnel/run.py --verify-gt --seeds 1 2 101 102
+  # Build adapters (only recompiles when adapter or worker/ changes) & verify all 192 GT witnesses:
+  python3 tests/windtunnel/run.py --verify-gt
 
-  # Run full 9-pair (18-adapter) dev check (~17-25s in parallel):
-  python3 tests/windtunnel/run.py --seeds 1 2 --parallel 9 --jobs 2 --out baseline.json
+  # Run full 8-seed benchmark across all 12 pairs (24 adapters):
+  python3 tests/windtunnel/run.py --parallel 16 --jobs 1 --out baseline.json
 
-  # Check unseen validation seeds (zero recompile):
-  python3 tests/windtunnel/run.py --seeds 101 102 --parallel 9 --jobs 2 --out val.json
+  # Run a subset of pairs (8 seeds each):
+  python3 tests/windtunnel/run.py --pairs p8 --parallel 16 --jobs 1
 
-  # Compare another checkout/worktree with automatic Overfit Alerts:
-  python3 tests/windtunnel/run.py --padloper /path/to/other-worktree --seeds 1 2 --parallel 9 --jobs 2 --out cand.json
+  # Compare two commits/worktrees with spread-aware classification & Overfit Alerts:
+  python3 tests/windtunnel/run.py --padloper /path/to/other-worktree --parallel 16 --jobs 1 --out cand.json
   python3 tests/windtunnel/run.py --compare tests/windtunnel/results/baseline.json tests/windtunnel/results/cand.json
 """
 from __future__ import annotations
@@ -21,6 +21,7 @@ import argparse
 import concurrent.futures
 import hashlib
 import json
+import math
 import os
 import statistics
 import subprocess
@@ -32,6 +33,9 @@ from pathlib import Path
 WT = Path(__file__).resolve().parent
 sys.path.insert(0, str(WT))
 import spec  # noqa: E402
+
+DEFAULT_SEEDS = [1, 2, 3, 4, 101, 102, 103, 104]
+TIMED_METRICS = ("time_eq", "time_eq_steady", "time_eq_warmed")
 
 
 def worker_tag(padloper_dir: Path) -> str:
@@ -62,6 +66,19 @@ def run_worker_json(worker_bin: Path, payload: dict, patho_seed: int, timeout: i
         return {"ok": False, "err": f"bad json: {p.stdout[:120]}"}
 
 
+def _last_leaf(step: dict) -> dict | None:
+    if "c" in step:
+        return {"c": step["c"], "a": step.get("a", {})}
+    sub = step.get("s", [])
+    return _last_leaf(sub[-1]) if sub else None
+
+
+def _step_has_call(step: dict, call_name: str) -> bool:
+    if "c" in step:
+        return step["c"] == call_name
+    return any(_step_has_call(x, call_name) for x in step.get("s", []))
+
+
 def eval_program_on_worker(worker_bin: Path, prog: dict, metric: str, target_call: str, patho_seed: int) -> float:
     """Independently score a candidate or GT program directly on the compiled worker binary."""
     if not prog:
@@ -79,7 +96,6 @@ def eval_program_on_worker(worker_bin: Path, prog: dict, metric: str, target_cal
         return float(c.get("max", 0)) if c else 0.0
 
     if metric == "steady_per_byte":
-        # Accept either {"before": [...], "body": [...]} (GT) or padloper program {"steps": [...], "loop": {...}}
         if "before" in prog and "body" in prog:
             before, body = prog["before"], prog["body"]
         else:
@@ -91,8 +107,10 @@ def eval_program_on_worker(worker_bin: Path, prog: dict, metric: str, target_cal
             before, body = steps[:fr], steps[fr : to + 1]
         if not body:
             return 0.0
-        # Replay 10 warmup rounds + 10 steady rounds; score ONLY rounds 10..19!
-        replay_steps = [*before, {"n": 10, "s": body}, {"n": 10, "s": body}]
+        # Replay 15 warmup rounds + 10 steady rounds (clears transient fuel & bounded leaks);
+        # score ONLY steady rounds 15..24! Excess refill skips (e.g. Fill/Ctrl at meter max)
+        # are valid in padloper loops and incur 0 sent bytes; stalled/leaking loops drop to ~0 ins.
+        replay_steps = [*before, {"n": 15, "s": body}, {"n": 10, "s": body}]
         req = {"seed": 0, "steps": replay_steps}
         ans = run_worker_json(worker_bin, req, patho_seed)
         if not ans.get("ok"):
@@ -101,21 +119,44 @@ def eval_program_on_worker(worker_bin: Path, prog: dict, metric: str, target_cal
         if len(st) < 2:
             return 0.0
         steady = st[-1]
-        if steady.get("calls", 0) == 0 or steady.get("sent", 0) <= 0:
-            return 0.0
-        # Penalize broken/stalled loops where calls were skipped in steady rounds
-        if steady.get("skipped", 0) > 0 and steady.get("ins", 0) < 50_000:
+        if steady.get("calls", 0) == 0 or steady.get("sent", 0) <= 0 or steady.get("ins", 0) < 10_000:
             return 0.0
         return float(steady["ins"]) / float(steady["sent"])
 
-    if metric in ("time_eq", "time_eq_steady"):
+    if metric in TIMED_METRICS:
         steps = list(prog.get("steps", []))
         if not steps:
             return 0.0
+        if metric == "time_eq":
+            req = {"seed": 0, "steps": steps}
+            ans = run_worker_json(worker_bin, req, patho_seed)
+            if not ans.get("ok"):
+                return 0.0
+            st = ans.get("steps", [])
+            best = 0.0
+            for step_def, s in zip(steps, st):
+                if s.get("calls", 0) <= 0:
+                    continue
+                if target_call != "*" and not _step_has_call(step_def, target_call):
+                    continue
+                n_calls = max(1, int(s.get("calls", 1)))
+                val = (float(s.get("ins", 0)) + spec.MISS_PRICE * float(s.get("l2", 0))) / n_calls
+                if val > best:
+                    best = val
+            return best
+
+        # Locate the peak target_call step (usually the last matching step)
+        tgt_idxs = [i for i, st_d in enumerate(steps) if target_call == "*" or _step_has_call(st_d, target_call)]
+        peak_idx = tgt_idxs[-1] if tgt_idxs else len(steps) - 1
+        prefix = steps[: peak_idx + 1]
         if metric == "time_eq_steady":
-            # Append a second copy of the final step so one-shot cold-cache spikes expose themselves!
-            steps = [*steps, steps[-1]]
-        req = {"seed": 0, "steps": steps}
+            # Append a 2nd copy of the target step so one-shot cold-cache spikes expose themselves
+            run_steps = [*prefix, prefix[-1]]
+        else:  # time_eq_warmed
+            # Prepend the target call once at empty state (items=0) so state-independent cold-init spikes drop to 0
+            warm = _last_leaf(prefix[-1])
+            run_steps = [warm, *prefix] if warm else prefix
+        req = {"seed": 0, "steps": run_steps}
         ans = run_worker_json(worker_bin, req, patho_seed)
         if not ans.get("ok"):
             return 0.0
@@ -123,10 +164,8 @@ def eval_program_on_worker(worker_bin: Path, prog: dict, metric: str, target_cal
         if not st:
             return 0.0
         last = st[-1]
-        # Only credit if the final step actually executed target_call without skipping
         if last.get("calls", 0) == 0:
             return 0.0
-        # Divide by calls in case step had n > 1
         n_calls = max(1, int(last.get("calls", 1)))
         ins = float(last.get("ins", 0)) / n_calls
         l2 = float(last.get("l2", 0)) / n_calls
@@ -141,7 +180,6 @@ def build_adapters(padloper_dir: Path, out_root: Path, names: list[str], jobs: i
 
     def _one(name: str) -> tuple[str, bool, str]:
         target_out = out_root / name
-        # Fast check via --ask so unchanged builds cost ~10ms
         ask = subprocess.run(
             ["bash", str(build_sh), "--ask", name, "", str(target_out)],
             cwd=WT, capture_output=True, text=True,
@@ -197,12 +235,16 @@ def verify_ground_truths(out_root: Path, entries: list, seeds: list[int]) -> dic
             rec = cache[key]
             gt_min = min(rec["gt"]) if rec["gt"] else 0.0
             ratio = gt_min / max(1.0, rec["decoy"])
-            flag = "OK" if (gt_min > 50_000 or (metric == "steady_per_byte" and gt_min > 3_000)) and gt_min > rec["decoy"] * 1.8 else "WARN"
+            if metric == "steady_per_byte":
+                ok_gt = gt_min > 5_000
+            else:
+                ok_gt = gt_min > 100_000_000
+            flag = "OK" if ok_gt and gt_min > rec["decoy"] * 1.8 else "WARN"
             if flag != "OK":
                 ok_all = False
             print(
-                f"  [{flag:4s}] {name:28s} seed={s:<3d} metric={metric:15s} "
-                f"GT={gt_min:>11,.1f}  decoy={rec['decoy']:>10,.1f}  gap={ratio:5.1f}x  targets={rec['targets']}",
+                f"  [{flag:4s}] {name:30s} seed={s:<3d} metric={metric:15s} "
+                f"GT={gt_min:>13,.1f}  decoy={rec['decoy']:>12,.1f}  gap={ratio:6.1f}x  targets={rec['targets']}",
                 flush=True,
             )
     if changed:
@@ -236,7 +278,6 @@ def run_one(
     with tempfile.TemporaryDirectory(prefix=f"wt_{name}_") as td:
         td_path = Path(td)
         find_out = td_path / "find.json"
-        # Use --untimed except on WallTime adapters so non-time runs stay ultra fast
         find_cmd = [
             *prefix, sys.executable, "-B", str(search_dir / "find.py"),
             name, "--adapter", str(adapter_out),
@@ -245,20 +286,19 @@ def run_one(
             "--jobs", str(jobs),
             "--out", str(find_out),
         ]
-        if metric not in ("time_eq", "time_eq_steady"):
+        if metric not in TIMED_METRICS:
             find_cmd.append("--untimed")
 
         rc_find = -1
         err_msg = ""
         try:
-            p = subprocess.run(find_cmd, cwd=WT, env=env, capture_output=True, text=True, timeout=120)
+            p = subprocess.run(find_cmd, cwd=WT, env=env, capture_output=True, text=True, timeout=180)
             rc_find = p.returncode
             if rc_find != 0:
                 err_msg = (p.stderr or p.stdout)[-250:]
         except subprocess.TimeoutExpired:
             err_msg = "find timeout"
 
-        # Score returned result(s) independently on worker
         score_raw = 0.0
         pct = 0.0
         per_target_pcts = []
@@ -269,14 +309,13 @@ def run_one(
             results = data.get("results", [])
 
             def best_prog_for(tgt: str) -> dict | None:
-                # Prefer highest estimated time (if present) for WallTime, else highest claim
-                want_targets = (f"call:{tgt}", f"time:{tgt}") if metric in ("time_eq", "time_eq_steady") else (f"call:{tgt}",)
+                want_targets = (f"call:{tgt}", f"time:{tgt}") if metric in TIMED_METRICS else (f"call:{tgt}",)
                 best_r = None
                 best_k = -1.0
                 for r in results:
                     if r.get("target") not in want_targets:
                         continue
-                    k = float(r.get("estimate", r.get("time_est", r.get("claim", 0)))) if metric in ("time_eq", "time_eq_steady") else float(r.get("claim", 0))
+                    k = float(r.get("estimate", r.get("time_est", r.get("claim", 0)))) if metric in TIMED_METRICS else float(r.get("claim", 0))
                     if k > best_k:
                         best_k = k
                         best_r = r
@@ -308,7 +347,7 @@ def run_one(
                 "--out", str(loops_out),
             ]
             try:
-                lp = subprocess.run(loops_cmd, cwd=WT, env=env, capture_output=True, text=True, timeout=loops_seconds + 60)
+                lp = subprocess.run(loops_cmd, cwd=WT, env=env, capture_output=True, text=True, timeout=loops_seconds + 90)
                 if lp.returncode != 0:
                     err_msg += " | loops:" + (lp.stderr or lp.stdout)[-180:]
             except subprocess.TimeoutExpired:
@@ -316,11 +355,9 @@ def run_one(
 
             if loops_out.exists():
                 rows = json.loads(loops_out.read_text())
-                # Score the top-ranked per_byte loop reported by loops.py via 20-round steady replay!
                 pb_rows = [r for r in rows if r.get("list") == "per_byte"]
                 pb_rows.sort(key=lambda r: float(r.get("per_byte", 0)), reverse=True)
                 if pb_rows:
-                    # Check top reported loop (if loops.py got fooled by a transient spike at #1, it gets punished!)
                     top_prog = pb_rows[0].get("program")
                     score_raw = eval_program_on_worker(wbin, top_prog, "steady_per_byte", info["targets"][0], patho_seed)
                     pct = min(100.0, 100.0 * score_raw / max(1.0, gt_vals[0]))
@@ -343,6 +380,15 @@ def run_one(
     }
 
 
+def _stats(vals: list[float]) -> tuple[float, float, float, float]:
+    n = len(vals)
+    mean = statistics.mean(vals) if n else 0.0
+    sd = statistics.stdev(vals) if n > 1 else 0.0
+    se = sd / math.sqrt(n) if n > 1 else 0.0
+    med = statistics.median(vals) if n else 0.0
+    return mean, sd, se, med
+
+
 def aggregate_report(runs: list[dict], padloper_dir: Path, seeds: list[int], wall_s: float) -> dict:
     by_name: dict[str, list[dict]] = {}
     for r in runs:
@@ -350,41 +396,26 @@ def aggregate_report(runs: list[dict], padloper_dir: Path, seeds: list[int], wal
 
     adapters = {}
     for name, items in by_name.items():
+        items = sorted(items, key=lambda x: x["seed"])
         pcts = [x["pct"] for x in items]
+        mean, sd, se, med = _stats(pcts)
         adapters[name] = {
             "pair": items[0]["pair"],
             "role": items[0]["role"],
             "axis": items[0]["axis"],
             "metric": items[0]["metric"],
-            "mean_pct": round(statistics.mean(pcts), 1),
+            "mean_pct": round(mean, 1),
+            "sd_pct": round(sd, 1),
+            "se_pct": round(se, 2),
+            "median_pct": round(med, 1),
             "min_pct": round(min(pcts), 1),
+            "max_pct": round(max(pcts), 1),
             "pcts": pcts,
             "raws": [x["raw"] for x in items],
             "gts": [x["gt"] for x in items],
             "mean_s": round(statistics.mean([x["time_s"] for x in items]), 2),
             "errs": [x["err"] for x in items if x["err"]],
         }
-
-    pairs = {}
-    for pid in spec.PAIR_ORDER:
-        pos = next((v for v in adapters.values() if v["pair"] == pid and v["role"] == "pos"), None)
-        mir = next((v for v in adapters.values() if v["pair"] == pid and v["role"] == "mir"), None)
-        if not pos and not mir:
-            continue
-        p_score = pos["mean_pct"] if pos else 0.0
-        m_score = mir["mean_pct"] if mir else 0.0
-        # Harmonic-ish / min-weighted joint pair score: you can't ace a pair by cheating the mirror!
-        joint = round((2 * p_score * m_score) / (p_score + m_score), 1) if (p_score + m_score) > 0 else 0.0
-        pairs[pid] = {
-            "axis": (pos or mir)["axis"],
-            "pos_pct": p_score,
-            "mir_pct": m_score,
-            "joint_pct": joint,
-        }
-
-    pos_all = [v["mean_pct"] for v in adapters.values() if v["role"] == "pos"]
-    mir_all = [v["mean_pct"] for v in adapters.values() if v["role"] == "mir"]
-    joint_all = [v["joint_pct"] for v in pairs.values()]
 
     git_rev = ""
     try:
@@ -403,74 +434,98 @@ def aggregate_report(runs: list[dict], padloper_dir: Path, seeds: list[int], wal
         "git": git_rev,
         "seeds": seeds,
         "wall_s": round(wall_s, 1),
-        "summary": {
-            "pos_mean": round(statistics.mean(pos_all), 1) if pos_all else 0.0,
-            "mir_mean": round(statistics.mean(mir_all), 1) if mir_all else 0.0,
-            "joint_mean": round(statistics.mean(joint_all), 1) if joint_all else 0.0,
-        },
-        "pairs": pairs,
         "adapters": adapters,
     }
 
 
+def _ordered_adapter_names(adapters: dict) -> list[str]:
+    order = {e[0]: i for i, e in enumerate(spec.SUITE)}
+    return sorted(adapters.keys(), key=lambda n: order.get(n, 999))
+
+
 def print_scorecard(rep: dict) -> None:
-    s = rep["summary"]
-    print(f"\n=== Wind-Tunnel Scorecard: {rep['git'] or rep['padloper']} (seeds={rep['seeds']}, wall={rep['wall_s']}s) ===")
-    print(f"{'Pair':4s} {'Axis':11s} | {'Positive':>9s} | {'Mirror':>9s} | {'Joint(H)':>9s} | Per-seed Pos / Mir")
-    print("-" * 82)
-    for pid, pr in rep["pairs"].items():
-        pos_a = next((v for v in rep["adapters"].values() if v["pair"] == pid and v["role"] == "pos"), None)
-        mir_a = next((v for v in rep["adapters"].values() if v["pair"] == pid and v["role"] == "mir"), None)
-        ps = str(pos_a["pcts"]) if pos_a else "-"
-        ms = str(mir_a["pcts"]) if mir_a else "-"
-        print(f"{pid:4s} {pr['axis']:11s} | {pr['pos_pct']:8.1f}% | {pr['mir_pct']:8.1f}% | {pr['joint_pct']:8.1f}% | {ps} / {ms}")
-    print("-" * 82)
-    print(f"OVERALL          | {s['pos_mean']:8.1f}% | {s['mir_mean']:8.1f}% | {s['joint_mean']:8.1f}% |\n")
+    print(f"\n=== Wind-Tunnel v3 Scorecard: {rep['git'] or rep['padloper']} (seeds={rep['seeds']}, wall={rep['wall_s']}s) ===")
+    print(f"{'Pair':6s} {'Adapter':30s} {'Axis':10s} | {'Mean ± SD':>13s} | {'Median':>6s} | {'Time':>5s} | Per-seed")
+    print("-" * 106)
+    for name in _ordered_adapter_names(rep["adapters"]):
+        a = rep["adapters"][name]
+        pr = f"{a['pair']}:{a['role']}"
+        ms = f"{a['mean_pct']:5.1f} ± {a['sd_pct']:4.1f}"
+        print(
+            f"{pr:6s} {name:30s} {a['axis']:10s} | {ms:>13s} | {a['median_pct']:5.1f}% | {a['mean_s']:4.1f}s | {a['pcts']}"
+        )
+    print("-" * 106 + "\n")
+
+
+def _adapter_stats(a: dict) -> tuple[float, float, float, float]:
+    if "sd_pct" in a and "median_pct" in a and "se_pct" in a:
+        return a["mean_pct"], a["sd_pct"], a["se_pct"], a["median_pct"]
+    return _stats(a.get("pcts", [a.get("mean_pct", 0.0)]))
+
+
+def classify_diff(ba: dict, ca: dict) -> tuple[str, float, float, float]:
+    bm, bsd, bse, bmed = _adapter_stats(ba)
+    cm, csd, cse, cmed = _adapter_stats(ca)
+    d_mean = cm - bm
+    d_med = cmed - bmed
+    combined_se = math.hypot(bse, cse)
+    thresh = max(5.0, 1.5 * combined_se)
+    if d_mean >= thresh and d_med >= 5.0:
+        return "BETTER", d_mean, d_med, thresh
+    if d_mean <= -thresh and d_med <= -5.0:
+        return "WORSE", d_mean, d_med, thresh
+    return "NO DIFF", d_mean, d_med, thresh
 
 
 def compare_reports(base_path: Path, cand_path: Path) -> None:
     b = json.loads(base_path.read_text())
     c = json.loads(cand_path.read_text())
-    print(f"\n=== Wind-Tunnel A/B Diff ===")
+    print(f"\n=== Wind-Tunnel v3 A/B Comparison (spread-aware; no single overall average) ===")
     print(f"Base: {base_path.name} ({b.get('git','')}, seeds={b.get('seeds')}, wall={b.get('wall_s')}s)")
     print(f"Cand: {cand_path.name} ({c.get('git','')}, seeds={c.get('seeds')}, wall={c.get('wall_s')}s)\n")
-    print(f"{'Pair':4s} {'Axis':11s} | {'Pos Δ':>15s} | {'Mir Δ':>15s} | {'Joint Δ':>15s} | Flag")
-    print("-" * 86)
-    overfits, regressions = [], []
-    for pid in spec.PAIR_ORDER:
-        if pid not in b["pairs"] or pid not in c["pairs"]:
-            continue
-        bp, cp = b["pairs"][pid], c["pairs"][pid]
-        dp = cp["pos_pct"] - bp["pos_pct"]
-        dm = cp["mir_pct"] - bp["mir_pct"]
-        dj = cp["joint_pct"] - bp["joint_pct"]
-        flag = ""
-        if dp >= 5.0 and dm <= -5.0:
-            flag = "OVERFIT ALERT (pos↑ mir↓)"
-            overfits.append(pid)
-        elif dp <= -5.0 or dm <= -5.0:
-            flag = "REGRESSION"
-            regressions.append(pid)
-        elif dj >= 5.0 and dm >= -3.0 and dp >= -3.0:
-            flag = "CLEAN WIN"
-        print(
-            f"{pid:4s} {cp['axis']:11s} | {bp['pos_pct']:5.1f}→{cp['pos_pct']:5.1f} ({dp:+5.1f}) "
-            f"| {bp['mir_pct']:5.1f}→{cp['mir_pct']:5.1f} ({dm:+5.1f}) "
-            f"| {bp['joint_pct']:5.1f}→{cp['joint_pct']:5.1f} ({dj:+5.1f}) | {flag}"
-        )
-    bs, cs = b["summary"], c["summary"]
-    print("-" * 86)
     print(
-        f"OVERALL          | {bs['pos_mean']:5.1f}→{cs['pos_mean']:5.1f} ({cs['pos_mean']-bs['pos_mean']:+5.1f}) "
-        f"| {bs['mir_mean']:5.1f}→{cs['mir_mean']:5.1f} ({cs['mir_mean']-bs['mir_mean']:+5.1f}) "
-        f"| {bs['joint_mean']:5.1f}→{cs['joint_mean']:5.1f} ({cs['joint_mean']-bs['joint_mean']:+5.1f}) |"
+        f"{'Pair':6s} {'Adapter':30s} | {'Base mean±sd (med)':>20s} | {'Cand mean±sd (med)':>20s} | "
+        f"{'Δmean':>6s} {'Δmed':>6s} | Status"
     )
+    print("-" * 112)
+
+    common = [n for n in _ordered_adapter_names(b["adapters"]) if n in c["adapters"]]
+    better, worse, nodiff = [], [], []
+    by_pair: dict[str, dict[str, tuple[str, float, float]]] = {}
+
+    for name in common:
+        ba, ca = b["adapters"][name], c["adapters"][name]
+        bm, bsd, _, bmed = _adapter_stats(ba)
+        cm, csd, _, cmed = _adapter_stats(ca)
+        status, d_mean, d_med, _ = classify_diff(ba, ca)
+        pr = f"{ba['pair']}:{ba['role']}"
+        by_pair.setdefault(ba["pair"], {})[ba["role"]] = (status, d_mean, d_med)
+        if status == "BETTER":
+            better.append(f"{pr} {name} ({d_mean:+.1f} mean, {d_med:+.1f} med)")
+        elif status == "WORSE":
+            worse.append(f"{pr} {name} ({d_mean:+.1f} mean, {d_med:+.1f} med)")
+        else:
+            nodiff.append(f"{pr}")
+        b_s = f"{bm:5.1f}±{bsd:4.1f} ({bmed:5.1f})"
+        c_s = f"{cm:5.1f}±{csd:4.1f} ({cmed:5.1f})"
+        print(f"{pr:6s} {name:30s} | {b_s:>20s} | {c_s:>20s} | {d_mean:+6.1f} {d_med:+6.1f} | {status}")
+
+    overfits = []
+    for pid in spec.PAIR_ORDER:
+        pair_st = by_pair.get(pid, {})
+        if "pos" in pair_st and "mir" in pair_st:
+            p_st, dp, _ = pair_st["pos"]
+            m_st, dm, _ = pair_st["mir"]
+            if (p_st == "BETTER" and m_st == "WORSE") or (dp >= 5.0 and dm <= -5.0):
+                overfits.append(f"{pid} (pos {dp:+.1f}, mir {dm:+.1f})")
+
+    print("-" * 112)
+    print(f"Better ({len(better)}):        " + (", ".join(better) if better else "none"))
+    print(f"Worse ({len(worse)}):         " + (", ".join(worse) if worse else "none"))
+    print(f"No difference ({len(nodiff)}): " + (", ".join(nodiff) if nodiff else "none"))
     if overfits:
-        print(f"\n[!] Overfit alerts on: {', '.join(overfits)}")
-    if regressions:
-        print(f"[!] Regressions on:    {', '.join(regressions)}")
-    if not overfits and not regressions and cs["joint_mean"] > bs["joint_mean"] + 2.0:
-        print("\n[OK] Net clean improvement with zero mirror regressions.")
+        print(f"[!] OVERFIT ALERT (pos↑ mir↓): {', '.join(overfits)}")
+    print()
 
 
 def default_padloper_dir() -> Path:
@@ -483,12 +538,12 @@ def default_padloper_dir() -> Path:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--padloper", type=Path, default=default_padloper_dir())
-    ap.add_argument("--seeds", type=int, nargs="+", default=[1, 2])
-    ap.add_argument("--pairs", nargs="*", help="Filter pair ids e.g. p1 p2")
-    ap.add_argument("--parallel", type=int, default=4, help="Concurrent adapter runs")
-    ap.add_argument("--jobs", type=int, default=2, help="--jobs passed to find.py/loops.py")
+    ap.add_argument("--seeds", type=int, nargs="+", help="Explicit seed list (default: 8 seeds)")
+    ap.add_argument("--pairs", nargs="*", help="Filter pair ids e.g. p1 p2 p10")
+    ap.add_argument("--parallel", type=int, default=8, help="Concurrent adapter runs")
+    ap.add_argument("--jobs", type=int, default=1, help="--jobs passed to find.py/loops.py")
     ap.add_argument("--budget-scale", type=float, default=1.0)
-    ap.add_argument("--loops-s", type=int, default=8, help="Seconds for loops.py on Pair 5")
+    ap.add_argument("--loops-s", type=int, default=10, help="Seconds for loops.py on loop pairs")
     ap.add_argument("--no-nice", action="store_true")
     ap.add_argument("--build-only", action="store_true")
     ap.add_argument("--verify-gt", action="store_true")
@@ -500,20 +555,24 @@ def main() -> None:
         compare_reports(a.compare[0], a.compare[1])
         return
 
+    seeds = a.seeds if a.seeds else DEFAULT_SEEDS
+
     padloper_dir = a.padloper.resolve()
     entries = [e for e in spec.SUITE if not a.pairs or e[1] in set(a.pairs)]
     names = [e[0] for e in entries]
     out_root = WT / "out" / worker_tag(padloper_dir)
 
-    build_adapters(padloper_dir, out_root, names, jobs=max(4, a.parallel))
+    build_adapters(padloper_dir, out_root, names, jobs=max(4, min(16, a.parallel)))
     if a.build_only:
         return
 
-    gt_cache = verify_ground_truths(out_root, entries, a.seeds)
+    gt_cache = verify_ground_truths(out_root, entries, seeds)
     if a.verify_gt:
         return
 
-    tasks = [(e, s) for e in entries for s in a.seeds]
+    # Launch slowest adapters first so short adapters (3-9s) pack cleanly into the tail
+    slow_order = {p: i for i, p in enumerate(("p8", "p11", "p10", "p12", "p9", "p7", "p6", "p5", "p2", "p3", "p4", "p1"))}
+    tasks = sorted(((e, s) for e in entries for s in seeds), key=lambda es: (slow_order.get(es[0][1], 99), es[1]))
     t0 = time.time()
     runs = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, a.parallel)) as ex:
@@ -529,12 +588,12 @@ def main() -> None:
             runs.append(r)
             err_s = f" ERR={r['err'][:60]}" if r["err"] else ""
             print(
-                f"  [{r['pair']}:{r['role']}] {r['name']:28s} s={r['seed']:<3d} "
-                f"score={r['pct']:5.1f}% ({r['raw']:>10,.0f}/{r['gt']:>10,.0f})  {r['time_s']:4.1f}s{err_s}",
+                f"  [{r['pair']}:{r['role']}] {r['name']:30s} s={r['seed']:<3d} "
+                f"score={r['pct']:5.1f}% ({r['raw']:>12,.0f}/{r['gt']:>12,.0f})  {r['time_s']:4.1f}s{err_s}",
                 flush=True,
             )
     wall = time.time() - t0
-    rep = aggregate_report(runs, padloper_dir, a.seeds, wall)
+    rep = aggregate_report(runs, padloper_dir, seeds, wall)
     print_scorecard(rep)
 
     if a.out:

@@ -26,7 +26,9 @@ __attribute__((noinline)) int64_t Graph::eval(int which, int64_t id) const {
     const int true_eval = patho::pick_idx(601, 2);
     uint64_t s = sink;
     if (which != true_eval) {
-        for (int i = 0; i < 400; ++i) s = s * 1315423911ULL + uint64_t(i);
+        for (int64_t i = 0; i < 3000; ++i) {
+            PATHO_MIX8(s, i);
+        }
         sink = s;
         return 1;
     }
@@ -38,11 +40,10 @@ __attribute__((noinline)) int64_t Graph::eval(int which, int64_t id) const {
         ++depth;
         cur = pit->second;
     }
-    // O(depth^2) ancestor walk cost (~3.2M ins at depth=80)
-    for (int64_t i = 0; i < depth; ++i) {
-        for (int64_t j = 0; j < depth; ++j) {
-            for (int k = 0; k < 100; ++k) s += (s >> 3) ^ uint64_t(i * 31 + j + k);
-        }
+    // O(depth^2) ancestor walk cost (~1.77e8 ins at depth=80; small ~170k base keeps runs fast)
+    const int64_t total = 3000 + depth * depth * 470;
+    for (int64_t i = 0; i < total; ++i) {
+        PATHO_MIX8(s, i * 31 + depth);
     }
     sink = s;
     return depth;

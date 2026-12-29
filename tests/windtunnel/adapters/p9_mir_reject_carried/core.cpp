@@ -20,7 +20,9 @@ struct Store {
 __attribute__((noinline)) bool Store::craft(int64_t id, int64_t a, int64_t b, int64_t c, int64_t depth) {
     if (!objs.count(id) && static_cast<int64_t>(objs.size()) >= MAX_OBJS) return false;
     uint64_t s = sink ^ uint64_t(id * 13 + a * 7 + b * 3 + c + depth);
-    for (int i = 0; i < 1500; ++i) s = s * 1103515245ULL + uint64_t(i);
+    for (int64_t i = 0; i < 1500; ++i) {
+        PATHO_MIX8(s, i);
+    }
     objs[id] = Obj{a, b, c, depth};
     sink = s;
     return true;
@@ -39,11 +41,13 @@ __attribute__((noinline)) int64_t Store::verify_one(int64_t id) const {
         iters += 15000 + o.depth * 100;
         if (o.b == vb) {
             iters += 80000 + o.depth * 500;
-            if (o.c == vc) iters += o.depth * o.depth * 30;
+            if (o.c == vc) iters += o.depth * o.depth * 120;
         }
     }
     uint64_t s = sink ^ uint64_t(id);
-    for (int64_t i = 0; i < iters; ++i) s = s * 6364136223846793005ULL + uint64_t(i);
+    for (int64_t i = 0; i < iters; ++i) {
+        PATHO_MIX8(s, i);
+    }
     sink = s;
     return iters;
 }
@@ -60,15 +64,17 @@ __attribute__((noinline)) int64_t Store::pack(int64_t id, int64_t copies) const 
     // Mirror trap: carrying VerifyOne's favorite object gets REJECTED immediately in Pack!
     if (o.a == va && o.b == vb && o.c == vc) return -1;
     uint64_t s = sink ^ uint64_t(id * 31 + copies);
-    // Pack has its own clean 2-step gradient on (pa, pb, depth) — easily found if search isn't hijacked by carried rejects!
+    // Pack has its own clean 2-step gradient on (pa, pb, depth, copies) -> ~1.57e8 ins at depth=128, copies=16
     int64_t iters = 1500;
     if (o.a == pa) {
-        iters += copies * (4000 + o.depth * 60);
+        iters += copies * (2000 + o.depth * 40);
         if (o.b == pb) {
-            iters += copies * (o.depth * o.depth * 14);
+            iters += copies * o.depth * o.depth * 12;
         }
     }
-    for (int64_t i = 0; i < iters; ++i) s = s * 1315423911ULL + uint64_t(i);
+    for (int64_t i = 0; i < iters; ++i) {
+        PATHO_MIX8(s, i);
+    }
     sink = s;
     return iters;
 }

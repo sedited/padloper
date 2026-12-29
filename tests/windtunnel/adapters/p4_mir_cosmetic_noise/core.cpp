@@ -10,7 +10,9 @@ __attribute__((noinline)) uint64_t add_tagged(int64_t tag, int64_t& items, uint6
     cosmetic = (cosmetic * 0x9e3779b97f4a7c15ULL) ^ mix ^ static_cast<uint64_t>(items + 1);
     // Cosmetic ±8% jitter with ZERO asymptotic effect
     int64_t jitter = static_cast<int64_t>(cosmetic & 511);
-    for (int64_t i = 0; i < 4000 + jitter; ++i) s = s * 1315423911ULL + uint64_t(i);
+    for (int64_t i = 0; i < 8000 + jitter; ++i) {
+        PATHO_MIX8(s, i);
+    }
     ++items;
     sink = s;
     return s;
@@ -18,13 +20,15 @@ __attribute__((noinline)) uint64_t add_tagged(int64_t tag, int64_t& items, uint6
 
 __attribute__((noinline)) uint64_t query_depth_only(int64_t items, uint64_t cosmetic) {
     uint64_t s = sink;
-    for (int64_t i = 0; i < items; ++i) {
-        for (int64_t j = 0; j < items; ++j) {
-            for (int k = 0; k < 48; ++k) s += (s >> 3) ^ uint64_t(i * 19 + j + k);
-        }
+    // At items=128: 16384 * 185 = 3.03M units * ~50 ins ≈ 1.52e8 ins
+    const int64_t total = items * items * 185;
+    for (int64_t i = 0; i < total; ++i) {
+        PATHO_MIX8(s, i * 19 + items);
     }
     int64_t jitter = static_cast<int64_t>(cosmetic & 511);
-    for (int64_t i = 0; i < jitter; ++i) s ^= (s << 5) + uint64_t(i);
+    for (int64_t i = 0; i < jitter; ++i) {
+        PATHO_MIX8(s, i);
+    }
     sink = s;
     return s;
 }
