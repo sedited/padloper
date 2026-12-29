@@ -87,14 +87,16 @@ merge it.
 ## rounds.py
 For runs of hours. It does several jobs at a time: `search` is an ordinary `find.py` with a new seed, `forms` looks for expensive arguments of
 single calls, `pairs` tries what one call changes for another in a full state, `waiting` runs what was too expensive when it came up, `loops`
-is a `loops.py` that starts from the finds and loops of the memory. Most of the time goes to the kinds that found the most lately. If it is
+is a `loops.py` that starts from the finds and loops of the memory. Every kind is tried once for each component, then the next job is of the kind with the
+most gain for its time since it last gained, where one more doubling is hoped for: what brings nothing comes less and less often. If it is
 stopped, only the running jobs are lost: with the same `--log` it goes on. A job that ended with an error is `FAILED`. `--show` prints what it
 found and when.
 
 The gain of a job is in doublings: a find or a loop that is twice as expensive as the best one before it counts 1. The first loop of a call
 in a list (for each unit sent, in a second) counts 1 as well, but not if it only comes from a saved one. Less than 10% more counts nothing,
 nor does a loop below 10 instructions for each unit or half of the time.
-Loops take at most half of the time of a component, `--loop-seconds` each time, unless nothing else is left to do.
+Loops take `--loop-share` of the time of a component, a quarter without it: a job of them is as long as what they have left of it, at least two
+minutes. One comes early if a loop that is not confirmed yet would be the best, or if nothing else is left to do.
 
 `--processes` and `--gb` are for all jobs together, without them all processors and most of the free memory. `--jobs` is the most for one job.
 A job starts only if the memory is there that earlier jobs of its component took. If the kernel took a process of it away, the next ones of
@@ -103,7 +105,7 @@ its kind have half as many processes.
 A kind of job rests for a component once more than half of its time there, and at least 5 minutes, brought no gain, after two jobs if it draws
 at random; an ordinary search, from which all others begin, has 20 minutes. Its time goes to what still gives. It wakes for one more job when
 there is something new for it: for `pairs` a new state, for `loops` a gain of another kind or a loop that waits and would be the best, for
-`carry` a gain of another component, for all a new build of the worker. A kind that failed three times in a row is left out. When all kinds
+`carry` a gain of another component that is no loop, for all a new build of the worker. A kind that failed three times in a row is left out. When all kinds
 rest for all components the run ends before `--hours` and says what each component brought last, what rests, and the last error. The log
 decides this: a run with the same `--log` ends at once, a new log begins again. A rest does not show that nothing is left: rare finds come
 late, mostly in large components.

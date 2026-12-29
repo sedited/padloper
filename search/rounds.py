@@ -22,7 +22,7 @@ import transfer
 from engine import CLEARLY_MORE, DEFAULT_BUDGET, ENDED_BY_THE_KERNEL, LARGE_STATE_CALLS, LOST_TO_MEMORY, PART_SEPARATOR, Schema, by_time, caller, count, finished, instructions, memory_left, names, same_execution, settings, taken_by_the_kernel, times
 
 HERE = Path(__file__).resolve().parent
-LATEST_JOBS, EVEN_TIME_SHARE = 3, 0.3
+FAILED_JOBS_IN_A_ROW, SHORTEST_LOOPS_S = 3, 120
 WAITING_TURN_S, JOB_LIMIT_S = 120, 3600
 STATE_RUN_CAP = 3e11
 CHEAP_STATE_EVERY, SETTING_STATE_EVERY = 6, 10
@@ -147,11 +147,12 @@ class Component:
                 best[d["list"], d["call"]] = max(best.get((d["list"], d["call"]), 0), d["cost"])
         return any(d["what"] == "open" and d["cost"] > CLEARLY_MORE * best.get((d["list"], d["call"]), 0) and d["cost"] >= take.LEAST_RATES[d["list"] == "per_second"] for d in lines)
 
-    def loops(self, seed, out):
+    def loops(self, what, out):
+        seed, time_for_it = what
         open_before = [d["n"] for d in self.memory.of("open")]
         lines = lambda rows: take.lines_of_loops(rows, f"loops {seed}")
         try:
-            rows = self.call("loops", self.memory.path, "--seconds", self.a.loop_seconds, "--seed", seed, "--untimed", "--forget", out=out)
+            rows = self.call("loops", self.memory.path, "--seconds", round(time_for_it), "--seed", seed, "--untimed", "--forget", out=out)
         except Exception:
             if Path(f"{out}.json").exists():
                 self.add(lines(json.loads(Path(f"{out}.json").read_text())))
@@ -272,17 +273,13 @@ def of_this_worker(log, key):
 
 
 def keeps_failing(rows, kind):
-    rows = [r for r in rows if r["kind"] == kind][-LATEST_JOBS:]
-    return len(rows) == LATEST_JOBS and all(r.get("failed") and not (r.get("short") and r["jobs"] > 1) for r in rows)
+    rows = [r for r in rows if r["kind"] == kind][-FAILED_JOBS_IN_A_ROW:]
+    return len(rows) == FAILED_JOBS_IN_A_ROW and all(r.get("failed") and not (r.get("short") and r["jobs"] > 1) for r in rows)
 
 
-def loops_are_due(log, component, better_waits=False):
-    rows = [r for r in log if r["component"] == component]
-    last = max((i for i, r in enumerate(rows) if r["kind"] == "loops"), default=None)
-    if last is None:
-        return bool(rows)
-    since = rows[last + 1:]
-    return better_waits and bool(since) or sum(r["seconds"] for r in since) >= rows[last]["seconds"]
+def loops_may_take(rows, share):
+    loops = seconds(r for r in rows if r["kind"] == "loops")
+    return min(JOB_LIMIT_S / 2, share / (1 - share) * (seconds(rows) - loops) - loops)
 
 
 def without_gain(rows):
@@ -302,8 +299,9 @@ def is_dry(rows, kind):
 def something_new(log, component, kind):
     last = [r for r in log if (r["component"], r["kind"]) == (component, kind)][-1]
     since = [r for r in log if r["at"] > last["at"] - last["seconds"] and r is not last]
-    own = [r for r in since if r["component"] == component]
-    return {"pairs": any(r["states"] for r in own), "loops": any(r["score"] > 0 for r in own if r["kind"] != "loops"), "carry": any(r["score"] > 0 for r in since if r["component"] != component)}.get(kind, False)
+    if kind == "pairs":
+        return any(r["states"] for r in since if r["component"] == component)
+    return kind in ("loops", "carry") and any(r["score"] > 0 for r in since if r["kind"] != "loops" and (r["component"] == component) == (kind == "loops"))
 
 
 def resting(log, rows, component):
@@ -326,17 +324,11 @@ def outcome(log, rows, component):
 
 
 def next_job(ways, log):
-    spent, last = collections.Counter(), collections.defaultdict(list)
-    for r in log:
-        spent[r["component"], r["kind"]] += r["seconds"]
-        last[r["component"], r["kind"]].append(r)
-    fresh = [w for w in ways if w not in last]
-    if fresh:
-        return fresh[0]
-    starved = min(ways, key=lambda w: spent[w])
-    if spent[starved] < EVEN_TIME_SHARE * sum(spent[w] for w in ways) / len(ways):
-        return starved
-    return max(ways, key=lambda w: (sum(r["score"] for r in last[w][-LATEST_JOBS:]) / max(1, sum(r["seconds"] for r in last[w][-LATEST_JOBS:])), -spent[w]))
+    def hope(way):
+        rows = [r for r in log if (r["component"], r["kind"]) == way]
+        rows = rows[max(0, len(rows) - len(without_gain(rows)) - 1):]
+        return (1 + sum(r["score"] for r in rows)) / max(1, seconds(rows)) if rows else math.inf
+    return max(ways, key=hope)
 
 
 def report(log):
@@ -398,7 +390,7 @@ def main():
     ap.add_argument("--processes", type=int, default=os.cpu_count() or 1, help="processes of all jobs together, all processors if it is left out")
     ap.add_argument("--gb", type=float, help="memory for all jobs together, most of what is free if it is left out")
     ap.add_argument("--budget", type=float, default=DEFAULT_BUDGET, help="instructions of an ordinary search")
-    ap.add_argument("--loop-seconds", type=float, default=600, help="time of a job of the kind `loops`; the next one of its component comes when its other jobs took as long, or after one job if a loop that is not confirmed yet would be the best")
+    ap.add_argument("--loop-share", type=float, default=0.25, help="the part of the time of a component that jobs of the kind `loops` may take")
     ap.add_argument("--seed", type=int, default=1000, help="seed of the first search; later ones count up")
     ap.add_argument("--kinds", nargs="+", default=JOB_KINDS[:-1], help="kinds of jobs to do")
     ap.add_argument("--leave", nargs="+", default=["begin", "alone"], help="phases that the kind `without` leaves out")
@@ -448,7 +440,8 @@ def main():
                 if keeps_failing(mine[n], kind) or active[n, kind] and (unproved or kind in ONE_AT_A_TIME) or dry and not better_waits and not something_new(log, n, kind):
                     continue
                 if (what := c.candidate(kind, done[n, kind], crossing[n], dry)) is not None:
-                    (ways if kind != "loops" or loops_are_due(mine[n], n, better_waits) else early)[n, kind] = what
+                    due = loops_may_take(mine[n], a.loop_share) if kind == "loops" else math.inf
+                    (ways if due > (-SHORTEST_LOOPS_S if better_waits else 0) else early)[n, kind] = (what, max(due, SHORTEST_LOOPS_S)) if kind == "loops" else what
         return ways or ({} if running else early)
 
     def begin(pool, now, ways):
