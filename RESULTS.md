@@ -95,6 +95,8 @@ found and when.
 The gain of a job is in doublings: a find or a loop that is twice as expensive as the best one before it counts 1. The first loop of a call
 in a list (for each unit sent, in a second) counts 1 as well, but not if it only comes from a saved one. Less than 10% more counts nothing,
 nor does a loop below 10 instructions for each unit or half of the time.
+A new cause counts 10 more: work from 1e8 up in a part of a call that cost less before, and at least half of it at other places in the code than that of every known find
+(`causes` in the log, `--show` lists them). Only such finds are run again to see where their work is done, others cost nothing.
 Loops take `--loop-share` of the time of a component, a quarter without it: a job of them is as long as all before it together, from two
 to ten minutes, and the next one comes when the other jobs have made up for it. One comes early if a loop that is not confirmed yet would be the best, or if nothing else is left to do.
 

@@ -16,15 +16,16 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
 import pairs
+import places
 import replay
 import take
 import transfer
-from engine import CLEARLY_MORE, DEFAULT_BUDGET, ENDED_BY_THE_KERNEL, LARGE_STATE_CALLS, LOST_TO_MEMORY, PART_SEPARATOR, Schema, by_time, caller, count, finished, instructions, memory_left, names, same_execution, settings, taken_by_the_kernel, times
+from engine import CAUSE_COST, CLEARLY_MORE, COST_FIELDS, DEFAULT_BUDGET, ENDED_BY_THE_KERNEL, LARGE_STATE_CALLS, LOST_TO_MEMORY, PART_SEPARATOR, Schema, by_time, caller, count, finished, instructions, memory_left, names, same_execution, settings, taken_by_the_kernel, times
 
 HERE = Path(__file__).resolve().parent
 FAILED_JOBS_IN_A_ROW, SHORTEST_LOOPS_S, LONGEST_LOOPS_S = 3, 120, 600
 WAITING_TURN_S, JOB_LIMIT_S = 120, 3600
-STATE_RUN_CAP = 3e11
+STATE_RUN_CAP, LABEL_CAP, NEW_CAUSE_GAIN = 3e11, 1e11, 10
 CHEAP_STATE_EVERY, SETTING_STATE_EVERY = 6, 10
 KEY_PREFIX_LENGTH, CARRIED_STATES_PER_JOB, MEMORIES_READ = 12, 8, 64
 ONE_AT_A_TIME = "forms", "carry", "waiting", "loops"
@@ -180,14 +181,34 @@ class Component:
         self.memory.change(lambda lines: [(d.update(cost=again[d["n"]]), d.pop("old", None)) for d in lines if d.get("n") in again])
         return new
 
+    def causes(self, gains):
+        known = [d["places"] for d in self.memory.of("find") if d.get("places")]
+        rows = [line for what, _, before, now, line in gains if what == "find" and now >= CAUSE_COST > (before or 0)]
+        programs, exe = collections.defaultdict(list), self.folder / "worker_full"
+        for d in rows if exe.exists() else ():
+            programs[json.dumps(d["program"]["steps"])].append(d)
+
+        def one(text):
+            steps, lines = json.loads(text), programs[text]
+            a = replay.run(exe, {"steps": steps, "digest": "none", "only": COST_FIELDS, "max_ins": int(LABEL_CAP)})
+            at = [(d, c, name) for d in lines for c, name in [execution_of(a, d["target"])] if c and "max_step" in c] if a.get("ok") and not a.get("stopped") else []
+            b = replay.run(exe, {"steps": steps, "digest": "none", "only": ["places"], "places": [places.wanted(name, (c["max_step"], c["max_at"]), c["max"]) for _, c, name in at], "max_ins": int(LABEL_CAP)}) if at else {}
+            return [(d["n"], places.shares(x, str(exe))) for (d, *_), x in zip(at, b.get("places", ())) if x]
+        with ThreadPoolExecutor(max(1, self.jobs // 4)) as pool:
+            found = dict(x for l in pool.map(one, programs) for x in l)
+        self.memory.change(lambda lines: [d.update(places=found[d["n"]]) for d in lines if d.get("n") in found])
+        new = [c[0] for c in places.causes([(d["cost"], found[d["n"]], d) for d in rows if d["n"] in found])]
+        return [(d, where) for _, where, d in new if all(places.common(where, x) < places.SAME_CAUSE_SHARE for x in known)]
+
     def begin(self, kind, what, out, jobs, room):
         job = copy.copy(self)
-        job.kind, job.what, job.out, job.jobs, job.room, job.begun, job.taken, job.failed = kind, what, out, jobs, room, time.time(), taken_by_the_kernel(), None
+        job.kind, job.what, job.out, job.jobs, job.room, job.begun, job.taken, job.failed, job.new = kind, what, out, jobs, room, time.time(), taken_by_the_kernel(), None, []
         return job
 
     def whole(self):
         try:
             gains = self.add(self.run(self.kind, self.what, self.out))
+            self.new = self.causes(gains)
             return gains, self.add(self.states([line for what, *_, line in gains if what in ("find", "later")]))
         except Exception as x:
             self.failed = str(x)[:200] or repr(x)
@@ -223,6 +244,15 @@ class Component:
 def remembered(path, _):
     lines = take.Memory(path.parent, path.stem).lines()
     return lines, [[*([state] if state else []), *finds] for state, finds in transfer.remembered(lines)]
+
+
+def execution_of(a, target):
+    kind, name = target.split(":", 1)
+    parts = a.get("whole", {}).get(caller(name), {})
+    if by_time(target) or kind == "call" or not parts:
+        return a.get("calls", {}).get(caller(name)), caller(name)
+    fits = [c for part, c in parts.items() if name in (caller(name), caller(name) + PART_SEPARATOR + part)]
+    return max(fits, key=lambda c: c["max"], default=None), ""
 
 
 def cost_of_target(a, target):
@@ -349,6 +379,9 @@ def report(log):
         out.append(outcome(log, of_this_worker(rows, rows[-1].get("worker")), c))
     best = sorted((g for r in log for g in r["gains"]), key=lambda g: -g[2])
     out += [f"  {g[2]:.2e} (before {g[1]:.2e}) {g[0]}" for g in best[:15]]
+    causes = [(r, c) for r in log for c in r.get("causes", ())]
+    out += [f"different causes: {len(causes)}, " + ", ".join(f"{n} {k}" for n, k in collections.Counter(r["component"] for r, _ in causes).items())] * bool(causes)
+    out += [f"  {cost:12.2e} {r['component']} {target}: {where} ({r['kind']}, minute {r['at'] / 60:.0f})" for r, (target, cost, where) in sorted(causes, key=lambda c: -c[1][1])]
     loops = {(r["component"], g[0]): (r, g) for r in log for g in r.get("loops", ())}
     out += [f"  {g[2]:12,.0f} (before {g[1]:12,.0f}) {r['component']} {g[0]}" for r, g in sorted(loops.values(), key=lambda t: (t[1][0].split()[-1], -t[1][2]))]
     return out
@@ -463,14 +496,15 @@ def main():
 
     def end(job, gains, states):
         short = job.short_of_memory()
-        row = {"at": round(before + time.time() - start), "component": job.name, "kind": job.kind, "seconds": job.seconds(), "score": round(take.doublings(gains), 2), "states": len(states),
+        row = {"at": round(before + time.time() - start), "component": job.name, "kind": job.kind, "seconds": job.seconds(), "score": round(take.doublings(gains) + NEW_CAUSE_GAIN * len(job.new), 2), "states": len(states),
+               "causes": [[d["target"], d["cost"], places.told(where)] for d, where in job.new],
                "gains": [[f"{line['target']} after {line.get('a') or 'nothing'}", old or 0, now] for what, _, old, now, line in gains if what == "find" and now >= take.CAUSE_COST],
                "loops": [[f"{line['call']} {line['list']}", old or 0, now] for old, now, line in take.better_loops(gains)],
                "worker": keys[job.name], "jobs": job.jobs, "memory": round(job.peak, 2), **({"failed": job.failed} if job.failed else {}), **({"short": True} if short else {})}
         log.append(row)
         with open(a.log, "a") as f:
             f.write(json.dumps(row) + "\n")
-        print(f"[{row['at']}s] {job.name} {job.kind}: {row['seconds']}s, {job.jobs} processes, {job.peak:.1f} GB, gain {row['score']}, {len(states)} new states" + ", lost processes to memory" * short + (f", FAILED {job.failed}" if job.failed else ""), flush=True)
+        print(f"[{row['at']}s] {job.name} {job.kind}: {row['seconds']}s, {job.jobs} processes, {job.peak:.1f} GB, gain {row['score']}, {len(job.new)} new causes, {len(states)} new states" + ", lost processes to memory" * short + (f", FAILED {job.failed}" if job.failed else ""), flush=True)
 
     with ThreadPoolExecutor(a.processes) as pool:
         changed, told = True, False
