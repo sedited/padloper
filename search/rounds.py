@@ -19,7 +19,7 @@ import pairs
 import replay
 import take
 import transfer
-from engine import CLEARLY_MORE, DEFAULT_BUDGET, ENDED_BY_THE_KERNEL, LARGE_STATE_CALLS, LOST_TO_MEMORY, PART_SEPARATOR, Schema, by_time, caller, count, instructions, memory_left, names, same_execution, settings, taken_by_the_kernel, times
+from engine import CLEARLY_MORE, DEFAULT_BUDGET, ENDED_BY_THE_KERNEL, LARGE_STATE_CALLS, LOST_TO_MEMORY, PART_SEPARATOR, Schema, by_time, caller, count, finished, instructions, memory_left, names, same_execution, settings, taken_by_the_kernel, times
 
 HERE = Path(__file__).resolve().parent
 LATEST_JOBS, EVEN_TIME_SHARE = 3, 0.3
@@ -207,8 +207,12 @@ class Component:
                     heads.setdefault(json.dumps(steps[:k]), steps[:k])
 
         def one(steps):
-            a = replay.run(self.folder / "worker", {"steps": steps, "digest": "none", "max_ins": int(STATE_RUN_CAP), "only": ["meters", "spent", "odd"]})
-            return {"what": "state", "program": {"steps": steps}, "meters": a["meters"], "spent": a["spent"]} if a.get("ok") and not a.get("stopped") and not a.get("odd") and a.get("meters") else None
+            calls = pairs.light_calls(self.schema, steps)
+            a = replay.run(self.folder / "worker", {"steps": steps, "digest": "none", "max_ins": int(STATE_RUN_CAP), "only": ["meters", "spent", "setup", "odd", "steps", "ins"], "tries": [{"steps": finished(self.schema, f.steps), "digest": "none", "max_ins": int(pairs.LIGHT_CALL_COST)} for f in calls]})
+            if not a.get("ok") or a.get("stopped") or a.get("odd") or not a.get("meters"):
+                return None
+            light = {f.name: int(pairs.LIGHT_CALL_COST) if t.get("stopped") else sum(z["ins"] for z in t["steps"]) for f, t in zip(calls, a["tries"]) if t.get("ok")}
+            return {"what": "state", "program": {"steps": steps}, "meters": a["meters"], "spent": a["setup"], "light": {name: cost for name, cost in light.items() if cost >= take.LEAST_SAVED_COST}}
         with ThreadPoolExecutor(max(1, self.jobs // 4)) as pool:
             return [d for d in pool.map(one, [s for t, s in heads.items() if t not in known]) if d]
 

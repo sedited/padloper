@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import loops
 import replay
-from engine import CAUSE_COST, CLEARLY_MORE, HIGH_LEVEL_SHARE, LEAST_TIME_LEAD, PART_SEPARATOR, Schema, by_time, count, made_by, names
+from engine import CAUSE_COST, CLEARLY_MORE, COST_CLASS_FACTOR, HIGH_LEVEL_SHARE, LEAST_TIME_LEAD, PART_SEPARATOR, Schema, by_time, count, made_by, names
 from project import place
 
 REPLAY_CAP, LEAST_SAVED_COST, LONGEST_LINE = 2e11, 1e5, 20000
@@ -21,7 +21,7 @@ SAVED_VALUE_SHARE, NEAR_BEST_SHARE = 0.98, 0.9
 BEGUN_ROUNDS, SAVED_ROUNDS, WHOLE_PROGRAMS = (0, 2), 4, 20
 LEAST_RATES = loops.LEAST_RATE, loops.INSTRUCTIONS_PER_SECOND / 2
 DAY_S = 24 * 3600
-LEAST_METER_TOP = 8
+LEAST_METER_TOP, STATES_OF_THE_SAME_LEVELS = 8, 3
 
 
 def component(path, data, known):
@@ -193,6 +193,24 @@ def states_by_high_levels(states):
     return out
 
 
+def beyond(state, known):
+    return max((v / max(LEAST_SAVED_COST, *(d["light"].get(n, 0) for d in known)) for n, v in state.get("light", {}).items()), default=0)
+
+
+def built_differently(states):
+    kept = states[:1]
+    while "light" in kept[0] and len(kept) < STATES_OF_THE_SAME_LEVELS:
+        other = max(states, key=lambda d: beyond(d, kept))
+        if beyond(other, kept) < COST_CLASS_FACTOR:
+            break
+        kept.append(other)
+    groups = [[d] for d in kept]
+    for d in states:
+        if not any(d is k for k in kept):
+            min(groups, key=lambda g: max(beyond(d, g[:1]), beyond(g[0], [d])) if "light" in d and len(kept) > 1 else 0).append(d)
+    return groups
+
+
 def steady(d):
     return d["what"] == "loop" and "list" in d
 
@@ -272,7 +290,7 @@ class Memory:
                     gains.append((d["what"], self.place(d), known.get(part(d), 0) if d["what"] == "find" or steady(d) else 0, d.get("cost", 0), line))
                 if d["what"] == "find" or steady(d):
                     know(d)
-            for kind, l in states_by_high_levels([d for d in lines if d["what"] == "state"]).items():
+            for kind, l in [(kind, l) for kind, alike in states_by_high_levels([d for d in lines if d["what"] == "state"]).items() for l in built_differently(alike)]:
                 had = any(d["n"] <= first or "crossed" in d for d in l)
                 for mark in {d["crossed"] for d in l if "crossed" in d}:
                     l[0]["crossed"] = mark
