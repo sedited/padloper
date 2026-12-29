@@ -464,11 +464,12 @@ class Combine:
             if build != make["c"] and name and (new := next(numbers, None)) is not None:
                 step = self.shaped((build, None, {}), 1)
                 step["a"].update({own["name"]: new, name["name"]: [made[1]] if name["kind"] == "list" else made[1]})
-                smaller = {a["name"]: max(a["lo"], make["a"].get(a["name"], a["lo"]) // 2) for a in self.s.calls[make["c"]]["args"] if a["kind"] == "int" and not a.get("options") and isinstance(make["a"].get(a["name"], 0), int)}
+                smaller = {a["name"]: max(a["lo"], v // 2) for a in self.s.calls[make["c"]]["args"] if a["kind"] == "int" and not a.get("options") for v in [make["a"].get(a["name"], a["lo"])] if isinstance(v, int) and v > a["lo"]}
                 for call in self.calls:
                     for how, y in self.handed(call, usual, last, own["of"], new):
                         yield ("offer", call, how, build), [make, *between, step, y]
-                        yield ("offer", call, how, build, "half"), [{**make, "a": {**make["a"], **smaller}}, *between, step, y]
+                        if smaller:
+                            yield ("offer", call, how, build, "half"), [{**make, "a": {**make["a"], **smaller}}, *between, step, y]
 
     def steps(self, f):
         return until(f.program, dict(zip(("max_step", "max_at"), f.at)))["steps"]
@@ -560,9 +561,9 @@ class Combine:
                 gains[i] = key, max(0, min(1, math.log10(rise))) if rise else 0
         self.pay(spent - cost, maker)
         again.sort(key=lambda x: -x[0])
-        for _, _, tail in [x for k, x in enumerate(again) if not k or rows[x[1]][0][0] == "offer"]:
+        for _, i, tail in [x for k, x in enumerate(again) if not k or rows[x[1]][0][0] == "offer"]:
             more = min(again_cap, max(money - self.sums["paid"], self.purse - self.sums["making"] if maker else 0))
-            if more > cap and (maker or self.reserve(more, money, True)):
+            if more > caps[i] and (maker or self.reserve(more, money, True)):
                 spent = 0
                 ask([tail], [more])
                 self.pay(spent - more * (not maker), maker)
