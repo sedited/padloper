@@ -132,6 +132,11 @@ def spelled(folder, program):
     return text if '"made_by":' not in text else json.dumps(values(program), separators=(",", ":"))
 
 
+def made_by(x):
+    inside = x.values() if isinstance(x, dict) else x if isinstance(x, (list, tuple)) else ()
+    return set().union({x["made_by"]} if isinstance(x, dict) and "made_by" in x else (), *map(made_by, inside))
+
+
 def is_object(a):
     return a["kind"] == "id" or a["kind"] == "list" and not a.get("options") and a["of"] != "int"
 

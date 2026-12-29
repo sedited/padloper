@@ -74,7 +74,7 @@ VAL  = integer
 ```
 A value is `b + x` with `x = k0*i0 + k1*i1 + ... + kr*round + e*element`. `i0` counts the outermost repeat around the call, then inwards; the `n` of the call itself is the last. Every STEP adds one, also with `n` 1. `round` is the round of the loop, 0 before it. With `m` > 0 `x` is taken modulo `m`, never negative, and with `s` > 0 also put through a fixed permutation of 0..m-1. Left out arguments have their `lo`, a choice its first option, a list no elements. So `{"n":20,"s":[{"c":"Add","a":{"item":{"k":[100,1]}},"n":100}]}` adds the items 0 to 1,999.
 
-The value of a list that others make is `{"made_by":"NAME","program":{...},"at":i}`: entry `i` of what this program of the component NAME answers in `made`. A worker never sees that. The search asks the worker of NAME, in the folder beside, and puts the numbers there; so a saved program with such a value needs both workers.
+The value of a list that others make is `{"made_by":"NAME","program":{...},"at":i}`: entry `i` of what this program of the component NAME answers in `made`. A worker never sees that. The search asks the worker of NAME, in the folder beside, and puts the numbers there; so a saved program with such a value needs both workers; `replay.py` builds both.
 
 Numbers of objects may be above `hi`, so that loops can always use new ones. Any other value outside its range, and a call that is not valid in the state it meets, makes the call **skipped**: it does not run, costs nothing and is counted. That is no error.
 

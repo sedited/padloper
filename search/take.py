@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import loops
 import replay
-from engine import CAUSE_COST, CLEARLY_MORE, HIGH_LEVEL_SHARE, LEAST_TIME_LEAD, PART_SEPARATOR, Schema, by_time, count, names
+from engine import CAUSE_COST, CLEARLY_MORE, HIGH_LEVEL_SHARE, LEAST_TIME_LEAD, PART_SEPARATOR, Schema, by_time, count, made_by, names
 from project import place
 
 REPLAY_CAP, LEAST_SAVED_COST, LONGEST_LINE = 2e11, 1e5, 20000
@@ -370,6 +370,8 @@ def take(paths, folder, saved, jobs):
             runs += [{**r, "from": origin(p, r, None)} for r in d if "share" in r and not r.get("hand")]
     done = {}
     with ThreadPoolExecutor(jobs) as pool:
+        for n in sorted(made_by([*out.values(), *(saved.get(c, []) for c in out)])):
+            folder(n)
         for c, (found, runs) in sorted(out.items()):
             t = done[c] = Take(c, folder(c), saved.get(c, []))
             t.take_finds(found, pool, t.take_loops(runs, pool))

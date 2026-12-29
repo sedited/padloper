@@ -12,7 +12,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from engine import spelled
+from engine import made_by, spelled
 from project import place
 
 SLOWER_FACTOR, CHEAPER_FACTOR, LEAST_REPORTED_COST = 1.25, 0.8, 5000
@@ -101,7 +101,9 @@ def compare(entries, dirs, jobs):
 
 def state(d, component):
     try:
-        return hashlib.sha256((d / "key").read_bytes() + (place("corpus") / f"{component}.jsonl").read_bytes()).hexdigest()
+        saved = (place("corpus") / f"{component}.jsonl").read_text()
+        others = made_by([json.loads(line) for line in saved.splitlines()]) if '"made_by"' in saved else ()
+        return hashlib.sha256(b"".join((folder / "key").read_bytes() for folder in (d, *(d.parent / n for n in sorted(others)))) + saved.encode()).hexdigest()
     except OSError:
         return None
 
@@ -140,9 +142,10 @@ def main():
     entries = load(a.components)
     if not entries:
         raise SystemExit("no saved programs for " + " ".join(a.components))
-    names = sorted({d["component"] for _, d in entries})
+    names = {d["component"] for _, d in entries}
+    built = sorted(names | made_by(entries))
     with ThreadPoolExecutor(4) as ex:
-        dirs = dict(zip(names, ex.map(lambda c: build(c, a.src, a.out), names)))
+        dirs = {c: d for c, d in zip(built, ex.map(lambda c: build(c, a.src, a.out), built)) if c in names}
     if not a.components and not a.every and not a.record:
         new = changed(dirs)
         if len(new) < len(dirs):
