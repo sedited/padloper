@@ -108,7 +108,8 @@ What one component finds is tried in the others by jobs of the kind `carry`: a `
 
 The memory (`--memory`) has a file for each component, a line for each find and each state with its program. Only the best for each place
 stays, for loops the best of each call, list and trigger; `open` are loops that were not confirmed in time, the next job of the kind `loops`
-begins with them. Finds by time have places of their own, and one counts as better or as a gain only if it is more than a quarter above.
+begins with them. Of the states in which the same levels are high two stay: the cheapest, and the one in which the most light calls cost
+clearly more or less than there. Each state is asked for these costs (`light`) when it is checked. Finds by time have places of their own, and one counts as better or as a gain only if it is more than a quarter above.
 It belongs to a worker: after a new build the finds run again before they count. `--fill` puts earlier results and
 saved programs into it; without that the run begins from nothing. What is
 worth saving does not go to the saved programs by itself: give the results of the jobs, `LOG.jobs/*.search.json`, to `replay.py --take`.
