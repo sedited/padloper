@@ -21,7 +21,7 @@ SAVED_VALUE_SHARE, NEAR_BEST_SHARE = 0.98, 0.9
 BEGUN_ROUNDS, SAVED_ROUNDS, WHOLE_PROGRAMS = (0, 2), 4, 20
 LEAST_RATES = loops.LEAST_RATE, loops.INSTRUCTIONS_PER_SECOND / 2
 DAY_S = 24 * 3600
-LEAST_METER_TOP, STATES_OF_THE_SAME_LEVELS = 8, 3
+LEAST_METER_TOP, STATES_OF_THE_SAME_LEVELS = 8, 2
 
 
 def component(path, data, known):
@@ -193,21 +193,23 @@ def states_by_high_levels(states):
     return out
 
 
-def beyond(state, known):
-    return max((v / max(LEAST_SAVED_COST, *(d["light"].get(n, 0) for d in known)) for n, v in state.get("light", {}).items()), default=0)
+def calls_that_differ(a, b):
+    if "light" not in a or "light" not in b:
+        return 0
+    costs = [sorted(max(LEAST_SAVED_COST, d["light"].get(n, 0)) for d in (a, b)) for n in {*a["light"], *b["light"]}]
+    return sum(high >= COST_CLASS_FACTOR * low for low, high in costs)
 
 
 def built_differently(states):
-    kept = states[:1]
-    while "light" in kept[0] and len(kept) < STATES_OF_THE_SAME_LEVELS:
-        other = max(states, key=lambda d: beyond(d, kept))
-        if beyond(other, kept) < COST_CLASS_FACTOR:
+    groups = [states[:1]]
+    while len(groups) < STATES_OF_THE_SAME_LEVELS:
+        other = max(states, key=lambda d: min(calls_that_differ(d, g[0]) for g in groups))
+        if not min(calls_that_differ(other, g[0]) for g in groups):
             break
-        kept.append(other)
-    groups = [[d] for d in kept]
+        groups.append([other])
     for d in states:
-        if not any(d is k for k in kept):
-            min(groups, key=lambda g: max(beyond(d, g[:1]), beyond(g[0], [d])) if "light" in d and len(kept) > 1 else 0).append(d)
+        if not any(d is g[0] for g in groups):
+            min(groups, key=lambda g: calls_that_differ(d, g[0])).append(d)
     return groups
 
 
