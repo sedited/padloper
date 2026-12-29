@@ -417,7 +417,7 @@ class Parts:
         for *_, path, front, _ in every[:KINDS_FOLLOWED]:
             forms, form = [f for _, _, f in path], path[-1][2]
             if front:
-                found(forms, [self.grown(lambda n: [*front, {"n": n, "s": form}], most)])
                 self.mixed(front, form, way[2], most, found, rough)
+                found(forms, [self.grown(lambda n: [*front, {"n": n, "s": form}], most)])
             else:
                 found(forms, [[{"n": n, "s": f}] for _, n, f in path[-LATEST_FORMS:-1]] + self.wide(*path[-1], most))
