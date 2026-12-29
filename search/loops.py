@@ -1004,13 +1004,16 @@ class Loops:
 
     def cycles(self, origin, before, one):
         call = leaf(one)["c"]
-        if self.late(SEARCH_END) or any(call in names(step) for l in self.pool.values() for x in l[:1] for step in x.tail):
+        if self.late(SEARCH_END):
             return
+        have = any(call in names(step) for l in self.pool.values() for x in l[:1] for step in x.tail)
         near = [z for c in self.calls if c not in self.s.settings for z in (list(self.others(one, [c])) or self.variants(c))]
         for _, first in self.moved_levels(before, [one]):
+            if have and not any(first.values()):
+                continue
             seconds = list(self.moved_levels([*before, one], near))
             tails = [t for step, more in seconds for t in self.closed([one], first, step, more)]
-            for step, more in list({str(more): (step, more) for step, more in seconds if any(more.values())}.values())[:SOME_CHOICES]:
+            for step, more in () if have else list({str(more): (step, more) for step, more in seconds if any(more.values())}.values())[:SOME_CHOICES]:
                 both = {m: v + more[m] for m, v in first.items()}
                 tails += [t for last, back in self.moved_levels([*before, one, step], near) if any(back.values()) for t in self.closed([one, step], both, last, back)]
             for i in range(0, len(tails), TAILS_PER_RUN):
