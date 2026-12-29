@@ -242,13 +242,15 @@ def states(e, files, fills, aside={}, share=CARRY_SHARE):
         each = int((cost_factor * spent if spent else cap / 4) / len(jobs) + TRY_SLACK)
         a = whole(e.ask({"steps": steps, "digest": "none", "tries": [{"steps": z, "digest": "none", "max_ins": each} for z in jobs]}, cap, state=((len(fills) + len(out), 0, True), ROW_ORDER)))
         left -= a["spent"] if a else cap
-        cut = [z for z, b in zip(jobs, a["tries"]) if b.get("stopped")] if a else []
-        each = CARRIED_COST_FACTOR * max(claims[json.dumps(steps)], each)
-        some = in_turns(cut, lambda z: tuple(sorted(set().union(*map(names, z)))))[:max(0, int(min(left, CARRIED_STATE_SHARE * e.budget) / each))]
-        if some:
-            b = e.ask({"steps": steps, "digest": "none", "tries": [{"steps": z, "digest": "none", "max_ins": int(each)} for z in some]}, each * len(some), state=((len(fills) + len(out), 0, True), ROW_ORDER))
-            left -= b["spent"] if b else 0
-            a = {**a, "spent": a["spent"] + b["spent"], "tries": [*a["tries"], *b["tries"]]} if whole(b) else a
+        cut = in_turns([z for z, b in zip(jobs, a["tries"]) if b.get("stopped")] if a else [], lambda z: tuple(sorted(set().union(*map(names, z)))))
+        each, money, state = CARRIED_COST_FACTOR * max(claims[json.dumps(steps)], each), min(left, CARRIED_STATE_SHARE * e.budget), ((len(fills) + len(out), 0, True), ROW_ORDER)
+        while some := cut[:max(0, int(money / each))]:
+            cut = cut[len(some):]
+            again = [b for b in e.map(lambda z: whole(e.ask({"steps": steps, "digest": "none", "tries": [{"steps": z, "digest": "none", "max_ins": int(each)}]}, each, state=state)), some) if b]
+            paid = sum(b["spent"] for b in again)
+            if not paid:
+                break
+            left, money, a = left - paid, money - paid, {**a, "spent": a["spent"] + paid, "tries": [*a["tries"], *(t for b in again for t in b["tries"])]}
         best = max(((c["max"] / max(LEAST_COMPARED_COST, old.get(t, 0)), t, c["max"]) for b in a["tries"] if b.get("ok") and not b.get("odd", 0) > a.get("odd", 0) for t, c in most_expensive(b).items()), default=(0, "", 0)) if a else (0, "", 0)
         if a:
             f.cost, each_call, cost_factor = a["setup"], a["setup"] / calls, max(cost_factor, a["setup"] / spent) if spent else cost_factor
