@@ -1236,7 +1236,7 @@ def combine(engine, c, leave=()):
     money = min(COMBINE_SHARE * engine.budget, engine.budget - engine.spent - closing(engine, most=CLOSING_SHARE * engine.budget))
     if "combine" not in leave:
         engine.map(lambda _: c.work(money), range(engine.jobs))
-    engine.log(f"{c.sums['tries']:.0f} changes of the most expensive programs, {c.sums['better']:.0f} made something more expensive, spent {engine.spent:.3g}")
+    engine.log(f"{c.sums['tries']:.0f} changes of the most expensive programs, {c.sums['better']:.0f} made something more expensive, {c.sums['making']:.3g} went to steps that make an object, spent {engine.spent:.3g}")
     engine.log("most expensive so far: " + ", ".join(f"{c} {l[0].cost:.3g}" for c, l in sorted(engine.finds().items(), key=lambda t: -t[1][0].cost)[:8]))
     engine.forget()
 

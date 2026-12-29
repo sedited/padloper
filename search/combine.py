@@ -12,7 +12,7 @@ TRIES_PER_ASK, RERUN_CAP_FACTOR = 64, 5
 VISIT_DIVISOR, IDLE_VISITS, OPEN_MONEY_SHARE = 5, 20, 0.35
 ALTERNATIVE_TARGETS, ALTERNATIVES_PER_TARGET, ALTERNATIVE_COST_SHARE = 8, 3, 0.5
 SEEN_VALUES, SAMPLED_VALUES = 8, 2
-MOVE_KEY_LENGTH, MOVE_PRIORS = 3, {"make": 0.5, "top": 0.3, "front": 0.2, "before": 0.2, "both": 0.2, "all": 0.05, "next": 0.05}
+MOVE_KEY_LENGTH, MOVE_PRIORS = 3, {"make": 0.5, "offer": 1, "top": 0.3, "front": 0.2, "before": 0.2, "both": 0.2, "all": 0.05, "next": 0.05}
 FITTING_DRAWS, PAIRED_CHANGES, REPEATED_CALLS = 12, 60, 1000
 FORM_SIZES, FORMS_PER_CALL, SMALL_FORM_DIVISOR, GROWN_COST_SHARE = (4, 64, 512, 2048), 2, 1000, 0.5
 CLIMB_STEPS, JOBS_PER_WAVE = 5, 8
@@ -68,7 +68,7 @@ def first(v):
 class Combine:
     def __init__(self, engine, seed):
         self.e, self.s, self.seed = engine, engine.schema, seed
-        self.sums, self.moves, self.tried = Shared({"turn": 0, "paid": 0, "tries": 0, "better": 0, "open": 0}), {}, set()
+        self.sums, self.moves, self.tried = Shared({"turn": 0, "paid": 0, "tries": 0, "better": 0, "open": 0, "making": 0}), {}, set()
         self.others, self.kept = collections.defaultdict(dict), {}
         engine.journal.on.update(edits=self.learn, other=self.another)
         self.options = {n: {a["name"] for a in c["args"] if a["kind"] == "choice"} for n, c in self.s.calls.items()}
@@ -427,8 +427,8 @@ class Combine:
                     before, make = split(steps[i], found[1])
                     front, after = [*steps[:i], *before], [*behind(steps[i], found[1]), *steps[i + 1:]]
                     if any(self.mentions(z, of, number) for z in after):
-                        return front, make, [*after, last]
-                    return [*front, *after], make, [last]
+                        return front, make, [*after, last], (of, number)
+                    return [*front, *after], make, [last], (of, number)
         return None
 
     def making(self, r, make, rest, seen):
@@ -436,6 +436,20 @@ class Combine:
             yield ("make", make["c"], *key), [new, *rest]
         for key, new in self.fitting(r, [make], seen):
             yield key, [*new, *rest]
+
+    def offers(self, make, rest, finds, made):
+        usual = {y["c"]: y for g in reversed(finds) for y in [leaves(self.steps(g)[-1])[-1]]}
+        for call in self.calls:
+            names = {name: longest for name, of, longest in self.s.objects[call] if of == made[0]}
+            if names and call not in (make["c"], rest[-1]["c"]):
+                y = usual.get(call) or self.shaped((call, None, {}), 1)
+                y = {**y, "a": {k: first(v) for k, v in y["a"].items()}, "n": 1}
+                name, listed = next(iter(names.items()))
+                args = {**self.placed(y, rest[-1])["own numbers"], name: [made[1]] if listed else made[1]}
+                tops = {a["name"]: a["hi"] for a in self.s.calls[call]["args"] if a["kind"] == "int" and not a.get("options")}
+                for how, a in (("usual", args), ("top", {**args, **tops})):
+                    if how == "usual" or a != args:
+                        yield ("offer", call, how), [make, *rest[:-1], {**y, "a": a}]
 
     def steps(self, f):
         return until(f.program, dict(zip(("max_step", "max_at"), f.at)))["steps"]
@@ -471,29 +485,38 @@ class Combine:
         at = places[0] if r.random() < 0.5 else r.choice(places)
         front, price = steps[:at], own[at]
         if maker:
-            front, make, rest = maker
+            front, make, rest, made = maker
             at, price = json.dumps(make), f.cost + max(0, f.spent - f.cost) * sum(map(count, [make, *rest])) / sum(counts)
         cap, state = int(CAP_MARGIN * price + TRY_SLACK), named(front)
         reach = CAP_MARGIN * f.spent * (len(front) > 0 and not self.e.keeper.has(state))
         if reach > money / RERUN_CAP_FACTOR / 2:
             return False
         share = max(share, reach)
-        rows = self.making(r, make, rest, seen) if maker else self.late(r, steps[-1], finds, seen) if at == end and end else self.early(r, steps[at:], seen)
-        rows = sorted(((key, tail) for key, tail in rows if (f.text, at, key) not in self.tried), key=lambda t: (-self.weight(t[0]), r.random()))
-        rows = rows[:min(TRIES_PER_ASK, int(share / cap))]
-        rows = rows[:max(0, int((money - self.sums["paid"] - reach) / cap - RERUN_CAP_FACTOR))]
-        cost = reach + cap * len(rows)
-        if not rows or not self.reserve(cost, money - RERUN_CAP_FACTOR * cap):
+        rows = [*self.making(r, make, rest, seen), *self.offers(make, rest, finds, made)] if maker else self.late(r, steps[-1], finds, seen) if at == end and end else self.early(r, steps[at:], seen)
+        objects = maker and [name for name, *_ in self.s.objects[make["c"]]]
+        offered = maker and ("offer", json.dumps([make["c"], {k: v for k, v in make["a"].items() if k not in objects}], sort_keys=True))
+        place = lambda key: offered if key[0] == "offer" else (f.text, at)
+        rows = sorted(((key, tail) for key, tail in rows if (*place(key), key) not in self.tried), key=lambda t: (-self.weight(t[0]), r.random()))
+        again_cap = cap if maker else RERUN_CAP_FACTOR * cap
+        left, fitting = min(share, money - self.sums["paid"] - reach - again_cap), []
+        for row in rows:
+            own_cap = int(CAP_MARGIN * (price - f.cost) + TRY_SLACK) if row[0][0] == "offer" else cap
+            if own_cap <= left and len(fitting) < TRIES_PER_ASK:
+                left -= own_cap
+                fitting.append((row, own_cap))
+        rows, caps = [row for row, _ in fitting], [own_cap for _, own_cap in fitting]
+        cost = reach + sum(caps)
+        if not rows or maker and self.sums["making"] + cost > MAKER_SHARE * money or not self.reserve(cost, money - again_cap, bool(maker)):
             return False
         best, spent = {n: l[0].cost for n, l in self.e.finds().items()}, 0
 
-        def ask(tails, cap):
+        def ask(tails, caps):
             nonlocal spent
-            a = self.e.ask({"steps": front, "digest": "none", "only": COST_FIELDS, "tries": [{**tail, "digest": "none", "max_ins": int(cap)} for tail in tails]}, reach + cap * len(tails) + TRY_SLACK, state=state)
+            a = self.e.ask({"steps": front, "digest": "none", "only": COST_FIELDS, "tries": [{**tail, "digest": "none", "max_ins": int(cap)} for tail, cap in zip(tails, caps)]}, reach + sum(caps) + TRY_SLACK, state=state)
             spent += a["spent"] if a else 0
             return a if a and not a.get("stopped") else None
 
-        a = ask([{"steps": tail} for _, tail in rows], cap)
+        a = ask([{"steps": tail} for _, tail in rows], caps)
         gains, again = [(key, 0) for key, _ in rows], []
         if a:
             for i, ((key, tail), t) in enumerate(zip(rows, a["tries"])):
@@ -510,11 +533,14 @@ class Combine:
                         again.append((far, i, until({"steps": tail}, dict(zip(("max_step", "max_at"), t["cut"])))))
                 gains[i] = key, max(0, min(1, math.log10(rise))) if rise else 0
         self.sums.add("paid", spent - cost)
+        self.sums.add("making", spent * bool(maker))
         for _, _, tail in sorted(again, reverse=True)[:1]:
-            if self.reserve(RERUN_CAP_FACTOR * cap, money, True):
+            more = min(RERUN_CAP_FACTOR * cap, money - self.sums["paid"])
+            if more > cap and self.reserve(more, money, True):
                 spent = 0
-                ask([tail], RERUN_CAP_FACTOR * cap)
-                self.sums.add("paid", spent - RERUN_CAP_FACTOR * cap)
+                ask([tail], [more])
+                self.sums.add("paid", spent - more)
+                self.sums.add("making", spent * bool(maker))
         self.sums.add("tries", len(rows))
         self.sums.add("better", sum(g > 0.02 for _, g in gains))
         self.e.journal.read()
@@ -522,7 +548,8 @@ class Combine:
         if any(l[0].cost > SLIGHTLY_MORE * max(least_cost, best.get(n, 0)) for n, l in self.e.finds().items()):
             with self.sums.lock:
                 self.sums["open"] = max(self.sums["open"], self.sums["paid"] + money * OPEN_MONEY_SHARE)
-        self.e.journal.tell("edits", (f.text, at), gains)
+        for where in {place(key) for key, _ in gains}:
+            self.e.journal.tell("edits", where, [(key, gain) for key, gain in gains if place(key) == where])
         return True
 
     def work(self, money):
