@@ -10,4 +10,4 @@ To integrate padloper projects bring an adapter for each of their components spe
 them. Padloper then iteratively builds and searches for costly combinations.
 
 padloper uses perf counters to count instructions and requires kernel access for this. To make searches faster, it caches large
-states in memory. Use `PADLOPER_HEAP=N` to set a memory limit.
+states in memory.
