@@ -6,15 +6,17 @@ import math
 import random
 
 from engine import CAP_MARGIN, COST_FIELDS, EXPENSIVE_PART_SHARE, NEGLIGIBLE_COST, PART_SEPARATOR, SLIGHTLY_MORE, TRY_SLACK, Shared, bounds, caller, count, is_object, most_expensive, named, until
+from loops import bound, split
 
 TRIES_PER_ASK, RERUN_CAP_FACTOR = 64, 5
 VISIT_DIVISOR, IDLE_VISITS, OPEN_MONEY_SHARE = 5, 20, 0.35
 ALTERNATIVE_TARGETS, ALTERNATIVES_PER_TARGET, ALTERNATIVE_COST_SHARE = 8, 3, 0.5
 SEEN_VALUES, SAMPLED_VALUES = 8, 2
-MOVE_KEY_LENGTH, MOVE_PRIORS = 3, {"top": 0.3, "front": 0.2, "before": 0.2, "both": 0.2, "all": 0.05, "next": 0.05}
+MOVE_KEY_LENGTH, MOVE_PRIORS = 3, {"make": 0.5, "top": 0.3, "front": 0.2, "before": 0.2, "both": 0.2, "all": 0.05, "next": 0.05}
 FITTING_DRAWS, PAIRED_CHANGES, REPEATED_CALLS = 12, 60, 1000
 FORM_SIZES, FORMS_PER_CALL, SMALL_FORM_DIVISOR, GROWN_COST_SHARE = (4, 64, 512, 2048), 2, 1000, 0.5
 CLIMB_STEPS, JOBS_PER_WAVE = 5, 8
+MAKER_SHARE, IDLE_TUNINGS = 0.3, 2
 
 
 def leaves(step):
@@ -29,6 +31,24 @@ def replaced(step, call, name, v):
     if "s" in step:
         return {**step, "s": [replaced(z, call, name, v) for z in step["s"]]}
     return {**step, "a": {**step["a"], name: v}} if step["c"] == call else step
+
+
+def shifted(step, by):
+    if "s" in step:
+        return {**step, "s": [shifted(z, by) for z in step["s"]]}
+    return {**step, "a": {k: {**v, "b": v.get("b", 0) + v["k"][0] * by} if isinstance(v, dict) and v.get("k") else v for k, v in step["a"].items()}}
+
+
+def behind(step, at):
+    i, at = divmod(at, count(step) // step.get("n", 1))
+    out, more = [], step.get("n", 1) - i - 1
+    for s in (bound(s, 0, i) for s in step.get("s", ())):
+        if 0 <= at < count(s):
+            out += behind(s, at)
+        elif at < 0:
+            out.append(s)
+        at -= count(s)
+    return out + ([{**shifted(step, i + 1), "n": more}] if more else [])
 
 
 def sizes(steps):
@@ -356,6 +376,67 @@ class Combine:
                         done.add(text)
                         yield (kind, y["c"], how, own), l
 
+    def instance(self, step, of, number, levels=()):
+        levels = (*levels, step.get("n", 1))
+        if "s" in step:
+            start, each, found = 0, count(step) // levels[-1], []
+            for s in step["s"]:
+                if x := self.instance(s, of, number, levels):
+                    found.append((x[0][:-1], x[0][-1] * each + start + x[1]))
+                start += count(s)
+            return max(found, default=None)
+        args = self.s.calls[step["c"]]["args"]
+        if step["c"] in self.s.outside or all(map(is_object, args)) or of in self.s.owned and step["c"] not in self.s.build:
+            return None
+        for a in args:
+            if a["kind"] == "id" and a["of"] == of:
+                v = step["a"].get(a["name"], a["lo"])
+                v = v if isinstance(v, dict) else {"b": v}
+                k, left, at = [*v.get("k", ()), *[0] * len(levels)][:len(levels)], number - v.get("b", 0), [n - 1 for n in levels]
+                for j in sorted((j for j in range(len(k)) if k[j]), key=lambda j: -abs(k[j])):
+                    at[j] = max(0, min(left // k[j], levels[j] - 1))
+                    left -= k[j] * at[j]
+                if not left and not v.get("m"):
+                    return tuple(at[:-1]), at[-1]
+        return None
+
+    def mentions(self, step, of, number, levels=()):
+        levels = (*levels, step.get("n", 1))
+        if "s" in step:
+            return any(self.mentions(z, of, number, levels) for z in step["s"])
+        for name in [name for name, kind, _ in self.s.objects[step["c"]] if kind == of]:
+            v = step["a"].get(name, 0)
+            if isinstance(v, dict):
+                reach = [0, v["m"] - 1] if v.get("m") else [x * (n - 1) for x, n in [*zip(v.get("k", ()), levels), (v.get("e", 0), v.get("n", 1))]]
+                if sum(x for x in reach if x < 0) <= number - v.get("b", 0) <= sum(x for x in reach if x > 0):
+                    return True
+            elif number in (v if isinstance(v, list) else [v]):
+                return True
+        return False
+
+    def maker(self, r, steps):
+        done, last = split(steps[-1], count(steps[-1]) - 1)
+        steps, used = [*steps[:-1], *done], []
+        for name, of, _ in self.s.objects[last["c"]]:
+            v = last["a"].get(name, 0)
+            v = [v.get("b", 0) + v.get("e", 0) * r.randrange(max(1, v.get("n", 1)))] if isinstance(v, dict) else v if isinstance(v, list) else [v]
+            used += [(of, r.choice(v))] if v else []
+        for of, number in r.sample(used, len(used)):
+            for i in reversed(range(len(steps))):
+                if found := self.instance(steps[i], of, number):
+                    before, make = split(steps[i], found[1])
+                    front, after = [*steps[:i], *before], [*behind(steps[i], found[1]), *steps[i + 1:]]
+                    if any(self.mentions(z, of, number) for z in after):
+                        return front, make, [*after, last]
+                    return [*front, *after], make, [last]
+        return None
+
+    def making(self, r, make, rest, seen):
+        for key, new in list(self.variants(r, make, seen))[1:]:
+            yield ("make", make["c"], *key), [new, *rest]
+        for key, new in self.fitting(r, [make], seen):
+            yield key, [*new, *rest]
+
     def steps(self, f):
         return until(f.program, dict(zip(("max_step", "max_at"), f.at)))["steps"]
 
@@ -378,19 +459,26 @@ class Combine:
     def ratio(self, best, calls):
         return max((c["max"] / best[n] for n, c in calls.items() if n in best), default=0)
 
-    def visit(self, r, f, finds, share, money):
+    def visit(self, r, f, finds, share, money, making=False):
         steps, seen = self.steps(f), self.usual(finds)
+        maker = making and self.maker(r, steps)
+        if making and not maker:
+            return False
         end, counts = len(steps) - 1, [count(z) for z in steps]
         full = counts.index(max(counts)) + 1 if max(counts) > REPEATED_CALLS else 0
         own = {0: f.spent, full: f.spent if not full else f.cost + f.spent / 10, end: min(f.spent, f.cost * counts[-1])}
         places = [k for k, v in sorted(own.items()) if k <= end and (k or CAP_MARGIN * v < share)] or [end]
         at = places[0] if r.random() < 0.5 else r.choice(places)
-        cap, state = int(CAP_MARGIN * own[at] + TRY_SLACK), named(steps[:at])
-        reach = CAP_MARGIN * f.spent * (at > 0 and not self.e.keeper.has(state))
+        front, price = steps[:at], own[at]
+        if maker:
+            front, make, rest = maker
+            at, price = json.dumps(make), f.cost + max(0, f.spent - f.cost) * sum(map(count, [make, *rest])) / sum(counts)
+        cap, state = int(CAP_MARGIN * price + TRY_SLACK), named(front)
+        reach = CAP_MARGIN * f.spent * (len(front) > 0 and not self.e.keeper.has(state))
         if reach > money / RERUN_CAP_FACTOR / 2:
             return False
         share = max(share, reach)
-        rows = self.late(r, steps[-1], finds, seen) if at == end and end else self.early(r, steps[at:], seen)
+        rows = self.making(r, make, rest, seen) if maker else self.late(r, steps[-1], finds, seen) if at == end and end else self.early(r, steps[at:], seen)
         rows = sorted(((key, tail) for key, tail in rows if (f.text, at, key) not in self.tried), key=lambda t: (-self.weight(t[0]), r.random()))
         rows = rows[:min(TRIES_PER_ASK, int(share / cap))]
         rows = rows[:max(0, int((money - self.sums["paid"] - reach) / cap - RERUN_CAP_FACTOR))]
@@ -401,7 +489,7 @@ class Combine:
 
         def ask(tails, cap):
             nonlocal spent
-            a = self.e.ask({"steps": steps[:at], "digest": "none", "only": COST_FIELDS, "tries": [{**tail, "digest": "none", "max_ins": int(cap)} for tail in tails]}, reach + cap * len(tails) + TRY_SLACK, state=state)
+            a = self.e.ask({"steps": front, "digest": "none", "only": COST_FIELDS, "tries": [{**tail, "digest": "none", "max_ins": int(cap)} for tail in tails]}, reach + cap * len(tails) + TRY_SLACK, state=state)
             spent += a["spent"] if a else 0
             return a if a and not a.get("stopped") else None
 
@@ -413,7 +501,7 @@ class Combine:
                 if key[0] == "own" and key[2] in self.options[key[1]] and t.get("ok"):
                     for n, c in most_expensive(t).items():
                         if n in best and c["max"] >= ALTERNATIVE_COST_SHARE * best[n] and c["max"] > self.others[n].get(key[1:], (0,))[0]:
-                            self.e.journal.tell("other", n, key[1:], c["max"], [*steps[:at], *tail])
+                            self.e.journal.tell("other", n, key[1:], c["max"], [*front, *tail])
                 if t.get("cut"):
                     inner = {n + PART_SEPARATOR + p: c for n, l in t.get("whole", {}).items() for p, c in l.items()}
                     far = self.ratio(best, {n: c for n, c in {**t["calls"], **inner}.items() if [c["max_step"], c["max_at"]] == t["cut"]})
@@ -451,5 +539,10 @@ class Combine:
             order = sorted(found, key=lambda t: found[t][0].spent)
             worth = [(found[t][0].cost / found[t][0].spent ** 0.5) ** 0.7 for t in order]
             target = max(order, key=lambda t: worth[order.index(t)]) if turn == 1 else r.choices(order, worth)[0]
-            f = min((f for f in found[target] if f.cost > 0.9 * found[target][0].cost), key=lambda f: f.spent)
-            idle = 0 if self.visit(r, f, list({l[0].text + str(l[0].at): l[0] for l in found.values()}.values()), money / VISIT_DIVISOR / 2, money) else idle + 1
+            finds, share = list({l[0].text + str(l[0].at): l[0] for l in found.values()}.values()), money / VISIT_DIVISOR / 2
+            cheapest = lambda l: min((f for f in l if f.cost > 0.9 * l[0].cost), key=lambda f: f.spent)
+            f, tuned, still = cheapest(found[target]), 0, 0 if r.random() < MAKER_SHARE else IDLE_TUNINGS
+            while still < IDLE_TUNINGS and self.visit(r, f, finds, share, money, True):
+                old, f = f, cheapest(self.e.finds().get(target, found[target]))
+                tuned, still = tuned + 1, 0 if f.cost > SLIGHTLY_MORE * old.cost else still + 1
+            idle = 0 if tuned or self.visit(r, f, finds, share, money) else idle + 1
