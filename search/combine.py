@@ -16,7 +16,7 @@ MOVE_KEY_LENGTH, MOVE_PRIORS = 3, {"make": 0.5, "offer": 1, "top": 0.3, "front":
 FITTING_DRAWS, PAIRED_CHANGES, REPEATED_CALLS = 12, 60, 1000
 FORM_SIZES, FORMS_PER_CALL, SMALL_FORM_DIVISOR, GROWN_COST_SHARE = (4, 64, 512, 2048), 2, 1000, 0.5
 CLIMB_STEPS, JOBS_PER_WAVE = 5, 8
-MAKER_SHARE, IDLE_TUNINGS = 0.3, 2
+MAKER_SHARE, LEAST_MAKER_SHARE, MAKER_VISITS, IDLE_TUNINGS = 0.3, 0.03, 3, 2
 
 
 def leaves(step):
@@ -69,7 +69,7 @@ class Combine:
     def __init__(self, engine, seed):
         self.e, self.s, self.seed = engine, engine.schema, seed
         self.sums, self.moves, self.tried = Shared({"turn": 0, "paid": 0, "tries": 0, "better": 0, "open": 0, "making": 0}), {}, set()
-        self.others, self.kept = collections.defaultdict(dict), {}
+        self.others, self.kept, self.purse = collections.defaultdict(dict), {}, 0
         engine.journal.on.update(edits=self.learn, other=self.another)
         self.options = {n: {a["name"] for a in c["args"] if a["kind"] == "choice"} for n, c in self.s.calls.items()}
         self.calls = [n for n, c in self.s.calls.items() if not c.get("auto") and n not in self.s.build and n not in self.s.outside]
@@ -464,10 +464,16 @@ class Combine:
                         seen[z["c"], k].append(v)
         return seen
 
-    def reserve(self, cost, money, sure=False):
+    def pay(self, cost, making):
         with self.sums.lock:
-            fits = self.sums["paid"] + cost <= (money if sure else min(money, self.sums["open"]))
+            self.sums["paid"] += cost
+            self.sums["making"] += cost * bool(making)
+
+    def reserve(self, cost, money, sure=False, making=False):
+        with self.sums.lock:
+            fits = self.sums["making"] + cost <= self.purse if making else self.sums["paid"] + cost <= (money if sure else min(money, self.sums["open"]))
             self.sums["paid"] += cost * fits
+            self.sums["making"] += cost * fits * bool(making)
             return fits
 
     def ratio(self, best, calls):
@@ -489,7 +495,8 @@ class Combine:
             at, price = json.dumps(make), f.cost + max(0, f.spent - f.cost) * sum(map(count, [make, *rest])) / sum(counts)
         cap, state = int(CAP_MARGIN * price + TRY_SLACK), named(front)
         reach = CAP_MARGIN * f.spent * (len(front) > 0 and not self.e.keeper.has(state))
-        if reach > money / RERUN_CAP_FACTOR / 2:
+        share = self.purse / MAKER_VISITS if maker else share
+        if reach > (share if maker else money / RERUN_CAP_FACTOR / 2):
             return False
         share = max(share, reach)
         rows = [*self.making(r, make, rest, seen), *self.offers(make, rest, finds, made)] if maker else self.late(r, steps[-1], finds, seen) if at == end and end else self.early(r, steps[at:], seen)
@@ -497,8 +504,8 @@ class Combine:
         offered = maker and ("offer", json.dumps([make["c"], {k: v for k, v in make["a"].items() if k not in objects}], sort_keys=True))
         place = lambda key: offered if key[0] == "offer" else (f.text, at)
         rows = sorted(((key, tail) for key, tail in rows if (*place(key), key) not in self.tried), key=lambda t: (-self.weight(t[0]), r.random()))
-        again_cap = cap if maker else RERUN_CAP_FACTOR * cap
-        left, fitting = min(share, money - self.sums["paid"] - reach - again_cap, MAKER_SHARE * money - self.sums["making"] - reach if maker else math.inf), []
+        again_cap = RERUN_CAP_FACTOR * cap
+        left, fitting = min(share, (self.purse - self.sums["making"] if maker else money - self.sums["paid"] - again_cap) - reach), []
         for row in rows:
             own_cap = int(CAP_MARGIN * (price - f.cost) + TRY_SLACK) if row[0][0] == "offer" else cap
             if own_cap <= left and len(fitting) < TRIES_PER_ASK:
@@ -506,7 +513,7 @@ class Combine:
                 fitting.append((row, own_cap))
         rows, caps = [row for row, _ in fitting], [own_cap for _, own_cap in fitting]
         cost = reach + sum(caps)
-        if not rows or maker and self.sums["making"] + cost > MAKER_SHARE * money or not self.reserve(cost, money - again_cap, bool(maker)):
+        if not rows or not self.reserve(cost, money - again_cap, making=maker):
             return False
         best, spent = {n: l[0].cost for n, l in self.e.finds().items()}, 0
 
@@ -532,15 +539,13 @@ class Combine:
                     if far > 0.7:
                         again.append((far, i, until({"steps": tail}, dict(zip(("max_step", "max_at"), t["cut"])))))
                 gains[i] = key, max(0, min(1, math.log10(rise))) if rise else 0
-        self.sums.add("paid", spent - cost)
-        self.sums.add("making", spent * bool(maker))
+        self.pay(spent - cost, maker)
         for _, _, tail in sorted(again, reverse=True)[:1]:
-            more = min(RERUN_CAP_FACTOR * cap, money - self.sums["paid"])
-            if more > cap and self.reserve(more, money, True):
+            more = min(again_cap, max(money - self.sums["paid"], self.purse - self.sums["making"] if maker else 0))
+            if more > cap and (maker or self.reserve(more, money, True)):
                 spent = 0
                 ask([tail], [more])
-                self.sums.add("paid", spent - more)
-                self.sums.add("making", spent * bool(maker))
+                self.pay(spent - more * (not maker), maker)
         self.sums.add("tries", len(rows))
         self.sums.add("better", sum(g > 0.02 for _, g in gains))
         self.e.journal.read()
@@ -554,6 +559,7 @@ class Combine:
 
     def work(self, money):
         idle, self.sums["open"] = 0, max(self.sums["open"], money * OPEN_MONEY_SHARE)
+        self.purse = max(MAKER_SHARE * money, LEAST_MAKER_SHARE * self.e.budget)
         while idle < IDLE_VISITS:
             with self.sums.lock:
                 self.sums["turn"] += 1
@@ -568,7 +574,7 @@ class Combine:
             target = max(order, key=lambda t: worth[order.index(t)]) if turn == 1 else r.choices(order, worth)[0]
             finds, share = list({l[0].text + str(l[0].at): l[0] for l in found.values()}.values()), money / VISIT_DIVISOR / 2
             cheapest = lambda l: min((f for f in l if f.cost > 0.9 * l[0].cost), key=lambda f: f.spent)
-            f, tuned, still = cheapest(found[target]), 0, 0 if r.random() < MAKER_SHARE else IDLE_TUNINGS
+            f, tuned, still = cheapest(found[target]), 0, 0 if r.random() < MAKER_SHARE or money <= 0 else IDLE_TUNINGS
             while still < IDLE_TUNINGS and self.visit(r, f, finds, share, money, True):
                 old, f = f, cheapest(self.e.finds().get(target, found[target]))
                 tuned, still = tuned + 1, 0 if f.cost > SLIGHTLY_MORE * old.cost else still + 1
