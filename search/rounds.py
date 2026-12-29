@@ -19,7 +19,7 @@ import pairs
 import replay
 import take
 import transfer
-from engine import DEFAULT_BUDGET, ENDED_BY_THE_KERNEL, LARGE_STATE_CALLS, LOST_TO_MEMORY, PART_SEPARATOR, Schema, by_time, caller, count, instructions, memory_left, names, same_execution, settings, taken_by_the_kernel, times
+from engine import CLEARLY_MORE, DEFAULT_BUDGET, ENDED_BY_THE_KERNEL, LARGE_STATE_CALLS, LOST_TO_MEMORY, PART_SEPARATOR, Schema, by_time, caller, count, instructions, memory_left, names, same_execution, settings, taken_by_the_kernel, times
 
 HERE = Path(__file__).resolve().parent
 LATEST_JOBS, EVEN_TIME_SHARE = 3, 0.3
@@ -138,6 +138,13 @@ class Component:
             raise
         self.memory.crossed(state["n"], self.mark(lines))
         return take.lines_of_result(d, f"pairs behind {state['n']}")
+
+    def better_loop_waits(self):
+        lines, best = self.memory.lines(), {}
+        for d in lines:
+            if take.steady(d):
+                best[d["list"], d["call"]] = max(best.get((d["list"], d["call"]), 0), d["cost"])
+        return any(d["what"] == "open" and d["cost"] > CLEARLY_MORE * best.get((d["list"], d["call"]), 0) and d["cost"] >= take.LEAST_RATES[d["list"] == "per_second"] for d in lines)
 
     def loops(self, seed, out):
         open_before = [d["n"] for d in self.memory.of("open")]
@@ -264,10 +271,13 @@ def keeps_failing(rows, kind):
     return len(rows) == LATEST_JOBS and all(r.get("failed") and not (r.get("short") and r["jobs"] > 1) for r in rows)
 
 
-def loops_are_due(log, component):
+def loops_are_due(log, component, better_waits=False):
     rows = [r for r in log if r["component"] == component]
     last = max((i for i, r in enumerate(rows) if r["kind"] == "loops"), default=None)
-    return bool(rows) if last is None else sum(r["seconds"] for r in rows[last + 1:]) >= rows[last]["seconds"]
+    if last is None:
+        return bool(rows)
+    since = rows[last + 1:]
+    return better_waits and bool(since) or sum(r["seconds"] for r in since) >= rows[last]["seconds"]
 
 
 def last_gain(log, component):
@@ -367,7 +377,7 @@ def main():
     ap.add_argument("--processes", type=int, default=os.cpu_count() or 1, help="processes of all jobs together, all processors if it is left out")
     ap.add_argument("--gb", type=float, help="memory for all jobs together, most of what is free if it is left out")
     ap.add_argument("--budget", type=float, default=DEFAULT_BUDGET, help="instructions of an ordinary search")
-    ap.add_argument("--loop-seconds", type=float, default=600, help="time of a job of the kind `loops`; the next one of its component comes when its other jobs took as long")
+    ap.add_argument("--loop-seconds", type=float, default=600, help="time of a job of the kind `loops`; the next one of its component comes when its other jobs took as long, or after one job if a loop that is not confirmed yet would be the best")
     ap.add_argument("--seed", type=int, default=1000, help="seed of the first search; later ones count up")
     ap.add_argument("--kinds", nargs="+", default=JOB_KINDS[:-1], help="kinds of jobs to do")
     ap.add_argument("--leave", nargs="+", default=["begin", "alone"], help="phases that the kind `without` leaves out")
@@ -412,7 +422,7 @@ def main():
         ways = {}
         for kind in a.kinds:
             for n, c in components.items():
-                if rests(mine[n], n) and kind != "carry" or keeps_failing(mine[n], kind) or active[n, kind] and kind in ONE_AT_A_TIME or kind == "loops" and a.kinds != ["loops"] and not loops_are_due(mine[n], n):
+                if rests(mine[n], n) and kind != "carry" or keeps_failing(mine[n], kind) or active[n, kind] and kind in ONE_AT_A_TIME or kind == "loops" and a.kinds != ["loops"] and not loops_are_due(mine[n], n, c.better_loop_waits()):
                     continue
                 if (what := c.candidate(kind, done[n, kind], crossing[n])) is not None:
                     ways[n, kind] = what
