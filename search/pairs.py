@@ -362,8 +362,8 @@ class PairsBehindState:
         money = FIRST_CALLS_SHARE * (self.end - self.e.spent) if few else math.inf
         self.stop = self.e.spent + money
         guess = {text(steps): a.get("spent", 0) * sum(map(count, steps)) / sum(map(count, f.steps)) for (f, _, _), a in zip(before, got) if a.get("ok") for _, steps in ways_to_repeat(self.s, self.state, f)}
-        again = [(f, word, steps) for f, _, _ in before for word, steps in ways_to_repeat(self.s, self.state, f) if guess.get(text(steps), math.inf) <= COST_GUESS_MARGIN * self.long / (1 if not few or word == f"{REPEATS} times" else REPEATS)]
-        again, _ = affordable(in_turns(again, lambda x: (x[0].call, x[1])), lambda x: guess[text(x[2])], money)
+        again = [(f, word, steps) for f, _, _ in before for word, steps in ways_to_repeat(self.s, self.state, f) if not few and word == f"{REPEATS} times" or guess.get(text(steps), math.inf) <= COST_GUESS_MARGIN * self.long / (REPEATS if few and word != f"{REPEATS} times" else 1)]
+        again, _ = affordable(in_turns(again, lambda x: (x[0].call, x[1])), lambda x: guess.get(text(x[2]), 0), money)
         got += self.many([ask(steps, self.long) for _, _, steps in again], PAIRS_PER_ASK)
         before += again
         self.paid("every call alone")
