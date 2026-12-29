@@ -498,7 +498,7 @@ class Combine:
         place = lambda key: offered if key[0] == "offer" else (f.text, at)
         rows = sorted(((key, tail) for key, tail in rows if (*place(key), key) not in self.tried), key=lambda t: (-self.weight(t[0]), r.random()))
         again_cap = cap if maker else RERUN_CAP_FACTOR * cap
-        left, fitting = min(share, money - self.sums["paid"] - reach - again_cap), []
+        left, fitting = min(share, money - self.sums["paid"] - reach - again_cap, MAKER_SHARE * money - self.sums["making"] - reach if maker else math.inf), []
         for row in rows:
             own_cap = int(CAP_MARGIN * (price - f.cost) + TRY_SLACK) if row[0][0] == "offer" else cap
             if own_cap <= left and len(fitting) < TRIES_PER_ASK:
