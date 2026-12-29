@@ -23,7 +23,7 @@ A worker reads one program for each line of its input and answers each with one 
 
 If the input of `worker` is a listening socket, it is a **keeper**: it holds full states for all processes of a search. Each request is a connection. The client sends the name of a state, 16 bytes. The keeper answers with a line: `1` if it does not know the state, otherwise `0`, then a space and the name for each state that it holds. After a `1` the client sends the program that reaches the state, as a line, and then in both cases the program with the `tries`, whose `steps` are empty, as another, and closes its side. The keeper writes the answer and closes. A connection without a name only gets the line. The keeper decides itself which states it gives up.
 
-`PADLOPER_ROOM` in the environment says how many MiB of memory a worker or keeper may use. The searches set it, from the memory of their unit or, if `PADLOPER_JOB_ROOM` says fewer MiB, from that. All settings that begin with `PADLOPER_` reach it.
+`PADLOPER_ROOM` in the environment says how many MiB of memory a worker or keeper may use. The searches set it, from the memory of their unit or, if `PADLOPER_JOB_ROOM` says fewer MiB, from that. All settings that begin with `PADLOPER_` reach it. `PADLOPER_LEARNED` gives the searches learned numbers, `[["Call","argument",number],...]`; `find.py --compared` lists those that it learned as `learned` in its result.
 
 ## schema.json
 ```

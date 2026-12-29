@@ -784,7 +784,7 @@ class Loops:
             yield base
             for a in self.s.calls[call]["args"]:
                 if a["kind"] == "int" and args == self.options(call)[0]:
-                    for v in {min(a["hi"], a["lo"] + 1), a["hi"]} - {a["lo"]}:
+                    for v in {min(a["hi"], a["lo"] + 1), a["hi"], *a.get("learned", ())} - {a["lo"]}:
                         yield {**base, "a": {**base["a"], a["name"]: v}}
 
     def again(self, body, j, call):

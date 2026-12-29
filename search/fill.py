@@ -202,7 +202,7 @@ class Climb:
             return None
         if a["kind"] == "int" and r.random() < 0.2:
             return {"how": r.choice(NUMBERING_WAYS), "by": 1}
-        return r.randint(lo, hi) if a.get("options") else r.choice([lo, hi, r.choice([v for v in self.numbers if lo <= v <= hi] or [hi])])
+        return r.randint(lo, hi) if a.get("options") else r.choice([lo, hi, self.s.limit(r, a, hi, self.numbers)])
 
     def part(self):
         call, args = self.r.choice(self.calls), {}

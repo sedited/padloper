@@ -192,7 +192,7 @@ def forms(schema, state, missing, apart=0, given=None):
         plain, objects = [("", {})], [a for a in c["args"] if is_object(a)]
         for a in c["args"]:
             if not is_object(a):
-                for v in range(1, len(a["options"])) if a.get("options") else {a["hi"]} - {a["lo"]}:
+                for v in range(1, len(a["options"])) if a.get("options") else {a["hi"], *a.get("learned", ())} - {a["lo"]}:
                     plain.append((f" {a['name']}={v}", {a["name"]: [v] if a["kind"] == "list" else v}))
         if given is not None:
             lists = [a for a in objects if a["kind"] == "list"]

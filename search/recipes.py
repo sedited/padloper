@@ -6,7 +6,7 @@ import json
 import math
 import random
 
-from engine import LARGEST_RUN_DIVISOR, PLACES_PER_CALL, Shared, bounds, is_object, whole
+from engine import LARGEST_RUN_DIVISOR, LEARNED_PER_ARGUMENT, PLACES_PER_CALL, Shared, bounds, is_object, whole
 
 WALK_STEPS, WALK_SHARE = 60, 0.35
 PROGRAMS_PER_GROUP, COVERAGE_RUN_CAP = 16, 30_000_000
@@ -26,7 +26,7 @@ def number(schema, r, a):
     if m < 0.8:
         return min(hi, lo + int(math.exp(r.random() * math.log(min(hi - lo, 1000) + 1))))
     if m < 0.93:
-        return r.choice([v for v in schema.limits if lo <= v <= hi] or [lo])
+        return schema.limit(r, a, lo)
     return hi
 
 
@@ -37,7 +37,7 @@ def value(schema, r, a, few, big):
         return r.randrange(len(a["options"]))
     if a["kind"] == "int":
         v = number(schema, r, a)
-        return v if big or v - a["lo"] <= 100 else a["lo"]
+        return v if big or v - a["lo"] <= 100 or v in a.get("learned", ()) else a["lo"]
     n = min(a["max_len"], r.choice([1, 1, 2, 3]))
     if a.get("options"):
         return [r.randrange(len(a["options"]))] * n
@@ -186,6 +186,17 @@ class Recipes:
             steps.insert(r.randrange(len(steps)), {"c": c["name"], "a": {a["name"]: value(schema, r, a, few, False) for a in c["args"]}})
         return steps
 
+    def usual(self, a):
+        return [a["lo"], min(a["hi"], a["lo"] + 1), a["hi"]]
+
+    def learned(self):
+        opened, out = collections.Counter(), collections.defaultdict(list)
+        for _, steps in self.out:
+            opened.update({(s["c"], a["name"], v) for s in steps for a in self.e.schema.calls[s["c"]]["args"] if a["kind"] == "int" for v in [s["a"][a["name"]]] if v not in (*self.usual(a), *self.e.schema.limits, *a.get("learned", ()))})
+        for (call, name, v), _ in opened.most_common():
+            out[call, name].append([call, name, v])
+        return [row for rows in out.values() for row in rows[:LEARNED_PER_ARGUMENT]]
+
     def fitted(self, turn):
         r = random.Random(f"{self.seed}/{turn}/fitted")
         front, out = [self.longer(r)], []
@@ -289,16 +300,17 @@ class Recipes:
         for i, s in enumerate(steps):
             for a in schema.calls[s["c"]]["args"]:
                 v = s["a"].get(a["name"])
-                w = None
-                if a["kind"] == "int" and v is not None and v != a["lo"]:
-                    w = a["lo"]
+                simpler = []
+                if a["kind"] == "int" and v is not None:
+                    simpler = list(itertools.takewhile(lambda w: w != v, self.usual(a) if self.compared else [a["lo"]]))
                 elif isinstance(v, list) and len(v) > 1:
-                    w = v[:1]
-                if w is not None:
+                    simpler = [v[:1]]
+                for w in simpler:
                     n = copied(steps)
                     n[i]["a"][a["name"]] = w
                     if (yield from ok(n)):
                         steps = n
+                        break
         steps = (yield from drop(steps, 1)) if len(steps) > 2 else steps
         num, count = {}, collections.Counter()
 

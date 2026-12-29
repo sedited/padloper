@@ -405,7 +405,7 @@ class Search:
     def values(self, base):
         out = [base]
         for a in self.s.calls[base["c"]]["args"]:
-            for v in range(1, len(a["options"])) if a.get("options") else () if is_object(a) else {a["hi"]} - {a["lo"]}:
+            for v in range(1, len(a["options"])) if a.get("options") else () if is_object(a) else {a["hi"], *a.get("learned", ())} - {a["lo"]}:
                 out.append({**base, "a": {**base["a"], a["name"]: [v] if a["kind"] == "list" else v}})
         return out
 
@@ -724,7 +724,7 @@ class Search:
             if args:
                 a = r.choice(args)
                 lo, hi = bounds(a)
-                v = r.choice([lo, hi, min(hi, lo + 1), r.choice([z for z in self.s.limits if lo <= z <= hi] or [lo]), r.randint(lo, hi)])
+                v = r.choice([lo, hi, min(hi, lo + 1), self.s.limit(r, a, lo), r.randint(lo, hi)])
                 s["a"][a["name"]] = [v] if a["kind"] == "list" else v
         elif q < 0.88 and len(x.steps) > 1:
             x.steps.pop(r.randrange(len(x.steps) - 1))
@@ -1564,6 +1564,8 @@ def find(folder, seed, budget, jobs, log, groups=False, save=lambda best: None, 
     setting = drawn(schema, seed)
     log(f"the rest of the budget with {json.dumps(setting)}")
     more = search(folder, seed, SETTING_SHARE * budget, jobs, log, groups, label=label, leave=leave, crossing=crossing, timed=timed, compared=compared, setting=setting)
+    if compared:
+        out["learned"] += [row for row in more["learned"] if row not in out["learned"]]
     for r in list(more_expensive(more["results"], out["results"])):
         if state := (r.get("measured") or {}).get("state"):
             state["steps"] += len(setting)
@@ -1629,7 +1631,7 @@ def search(folder, seed, budget, jobs, log, groups=False, save=lambda best: None
         log(f"{wait} of {len(late)} expensive finds wait, {len(slowly)} of them ran again with the wait in small steps, spent {e.spent - spent:.3g} more")
         results = [{"target": target_name(t), **({"a": before} if before else {}), "claim": x.ins, "estimate": min(x.time, measure.estimate(x.ins, m)) if m else x.time, "seeds": x.seeds, "program": x.program, **({"with": x.inner} if x.inner else {}), **({"places": where[t, x.text]} if (t, x.text) in where else {}), **({"measured": m} if m else {}), **({"in_small_steps": slowly[i]} if i in slowly else {})}
                    for i, (t, before, x) in enumerate(rows) for m in [more.get(i)]]
-        return {"component": e.schema.raw["component"], "seed": seed, "budget_ins": int(budget), "spent": int(spent), "odd": f.odd, "held_once": f.once, **({"on": on} if (on := e.on) else {}),
+        return {"component": e.schema.raw["component"], "seed": seed, "budget_ins": int(budget), "spent": int(spent), "odd": f.odd, "held_once": f.once, **({"learned": s.source.learned()} if compared else {}), **({"on": on} if (on := e.on) else {}),
                 "variants": [{"target": ("step:" if PART_SEPARATOR in t else "call:") + t, "claim": cost, "program": p} for t, cost, p in near.alternatives()],
                 "results": slower_ones(results)}
     finally:

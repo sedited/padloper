@@ -83,7 +83,7 @@ class Combine:
         if a["kind"] == "list":
             return [[], *some(r, seen[call, a["name"]])]
         lo, hi = bounds(a)
-        return list(dict.fromkeys([lo, min(hi, lo + 1), hi, *some(r, [v for v in self.s.limits if lo < v < hi]), *some(r, seen[call, a["name"]])]))
+        return list(dict.fromkeys([lo, min(hi, lo + 1), hi, *some(r, [v for v in self.s.limits if lo < v < hi]), *some(r, a.get("learned", ())), *some(r, seen[call, a["name"]])]))
 
     def fitting(self, r, steps, seen):
         own = [z for s in steps for z in leaves(s)]

@@ -227,6 +227,9 @@ class Memory:
     def of(self, what):
         return [d for d in self.lines() if d["what"] == what]
 
+    def learned(self):
+        return [[d["call"], d["argument"], d["value"]] for d in self.of("value")]
+
     def change(self, f):
         self.path.parent.mkdir(parents=True, exist_ok=True)
         lock = os.open(self.path.parent, os.O_RDONLY)
@@ -316,7 +319,7 @@ class Memory:
         if steady(d):
             return json.dumps(["loop", d["list"], d["who"], d["call"], *own])
         return {"find": lambda: json.dumps([d["target"], d.get("a", ""), d.get("operator", False), *own]), "form": lambda: json.dumps([d["form"]["call"], d["form"]["name"]]),
-                "later": lambda: json.dumps([d["target"], d.get("a", ""), d.get("operator", False), "later", *own])}.get(d["what"], lambda: json.dumps(d.get("program", d["what"])))()
+                "later": lambda: json.dumps([d["target"], d.get("a", ""), d.get("operator", False), "later", *own]), "value": lambda: json.dumps([d["call"], d["argument"], d["value"]])}.get(d["what"], lambda: json.dumps(d.get("program", d["what"])))()
 
     @staticmethod
     def better(new, old):
@@ -343,7 +346,7 @@ def lines_of_result(d, source):
                         **{k: r[k] for k in ("cut", "price", "alone", "sent", "estimate") if r.get(k) is not None}})
     for r in d.get("later", ()):
         out.append({"what": "later", "target": r["target"], "a": r["a"].split(" ")[0], "operator": r["operator"], "cost": r["cost"], "price": r["price"], "cut": r["cut"], "program": {"steps": r["program"]["steps"]}, "from": source})
-    return out
+    return out + [{"what": "value", "call": call, "argument": name, "value": v, "from": source} for call, name, v in d.get("learned", ())]
 
 
 def lines_of_loops(rows, source):

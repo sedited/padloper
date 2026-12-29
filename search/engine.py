@@ -44,6 +44,7 @@ SHORT_RUN_CAP, ANY_RUN_CAP, MAKE_CAP = 1e9, 1e13, 1e10
 COST_MARGIN, CAP_MARGIN, LOOSE_CAP_MARGIN, COST_GUESS_MARGIN = 1.1, 1.3, 1.5, 1.5
 CONFIRM_SEEDS = 1, 2
 HIGH_LEVEL_SHARE, LARGE_STATE_CALLS = 0.5, 100
+LEARNED_PER_ARGUMENT, LEARNED_SHARE = 4, 0.5
 PR_SET_PDEATHSIG = 1
 
 
@@ -98,6 +99,18 @@ class Schema:
                     self.top[a["of"]] = min(self.top.get(a["of"], 1 << 60), a["hi"])
         self.finish = [{"c": n, "a": {}} for n, c in self.calls.items() if c.get("finish")][:1]
         self.objects = {n: [(a["name"], a["of"], a["max_len"] if a["kind"] == "list" else 0) for a in c["args"] if is_object(a)] for n, c in self.calls.items()}
+
+    def learn(self, rows):
+        for call, name, v in rows:
+            for a in self.calls.get(call, {"args": ()})["args"]:
+                if a["name"] == name and a["kind"] == "int" and a["lo"] <= v <= a["hi"]:
+                    a["learned"] = [*(x for x in a.get("learned", ()) if x != v), v][-LEARNED_PER_ARGUMENT:]
+
+    def limit(self, r, a, usual, numbers=None):
+        if a.get("learned") and r.random() < LEARNED_SHARE:
+            return r.choice(a["learned"])
+        lo, hi = bounds(a)
+        return r.choice([v for v in (self.limits if numbers is None else numbers) if lo <= v <= hi] or [usual])
 
     def apart(self, call):
         return min(self.triggers[t] for t in self.calls[call]["trigger"] if t in self.triggers)
@@ -474,6 +487,7 @@ class Engine:
     def __init__(self, folder, budget, jobs, log=print, setting=()):
         self.folder, self.budget, self.jobs, self.log, self.setting = folder, budget, jobs, log, list(setting)
         self.schema = Schema(json.loads((folder / "schema.json").read_text()))
+        self.schema.learn(json.loads(os.environ.get("PADLOPER_LEARNED", "[]")))
         self.sums, self.env = Shared({"spent": 0, "held": 0, "runs": 0, "heap": 0, "full": 0, "lost": 0}), room(jobs)
         self.lock = multiprocessing.get_context("fork").RLock()
         self.best, self.workers, self.slots, self.until, self.own, self.cheap = {}, {}, [], None, 0, budget / 1e3
