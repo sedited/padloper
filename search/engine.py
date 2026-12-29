@@ -24,9 +24,10 @@ from pathlib import Path
 
 
 ANSWER_FIELDS = ["steps", "calls", "skipped", "ins", "max", "max_step", "max_at", "odd", "whole", "cut", "meters", "shape", "digest", "sent", "loop", "waited", "pass", "looks", "paid", "room"]
-COST_FIELDS = [*ANSWER_FIELDS[:10], "kins", "l2", "max_kins", "max_l2"]
+TIME_FIELDS = ["kins", "l2", "max_kins", "max_l2"]
+COST_FIELDS = [*ANSWER_FIELDS[:10], *TIME_FIELDS]
 MISS_INSTRUCTIONS = json.loads((Path(__file__).parent / "price.json").read_text())["miss"]
-TIME_PREFIX, LEAST_TIME_GAIN, LEAST_TIME_LEAD = "time:", 1.1, 1.25
+TIME_PREFIX, LEAST_TIME_GAIN, LEAST_TIME_LEAD, LEAD_BELOW_CAUSE_COST = "time:", 1.1, 1.25, 2
 SHARED_SLOTS, PLACES_PER_CALL, PLACE_BYTES = 1 << 16, 1 << 20, 16
 PR_SET_PDEATHSIG, ENDING_TAKES_S = 1, 1
 FIRST_TO_END_WITHOUT_MEMORY, ENDED_BY_THE_KERNEL = "1000", "signal 9"
@@ -222,6 +223,10 @@ def untimed(target):
     return target.removeprefix(TIME_PREFIX)
 
 
+def least_time(estimates):
+    return min(CAUSE_COST, LEAD_BELOW_CAUSE_COST * max(estimates, default=CAUSE_COST))
+
+
 def instructions(find):
     return find.get("instructions", find["cost"])
 
@@ -244,8 +249,10 @@ def times(a):
     for n, l in a.get("whole", {}).items():
         for part, c in l.items():
             step = (a.get("steps") or [])[c["max_step"]:][:1] or [{}]
+            if "l2" not in step[0]:
+                continue
             apart = sum(v * alone(calls[k]) / max(1, calls[k]["max"]) if k in calls else v for k, v in c.get("with", {}).items())
-            out[n + PART_SEPARATOR + part] = max(c["max"], int(min(estimated_time(c["max"], step[0]["kins"], step[0]["l2"]) if "l2" in step[0] else math.inf, apart or c["max"])))
+            out[n + PART_SEPARATOR + part] = max(c["max"], int(min(estimated_time(c["max"], step[0]["kins"], step[0]["l2"]), apart or c["max"])))
     return out
 
 
@@ -253,7 +260,7 @@ def with_times(calls, a):
     found, inside = times(a), a.get("whole", {})
     out = {n: {**c, "other": found[n]} if n in found else c for n, c in calls.items()}
     for n, c in calls.items():
-        if found.get(n, 0) >= CAUSE_COST and n not in inside:
+        if found.get(n, 0) > LEAST_FIND_COST and n not in inside:
             itself = PART_SEPARATOR in n and n in same_execution(caller(n))
             out[TIME_PREFIX + (caller(n) if itself else n)] = {**c, "max": found[n], "other": c["max"]}
     return out
@@ -553,10 +560,10 @@ class Engine:
         if self.until and time.time() > self.until or not self.hold(cap, limit * self.budget):
             return None
         a = {"ok": False, "spent": 0}
-        program = {"only": ANSWER_FIELDS, **program, "max_ins": cap}
+        program = {"only": ANSWER_FIELDS if exe != "worker" or "loop" in program else [*ANSWER_FIELDS, "max_l2"], **program, "max_ins": cap}
         try:
             if state:
-                reach = {k: v for k, v in program.items() if k != "tries"}
+                reach = {k: v for k, v in program.items() if k != "tries"} | {"only": [k for k in program["only"] if k not in TIME_FIELDS]}
                 a = later(self.keeper.ask(state, self.behind(reach), {"only": program["only"], "steps": [], "tries": program["tries"]}), self.setting)
             else:
                 a = self._send(exe, program)
@@ -602,10 +609,12 @@ class Engine:
     def slowest(self, confirmed):
         plain, slow = self.finds(), listed({n: l for (n, x), l in self.best.items() if not x and l and by_time(n)})
 
-        def known(n):
+        def needed(n):
             same = {*same_execution(n), untimed(n).split(PART_SEPARATOR)[-1]}
-            return max([plain[m][0].time for m in same if m in plain] + [confirmed[m].time for m in same if m in confirmed], default=0)
-        return {n: l for n, l in slow.items() if l[0].cost > LEAST_TIME_LEAD * known(n)}
+            others = [*(plain[m][0] for m in same if m in plain), *(confirmed[m] for m in same if m in confirmed)]
+            return max([least, *(LEAST_TIME_LEAD * f.time for f in others)])
+        least = least_time(f.time for f in confirmed.values())
+        return {n: (l, needed(n)) for n, l in slow.items() if l[0].cost > needed(n)}
 
     def kept(self, finds):
         l = sorted(finds, key=lambda t: -t.cost)

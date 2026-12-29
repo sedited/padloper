@@ -16,9 +16,10 @@ Add                       97,800,512  in one step: Add 93,201,400, Sort 4,599,11
   with one seed only.
 - `the program costs` is the price of everything that has to be sent, the way to the state included.
 - `NAME N by time M the slowest` is a second find for the same call: not the most instructions, but the longest estimated time. The estimate is the
-  instructions of the call, those of the kernel for it and a price for each cache miss (`search/price.json`). It is listed only from 1e8 up and if it is more than a
-  quarter above the estimate of every other find of the same call and part, and of the part alone, because misses are never the same twice. The search
-  does not look for such finds, it keeps the slowest of what it tries anyway.
+  instructions of the call, those of the kernel for it and a price for each cache miss (`search/price.json`). It is listed only from 1e8 up, or from
+  twice the largest estimate of all other finds if that is less, and if it is more than a quarter above the estimate of every other find of the same
+  call and part, and of the part alone, because misses are never the same twice. The search does not look for such finds, it keeps the slowest of what
+  it tries anyway.
 - `the wait in 64 steps of 60 s: M; the component by itself in between N, at most K in one step` stands below an expensive find whose program lets
   time go by in one jump. It ran again with the same wait in small steps, and after each the component did what it does by itself (`pass` of the
   adapter). M is the call then. If M stays, the jump does not matter. If M falls but K is as large as the find, the work still comes at once, only

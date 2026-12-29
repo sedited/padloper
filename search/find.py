@@ -29,7 +29,7 @@ from engine import (
     CAP_MARGIN, CAUSE_COST, CLEARLY_MORE, CONFIRM_SEEDS, COST_FIELDS, COST_GUESS_MARGIN, COST_MARGIN, DEFAULT_BUDGET, HIGH_LEVEL_SHARE,
     LARGEST_BATCH_DIVISOR, LARGEST_RUN_DIVISOR, LEAST_FIND_COST, LEAST_TIME_LEAD, LOOSE_CAP_MARGIN, NEGLIGIBLE_COST, ODD_COST_WEIGHT, PART_SEPARATOR,
     SHARED_SLOTS, SLIGHTLY_MORE, STATE_SLACK, TRY_SLACK, USUAL_COST, Engine, Find, Schema, Shared, bounds, by_time, caller, causes, count, finished,
-    is_object, most_expensive, names, shown, until, untimed, weighed, whole,
+    is_object, least_time, most_expensive, names, shown, until, untimed, weighed, whole,
 )
 from project import place
 from recipes import Recipes, copied, objects, rename
@@ -1344,9 +1344,10 @@ class Finish:
 
     def slowest(self, out, money):
         self.end = self.e.spent + money
-        return self.held(self.e.slowest(out))[0]
+        slow = self.e.slowest(out)
+        return self.held({t: l for t, (l, _) in slow.items()}, {t: least for t, (_, least) in slow.items()})[0]
 
-    def held(self, finds):
+    def held(self, finds, least={}):
         left, seen, claims, rest, once = shared_first(finds), {}, [], {}, {}
         while left:
             expensive = sorted(left, key=lambda c: -left[c][0].cost)
@@ -1358,7 +1359,7 @@ class Finish:
                 if k not in seen and heads:
                     continue
                 again = lowest(seen.get(k, ()), c)
-                new, held = f.again(again), sum(v >= HOLDING_SHARE * f.cost for v in again["seeds"])
+                new, held = f.again(again), sum(v >= least.get(c, HOLDING_SHARE * f.cost) for v in again["seeds"])
                 if held == len(CONFIRM_SEEDS):
                     claims.append((c, new))
                     del left[c]
@@ -1525,7 +1526,8 @@ def slower_ones(rows):
     for r in rows:
         if not by_time(r["target"]):
             known |= collections.Counter({cause_name(r): r.get("estimate", r["claim"])})
-    return [r for r in rows if not by_time(r["target"]) or r["estimate"] > max(CAUSE_COST, LEAST_TIME_LEAD * known[cause_name(r)], LEAST_TIME_LEAD * known[2 * cause_name(r)[1:]])]
+    least = least_time(r.get("estimate", r["claim"]) for r in rows if not by_time(r["target"]))
+    return [r for r in rows if not by_time(r["target"]) or r["estimate"] > max(least, LEAST_TIME_LEAD * known[cause_name(r)], LEAST_TIME_LEAD * known[2 * cause_name(r)[1:]])]
 
 
 def drawn(schema, seed):
