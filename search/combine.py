@@ -150,7 +150,7 @@ class Combine:
                 mine[n] = both[n] = near
             else:
                 mine[n] = own
-        return {"as it was": y["a"], "own numbers": mine, "same names": both}
+        return {"as it was": y["a"], **{how: {n: v for n, v in args.items() if v is not None} for how, args in (("own numbers", mine), ("same names", both))}}
 
     def modes(self, r, seen):
         for call in self.calls:
@@ -437,19 +437,38 @@ class Combine:
         for key, new in self.fitting(r, [make], seen):
             yield key, [*new, *rest]
 
-    def offers(self, make, rest, finds, made):
+    def handed(self, call, usual, last, of, number):
+        names = [(name, longest) for name, kind, longest in self.s.objects[call] if kind == of]
+        if names:
+            y = usual.get(call) or self.shaped((call, None, {}), 1)
+            y = {**y, "a": {k: first(v) for k, v in y["a"].items()}, "n": 1}
+            args = {**self.placed(y, last)["own numbers"], names[0][0]: [number] if names[0][1] else number}
+            tops = {a["name"]: a["hi"] for a in self.s.calls[call]["args"] if a["kind"] == "int" and not a.get("options")}
+            near = {a["name"]: min(a["lo"] + 1, a["hi"]) for a in self.s.calls[call]["args"] if a["name"] in tops}
+            changes = {"": args, **{"near " + name: {**args, name: v} for name, v in near.items()}, **{name: {**args, name: v} for name, v in tops.items()}, "all": {**args, **tops}}
+            for how, new in changes.items():
+                if not how or new != args:
+                    yield how, {**y, "a": new}
+
+    def offers(self, front, make, rest, finds, made):
         usual = {y["c"]: y for g in reversed(finds) for y in [leaves(self.steps(g)[-1])[-1]]}
-        for call in self.calls:
-            names = {name: longest for name, of, longest in self.s.objects[call] if of == made[0]}
-            if names and call not in (make["c"], rest[-1]["c"]):
-                y = usual.get(call) or self.shaped((call, None, {}), 1)
-                y = {**y, "a": {k: first(v) for k, v in y["a"].items()}, "n": 1}
-                name, listed = next(iter(names.items()))
-                args = {**self.placed(y, rest[-1])["own numbers"], name: [made[1]] if listed else made[1]}
-                tops = {a["name"]: a["hi"] for a in self.s.calls[call]["args"] if a["kind"] == "int" and not a.get("options")}
-                for how, a in (("usual", args), ("top", {**args, **tops})):
-                    if how == "usual" or a != args:
-                        yield ("offer", call, how), [make, *rest[:-1], {**y, "a": a}]
+        *between, last = rest
+        for call in [*self.calls, *(n for n in self.s.outside if not self.s.calls[n].get("auto"))]:
+            if call not in (make["c"], last["c"]):
+                for how, step in self.handed(call, usual, last, *made):
+                    yield ("offer", call, how), [make, *between, step]
+        for build in self.s.build:
+            own, *taken = self.s.calls[build]["args"]
+            numbers = (n for n in (own["lo"], *(own["lo"] + 10 ** k for k in range(12))) if n <= own["hi"] and not any(self.mentions(z, own["of"], n) for z in [*front, make, *rest]))
+            name = next((a for a in taken if is_object(a) and a["of"] == made[0]), None)
+            if build != make["c"] and name and (new := next(numbers, None)) is not None:
+                step = self.shaped((build, None, {}), 1)
+                step["a"].update({own["name"]: new, name["name"]: [made[1]] if name["kind"] == "list" else made[1]})
+                smaller = {a["name"]: max(a["lo"], make["a"].get(a["name"], a["lo"]) // 2) for a in self.s.calls[make["c"]]["args"] if a["kind"] == "int" and not a.get("options") and isinstance(make["a"].get(a["name"], 0), int)}
+                for call in self.calls:
+                    for how, y in self.handed(call, usual, last, own["of"], new):
+                        yield ("offer", call, how, build), [make, *between, step, y]
+                        yield ("offer", call, how, build, "half"), [{**make, "a": {**make["a"], **smaller}}, *between, step, y]
 
     def steps(self, f):
         return until(f.program, dict(zip(("max_step", "max_at"), f.at)))["steps"]
@@ -499,15 +518,15 @@ class Combine:
         if reach > (share if maker else money / RERUN_CAP_FACTOR / 2):
             return False
         share = max(share, reach)
-        rows = [*self.making(r, make, rest, seen), *self.offers(make, rest, finds, made)] if maker else self.late(r, steps[-1], finds, seen) if at == end and end else self.early(r, steps[at:], seen)
+        rows = [*self.making(r, make, rest, seen), *self.offers(front, make, rest, finds, made)] if maker else self.late(r, steps[-1], finds, seen) if at == end and end else self.early(r, steps[at:], seen)
         objects = maker and [name for name, *_ in self.s.objects[make["c"]]]
         offered = maker and ("offer", json.dumps([make["c"], {k: v for k, v in make["a"].items() if k not in objects}], sort_keys=True))
         place = lambda key: offered if key[0] == "offer" else (f.text, at)
         rows = sorted(((key, tail) for key, tail in rows if (*place(key), key) not in self.tried), key=lambda t: (-self.weight(t[0]), r.random()))
-        again_cap = RERUN_CAP_FACTOR * cap
+        again_cap, best = RERUN_CAP_FACTOR * cap, {n: l[0].cost for n, l in self.e.finds().items()}
         left, fitting = min(share, (self.purse - self.sums["making"] if maker else money - self.sums["paid"] - again_cap) - reach), []
         for row in rows:
-            own_cap = int(CAP_MARGIN * (price - f.cost) + TRY_SLACK) if row[0][0] == "offer" else cap
+            own_cap = int(CAP_MARGIN * (price - f.cost + best.get(row[0][1], 0)) + TRY_SLACK) if row[0][0] == "offer" else cap
             if own_cap <= left and len(fitting) < TRIES_PER_ASK:
                 left -= own_cap
                 fitting.append((row, own_cap))
@@ -515,7 +534,7 @@ class Combine:
         cost = reach + sum(caps)
         if not rows or not self.reserve(cost, money - again_cap, making=maker):
             return False
-        best, spent = {n: l[0].cost for n, l in self.e.finds().items()}, 0
+        spent = 0
 
         def ask(tails, caps):
             nonlocal spent
@@ -540,7 +559,8 @@ class Combine:
                         again.append((far, i, until({"steps": tail}, dict(zip(("max_step", "max_at"), t["cut"])))))
                 gains[i] = key, max(0, min(1, math.log10(rise))) if rise else 0
         self.pay(spent - cost, maker)
-        for _, _, tail in sorted(again, reverse=True)[:1]:
+        again.sort(key=lambda x: -x[0])
+        for _, _, tail in [x for k, x in enumerate(again) if not k or rows[x[1]][0][0] == "offer"]:
             more = min(again_cap, max(money - self.sums["paid"], self.purse - self.sums["making"] if maker else 0))
             if more > cap and (maker or self.reserve(more, money, True)):
                 spent = 0
