@@ -2,3 +2,4 @@ out/
 __pycache__/
 /example/*.json
 !/example/padloper.json
+/tests/windtunnel/results/
