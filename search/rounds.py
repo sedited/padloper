@@ -22,7 +22,7 @@ import transfer
 from engine import CLEARLY_MORE, DEFAULT_BUDGET, ENDED_BY_THE_KERNEL, LARGE_STATE_CALLS, LOST_TO_MEMORY, PART_SEPARATOR, Schema, by_time, caller, count, finished, instructions, memory_left, names, same_execution, settings, taken_by_the_kernel, times
 
 HERE = Path(__file__).resolve().parent
-FAILED_JOBS_IN_A_ROW, SHORTEST_LOOPS_S = 3, 120
+FAILED_JOBS_IN_A_ROW, SHORTEST_LOOPS_S, LONGEST_LOOPS_S = 3, 120, 600
 WAITING_TURN_S, JOB_LIMIT_S = 120, 3600
 STATE_RUN_CAP = 3e11
 CHEAP_STATE_EVERY, SETTING_STATE_EVERY = 6, 10
@@ -277,9 +277,10 @@ def keeps_failing(rows, kind):
     return len(rows) == FAILED_JOBS_IN_A_ROW and all(r.get("failed") and not (r.get("short") and r["jobs"] > 1) for r in rows)
 
 
-def loops_may_take(rows, share):
-    loops = seconds(r for r in rows if r["kind"] == "loops")
-    return min(JOB_LIMIT_S / 2, share / (1 - share) * (seconds(rows) - loops) - loops)
+def turn_of_loops(rows, share):
+    before = seconds(r for r in rows if r["kind"] == "loops")
+    due = share * seconds(rows) - before
+    return due, min(LONGEST_LOOPS_S, max(SHORTEST_LOOPS_S, before))
 
 
 def without_gain(rows):
@@ -325,9 +326,9 @@ def outcome(log, rows, component):
 
 def next_job(ways, log):
     def hope(way):
-        rows = [r for r in log if (r["component"], r["kind"]) == way]
-        rows = rows[max(0, len(rows) - len(without_gain(rows)) - 1):]
-        return (1 + sum(r["score"] for r in rows)) / max(1, seconds(rows)) if rows else math.inf
+        own = [r for r in log if (r["component"], r["kind"]) == way]
+        rows = own[max(0, len(own) - len(without_gain(own)) - 1):] or [r for r in log if r["kind"] == way[1] != "forms"]
+        return not own, (1 + sum(r["score"] for r in rows)) / max(1, seconds(rows)) if rows else math.inf
     return max(ways, key=hope)
 
 
@@ -440,8 +441,11 @@ def main():
                 if keeps_failing(mine[n], kind) or active[n, kind] and (unproved or kind in ONE_AT_A_TIME) or dry and not better_waits and not something_new(log, n, kind):
                     continue
                 if (what := c.candidate(kind, done[n, kind], crossing[n], dry)) is not None:
-                    due = loops_may_take(mine[n], a.loop_share) if kind == "loops" else math.inf
-                    (ways if due > (-SHORTEST_LOOPS_S if better_waits else 0) else early)[n, kind] = (what, max(due, SHORTEST_LOOPS_S)) if kind == "loops" else what
+                    due, turn = turn_of_loops(mine[n], a.loop_share)
+                    if kind == "loops":
+                        (ways if due > -turn * better_waits else early)[n, kind] = what, turn
+                    else:
+                        ways[n, kind] = what
         return ways or ({} if running else early)
 
     def begin(pool, now, ways):
