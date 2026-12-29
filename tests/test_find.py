@@ -286,7 +286,7 @@ class FindTest(unittest.TestCase):
         s = find.Search(e, 1)
         state, order, fills = (0,), find.fill.FILL_ORDERS[0], [{"c": "Add", "a": {}, "n": 5}]
         s.states, s.price = [None, state], {None: 0, state: 1e9}
-        s.inside = lambda state, order: ([], fills, {})
+        s.inside = lambda state, order: ([], fills if order[:3] == find.fill.FILL_ORDERS[0] else [], {})
         packs = [[find.Instance([{"c": "Add", "a": {"t": 0, "p": 0}}], random.Random(i), s.s)] for i in range(3)]
         self.assertGreater(s.batch(state, order, 1e6, packs, 1e30, 1e9)[1], 1e9)
         self.assertEqual((s.reach(state, order), s.near(state), s.reach(state, find.fill.FILL_ORDERS[1])), (0, 0, 1e9))
@@ -300,7 +300,8 @@ class FindTest(unittest.TestCase):
         s = find.Search(e, 1)
         s.price = {None: 0, (0,): 1e9, (1,): 1e9, (2,): 1e3}
         jobs = [("Add", "", (0, 0, (state, order, None), 0), 9, 1e6, "") for state in ((0,), (1,), (2,)) for order in find.fill.FILL_ORDERS[:2]]
-        e.keeper.there = {((1,), find.fill.FILL_ORDERS[1])}
+        s.inside = lambda state, order: ([], [state, order], {})
+        e.keeper.there = {s.named((1,), find.fill.FILL_ORDERS[1])}
         self.assertEqual([jobs.index(job) for job in s.queue(1, jobs)], [3, 4, 5, 0, 1, 2])
 
     def test_no_find_of_a_process_is_lost(self):
@@ -470,10 +471,10 @@ class FindTest(unittest.TestCase):
         ask = lambda *steps, **more: e.ask({"steps": [{"c": "Work", "a": {"n": 1}}, *steps], "digest": "end"}, cap, **more)
         tried = lambda *steps, **more: e.ask({"steps": [{"c": "Work", "a": {"n": 1}}], "digest": "none", "tries": [{"steps": [*steps], "digest": "none", "max_ins": cap}]}, 1e12, **more)["tries"][0]
         for idle in (one, many):
-            for a in (ask(idle), tried(idle), tried(idle, state="kept")):
+            for a in (ask(idle), tried(idle), tried(idle, state="kept" * 4)):
                 self.assertTrue(a["stopped"] and a["spent"] < 5 * cap and "cut" in a, a)
                 self.assertEqual(a["meters"], {"done": 0})
-        for a in (ask(work), tried(work), tried(work, state="kept")):
+        for a in (ask(work), tried(work), tried(work, state="kept" * 4)):
             self.assertTrue(a["stopped"] and "cut" not in a, a)
             self.assertGreater(a["calls"]["Work"]["max"], 10 * cap)
         self.assertNotIn("stopped", ask({"c": "Idle", "a": {"n": 10**6, "parts": 1}}))
@@ -1550,9 +1551,9 @@ class FindTest(unittest.TestCase):
         way = s.fills[0]
         self.assertEqual(s.one_state_of_each_kind(), [])
         way.levels = {"level": 1.0}
-        (kind, steps, price, (state, order)), = s.one_state_of_each_kind()
+        (kind, steps, price), = s.one_state_of_each_kind()
         self.assertEqual(kind, {"level"})
-        self.assertEqual((steps, price, order), (sum(s.inside(state, find.fill.ROW_ORDER)[:2], []), s.price[state], find.fill.ROW_ORDER))
+        self.assertIn((steps, price), [(sum(s.inside(state, find.fill.ROW_ORDER)[:2], []), s.price[state]) for state in s.filled])
 
     def test_of_what_was_seen_the_most_expensive_of_each_other_cause_is_confirmed(self):
         def seen(cost, name):

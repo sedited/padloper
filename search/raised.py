@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 
 import loops
-from engine import CAP_MARGIN, COST_FIELDS, SHORT_RUN_CAP, UNLIMITED_BUDGET, Engine, finished, names
+from engine import CAP_MARGIN, COST_FIELDS, SHORT_RUN_CAP, UNLIMITED_BUDGET, Engine, finished, named, names
 
 RAISE_FIELDS = [*COST_FIELDS, "room", "sent", "ret"]
 SMALL_PROGRAM_COST, GROWTH_CAPS, FULL_PROGRAM_CAP = 2e8, (1e9, 6e9, 3e10), 6e10
@@ -76,7 +76,7 @@ class Raise:
         self.end, self.known, self.others = {s["c"] for s in self.s.finish}, {}, []
 
     def ask(self, some, cap):
-        a = self.e.ask({"steps": [], "digest": "none", "only": RAISE_FIELDS, "tries": [{"steps": finished(self.s, s), "digest": "none", "only": RAISE_FIELDS, "max_ins": int(cap)} for s in some]}, 1e14, state="nothing")
+        a = self.e.ask({"steps": [], "digest": "none", "only": RAISE_FIELDS, "tries": [{"steps": finished(self.s, s), "digest": "none", "only": RAISE_FIELDS, "max_ins": int(cap)} for s in some]}, 1e14, state=named([]))
         return a["tries"] if a and a.get("tries") else [{} for _ in some]
 
     def cost(self, forms, cap, each=1):

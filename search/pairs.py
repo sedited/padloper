@@ -13,7 +13,7 @@ from pathlib import Path
 
 import fill
 import shapes
-from engine import ANY_RUN_CAP, COST_FIELDS, COST_GUESS_MARGIN, COST_MARGIN, PART_SEPARATOR, SHORT_RUN_CAP, UNLIMITED_BUDGET, Engine, caller, causes, count, finished, in_turns, is_object, settings
+from engine import ANY_RUN_CAP, COST_FIELDS, COST_GUESS_MARGIN, COST_MARGIN, PART_SEPARATOR, SHORT_RUN_CAP, UNLIMITED_BUDGET, Engine, caller, causes, count, finished, in_turns, is_object, named, settings
 
 PAIR_FIELDS = [*COST_FIELDS, "sent", "ret"]
 FIRST_CALL_CAP, SECOND_CALL_CAP, LIGHT_CALL_COST = 2e10, 5e9, 1e7
@@ -324,11 +324,11 @@ def affordable(items, price, money):
 
 
 class PairsBehindState:
-    def __init__(self, engine, steps, log, found=(), since=None, money=math.inf, price=None, key=None):
+    def __init__(self, engine, steps, log, found=(), since=None, money=math.inf, price=None):
         self.since, self.end, self.stop = since, engine.spent + money, engine.spent + money
         self.long, self.cap = min(FIRST_CALL_CAP, money / 10), ANY_RUN_CAP if price is None else min(2 * price + 1e9, money)
         self.found_forms = found
-        self.e, self.s, self.steps, self.log, self.key = engine, engine.schema, steps, log, key or text(steps)
+        self.e, self.s, self.steps, self.log = engine, engine.schema, steps, log
         self.state, self.inner = ObjectNumbers(self.s, steps), {n for n, c in self.s.calls.items() if c.get("auto")}
         self.spent, self.last, self.tried, self.price = {}, engine.spent, 0, {}
 
@@ -337,7 +337,7 @@ class PairsBehindState:
         self.last = self.e.spent
 
     def tries(self, jobs, only=COST_FIELDS):
-        a = self.e.ask({"steps": self.steps, "digest": "none", "only": only, "tries": jobs}, self.cap, state=self.key) if self.e.spent < self.stop else None
+        a = self.e.ask({"steps": self.steps, "digest": "none", "only": only, "tries": jobs}, self.cap, state=named(self.steps)) if self.e.spent < self.stop else None
         return a["tries"] if a and a.get("tries") else [{} for _ in jobs]
 
     def many(self, jobs, each):
@@ -524,7 +524,7 @@ class PairsBehindState:
 
             def ask(some, seed=seed):
                 tries = [{"steps": finished(self.s, r["steps"]), "digest": "none", "only": COST_FIELDS, "max_ins": int(3 * FIRST_CALL_CAP)} for r in some]
-                a = self.e.ask({"steps": self.steps, "seed": seed, "digest": "none", "only": COST_FIELDS, "tries": tries}, ANY_RUN_CAP, state=(self.key, seed))
+                a = self.e.ask({"steps": self.steps, "seed": seed, "digest": "none", "only": COST_FIELDS, "tries": tries}, ANY_RUN_CAP, state=named(self.steps, seed))
                 return a["tries"] if a and a.get("tries") else [{} for _ in some]
             ask([])
             got = [b for l in self.e.map(ask, [rows[i:i + PAIRS_PER_ASK] for i in range(0, len(rows), PAIRS_PER_ASK)]) for b in l]
@@ -539,11 +539,11 @@ def cross_states(engine, states, money, log):
     end, taken, left, any_pairs = engine.spent + money, [], list(states), False
     while left := [s for s in left if not any(s[0] < kind for kind in taken)]:
         widest = [s for s in left if not any(s[0] < other[0] for other in left)]
-        kind, steps, price, key = widest[0]
+        kind, steps, price = widest[0]
         left.remove(widest[0])
         share = (end - engine.spent) / len(widest)
         said = lambda m: log(f"pairs behind a state with {', '.join(sorted(kind))} high: {m}")
-        tried = share > 2 * price and PairsBehindState(engine, steps, said, money=share, price=price, key=key).run().tried
+        tried = share > 2 * price and PairsBehindState(engine, steps, said, money=share, price=price).run().tried
         any_pairs |= bool(tried)
         if tried or share <= 2 * price:
             taken.append(kind)

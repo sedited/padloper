@@ -8,7 +8,7 @@ import math
 import random
 import types
 
-from engine import COST_GUESS_MARGIN, LOOSE_CAP_MARGIN, NEGLIGIBLE_COST, SHORT_RUN_CAP, STATE_SLACK, TRY_SLACK, bounds, is_object, whole
+from engine import COST_GUESS_MARGIN, LOOSE_CAP_MARGIN, NEGLIGIBLE_COST, SHORT_RUN_CAP, STATE_SLACK, TRY_SLACK, bounds, is_object, named, whole
 
 ROW_ORDER = ((1, 0, 0), (0, 1, 0), 0)
 COLUMN_ORDER = ((1, 0, 0), (0, 1, 0), 1)
@@ -732,10 +732,6 @@ def probes(schema, build=False):
         base = [v[0] for v in p]
         out += [{"c": n, "a": dict(zip([a["name"] for a in c["args"]], q))} for q in [base, *([*base[:i], v, *base[i + 1:]] for i, l in enumerate(p) for v in l[1:])]]
     return out
-
-
-def named(steps):
-    return "fill", json.dumps(steps)
 
 
 def filled(e, way, part=1, over=3):

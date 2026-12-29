@@ -15,7 +15,7 @@ from pathlib import Path
 import fill
 from engine import (
     ANY_RUN_CAP, CAUSE_COST, COST_FIELDS, LEAST_TIME_GAIN, NEGLIGIBLE_COST, TIME_PREFIX, UNLIMITED_BUDGET, Engine, by_time,
-    caller, causes, estimated_time, finished, is_object,
+    caller, causes, estimated_time, finished, is_object, named,
 )
 
 SHAPE_FIELDS = [*COST_FIELDS, "meters", "room"]
@@ -202,7 +202,7 @@ class Search:
         return list(out.values())
 
     def ask(self, jobs):
-        a = self.e.ask({"steps": [], "digest": "none", "only": SHAPE_FIELDS, "tries": [{"steps": finished(self.e.schema, s), "digest": "none", "only": SHAPE_FIELDS, "max_ins": int(SHAPE_RUN_CAP)} for s in jobs]}, ANY_RUN_CAP, state="nothing")
+        a = self.e.ask({"steps": [], "digest": "none", "only": SHAPE_FIELDS, "tries": [{"steps": finished(self.e.schema, s), "digest": "none", "only": SHAPE_FIELDS, "max_ins": int(SHAPE_RUN_CAP)} for s in jobs]}, ANY_RUN_CAP, state=named([]))
         return a["tries"] if a and a.get("tries") else [{} for _ in jobs]
 
     def values(self, call, a, n):

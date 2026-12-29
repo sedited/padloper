@@ -8,7 +8,7 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from engine import LARGE_STATE_CALLS, LARGEST_BATCH_DIVISOR, MAKE_CAP, TRY_SLACK, Schema, bounds, count, finished, in_turns, instructions, is_object, made, most_expensive, names, whole
+from engine import LARGE_STATE_CALLS, LARGEST_BATCH_DIVISOR, MAKE_CAP, TRY_SLACK, Schema, bounds, count, finished, in_turns, instructions, is_object, made, most_expensive, named, names, whole
 from fill import FULLER_FACTOR, ROW_ORDER, probes
 
 CARRY_SHARE, CARRY_ALONE_SHARE, CARRIED_STATE_SHARE, CARRIED_STATES_KEPT = 0.1, 0.3, 0.04, 2
@@ -269,13 +269,13 @@ def states(e, files, fills, aside={}, share=CARRY_SHARE):
         f, old = Carried(e.schema, steps, math.inf), {t: cost for cost, t in sorted((l[0].cost, t) for best in (e.best, aside) for (t, odd), l in best.items() if l and not odd)}
         jobs = tries(e.schema, f.sizes, expensive[json.dumps(steps)])
         each = int((cost_factor * spent if spent else cap / 4) / len(jobs) + TRY_SLACK)
-        a = whole(e.ask({"steps": steps, "digest": "none", "tries": [{"steps": z, "digest": "none", "max_ins": each} for z in jobs]}, cap, state=((len(fills) + len(out), 0, True), ROW_ORDER)))
+        a = whole(e.ask({"steps": steps, "digest": "none", "tries": [{"steps": z, "digest": "none", "max_ins": each} for z in jobs]}, cap, state=named(steps)))
         left -= a["spent"] if a else cap
         cut = in_turns([z for z, b in zip(jobs, a["tries"]) if b.get("stopped")] if a else [], lambda z: tuple(sorted(set().union(*map(names, z)))))
-        each, money, state = CARRIED_COST_FACTOR * max(claims[json.dumps(steps)], each), min(left, CARRIED_STATE_SHARE * e.budget), ((len(fills) + len(out), 0, True), ROW_ORDER)
+        each, money = CARRIED_COST_FACTOR * max(claims[json.dumps(steps)], each), min(left, CARRIED_STATE_SHARE * e.budget)
         while some := cut[:max(0, int(money / each))]:
             cut = cut[len(some):]
-            again = [b for b in e.map(lambda z: whole(e.ask({"steps": steps, "digest": "none", "tries": [{"steps": z, "digest": "none", "max_ins": int(each)}]}, each, state=state)), some) if b]
+            again = [b for b in e.map(lambda z: whole(e.ask({"steps": steps, "digest": "none", "tries": [{"steps": z, "digest": "none", "max_ins": int(each)}]}, each, state=named(steps))), some) if b]
             paid = sum(b["spent"] for b in again)
             if not paid:
                 break

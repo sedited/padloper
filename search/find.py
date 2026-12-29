@@ -29,7 +29,7 @@ from engine import (
     CAP_MARGIN, CAUSE_COST, CLEARLY_MORE, CONFIRM_SEEDS, COST_FIELDS, COST_GUESS_MARGIN, COST_MARGIN, DEFAULT_BUDGET, HIGH_LEVEL_SHARE,
     LARGEST_BATCH_DIVISOR, LARGEST_RUN_DIVISOR, LEAST_FIND_COST, LEAST_TIME_LEAD, LOOSE_CAP_MARGIN, NEGLIGIBLE_COST, ODD_COST_WEIGHT, PART_SEPARATOR,
     SHARED_SLOTS, SLIGHTLY_MORE, STATE_SLACK, TRY_SLACK, USUAL_COST, Engine, Find, Schema, Shared, bounds, by_time, caller, causes, count, finished,
-    is_object, least_time, most_expensive, names, shown, until, untimed, weighed, whole,
+    is_object, least_time, most_expensive, named, names, shown, until, untimed, weighed, whole,
 )
 from project import place
 from recipes import Recipes, copied, objects, rename
@@ -266,7 +266,7 @@ class Search:
         self.e, self.s, self.seed, self.groups, self.save = engine, engine.schema, seed, groups, save
         self.jobs, self.journal = engine.jobs, engine.journal
         self.table, self.floor = collections.defaultdict(dict), {}
-        self.inside, self.first_things = (functools.lru_cache(n)(f) for n, f in ((64, self.inside), (None, self.first_things)))
+        self.inside, self.first_things, self.named = (functools.lru_cache(n)(f) for n, f in ((64, self.inside), (None, self.first_things), (1 << 14, self.named)))
         self.usual, self.fresh = collections.defaultdict(list), collections.defaultdict(list)
         self.stat = Shared(dict.fromkeys(("programs", "cut off", "got more", "changed states"), 0))
         self.sums = Shared({"tries": 0, "open": 0, "kept": 0, "plain": 0, **{k: 0 for level in range(len(SURVIVORS_PER_LEVEL)) for k in (level, ("out", level))}})
@@ -313,7 +313,7 @@ class Search:
             high = frozenset(m for m, v in levels.items() if v >= HIGH_LEVEL_SHARE)
             if high not in out:
                 before, body, _ = self.inside(state, fill.ROW_ORDER)
-                out[high], weight[high] = (high, before + body, self.price[state], (state, fill.ROW_ORDER)), sum(math.log2(self.s.maxima[m]) for m in high)
+                out[high], weight[high] = (high, before + body, self.price[state]), sum(math.log2(self.s.maxima[m]) for m in high)
         return [out[k] for k in sorted(out, key=lambda k: -weight[k]) if k and weight[k] >= HEAVY_STATE_SHARE * max(weight.values())]
 
     def carry(self, given, aside):
@@ -359,7 +359,7 @@ class Search:
 
         def ask(rows, each):
             tries = [{"steps": l[0][1][:-1], "digest": "none", "only": COST_FIELDS, "max_ins": int(far + least), "tries": [{"steps": finished(s, z[-1:]), "digest": "none", "only": COST_FIELDS, "max_ins": int(each + least)} for _, z in l]} for l in rows]
-            a = self.e.ask({"steps": before + body, "digest": "none", "only": COST_FIELDS, "tries": tries}, min(self.e.budget / LARGEST_BATCH_DIVISOR, 2 * self.reach(state, order) + 3 * far + least), self.limit, state=(state, order)) if rows else None
+            a = self.e.ask({"steps": before + body, "digest": "none", "only": COST_FIELDS, "tries": tries}, min(self.e.budget / LARGEST_BATCH_DIVISOR, 2 * self.reach(state, order) + 3 * far + least), self.limit, state=self.named(state, order)) if rows else None
             cut = []
             for l, t in zip(rows, a["tries"] if whole(a) else ()):
                 cut.append((t["spent"], []))
@@ -428,7 +428,7 @@ class Search:
         wait, (before, body, _), calls = self.waits(), self.inside(state, order), {n: z for n, z in self.bases().items() if n not in self.s.outside}
         cap = self.e.budget / 50
         tries = [{"steps": [*wait, *z], "digest": "end", "only": [*COST_FIELDS, "meters", "digest"], "max_ins": int(cap / 10)} for z in ([], *([z] for z in calls.values()))]
-        a = whole(self.e.ask({"steps": before + body, "digest": "none", "only": COST_FIELDS, "tries": tries}, 2 * self.reach(state, order) + cap, self.limit, state=(state, order)))
+        a = whole(self.e.ask({"steps": before + body, "digest": "none", "only": COST_FIELDS, "tries": tries}, 2 * self.reach(state, order) + cap, self.limit, state=self.named(state, order)))
         if not a or "digest" not in a["tries"][0]:
             return {}
         none, *left = a["tries"]
@@ -554,7 +554,7 @@ class Search:
 
         tries = [(m, z) for m, steps in raising.items() for how in ("new", "same", "old") for z in [many(steps, how, top[m])] if z]
         before, body, _ = self.inside(state, order)
-        a = self.e.ask({"steps": before + body, "digest": "none", "tries": [{"steps": [z] if z else [], "digest": "none", "max_ins": int(self.price[state] / 4 + TRY_SLACK)} for _, z in [(None, None), *tries]]}, min(self.e.budget / LARGEST_RUN_DIVISOR, COST_MARGIN * self.reach(state, order) + self.price[state]), self.limit, state=(state, order)) if tries else None
+        a = self.e.ask({"steps": before + body, "digest": "none", "tries": [{"steps": [z] if z else [], "digest": "none", "max_ins": int(self.price[state] / 4 + TRY_SLACK)} for _, z in [(None, None), *tries]]}, min(self.e.budget / LARGEST_RUN_DIVISOR, COST_MARGIN * self.reach(state, order) + self.price[state]), self.limit, state=self.named(state, order)) if tries else None
         best, (now, *done) = {}, a["tries"] if whole(a) else [{}]
         now, there = now.get("meters", {}), bool(now.get("meters"))
         for (m, z), t in zip(tries, done if there else ()):
@@ -778,8 +778,12 @@ class Search:
     def copies(self, state, price):
         return min(COPIES_PER_STATE, max(1, int(self.price[state] / price))) if self.price[state] < self.e.budget / LARGEST_RUN_DIVISOR else 1
 
+    def named(self, state, order):
+        before, body, _ = self.inside(state, order)
+        return named(before + body)
+
     def reach(self, state, order):
-        return 0 if not state or self.e.keeper.has((state, order)) else self.price[state]
+        return 0 if not state or self.e.keeper.has(self.named(state, order)) else self.price[state]
 
     def may_build(self, r, state, way, left):
         return r.random() * self.reach(state, way) <= BUILD_SHARE * left
@@ -802,7 +806,7 @@ class Search:
             return {}, 0
         each, reach = int(max(3 * price, self.price[state] / SINGLE_TRY_DIVISOR, 1.5 * known_cost / ODD_COST_WEIGHT)), self.reach(state, order)
         tries = [{"steps": steps, "digest": "none", "max_ins": each} for steps, _ in made]
-        a = self.e.ask({"steps": base, "digest": "none", "only": COST_FIELDS, "tries": tries}, min(self.e.budget / LARGEST_BATCH_DIVISOR, 2 * reach + max(3 * price, known_cost) * len(made)), self.limit, state=(state, order))
+        a = self.e.ask({"steps": base, "digest": "none", "only": COST_FIELDS, "tries": tries}, min(self.e.budget / LARGEST_BATCH_DIVISOR, 2 * reach + max(3 * price, known_cost) * len(made)), self.limit, state=self.named(state, order))
         if not a:
             return {}, cap
         if a.get("stopped"):
@@ -821,7 +825,7 @@ class Search:
             return out, a["spent"]
         (steps, owner), at = made[i], a["tries"][i]["cut"]
         steps, limit = until({"steps": steps}, dict(zip(("max_step", "max_at"), at)))["steps"], min(CUT_RUN_FACTOR * each, self.e.budget / LARGEST_RUN_DIVISOR)
-        b = self.e.ask({"steps": base, "digest": "none", "only": COST_FIELDS, "tries": [{"steps": steps, "digest": "none", "max_ins": int(limit)}]}, COST_MARGIN * self.reach(state, order) + limit, self.limit, state=(state, order))
+        b = self.e.ask({"steps": base, "digest": "none", "only": COST_FIELDS, "tries": [{"steps": steps, "digest": "none", "max_ins": int(limit)}]}, COST_MARGIN * self.reach(state, order) + limit, self.limit, state=self.named(state, order))
         if b and not b.get("stopped") and b["tries"][0].get("ok"):
             self.stat.add("got more", 1)
             out |= self.score(state, steps, owner, b["tries"][0])

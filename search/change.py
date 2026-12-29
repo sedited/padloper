@@ -7,7 +7,7 @@ import json
 import math
 import random
 
-from engine import COST_FIELDS, COST_MARGIN, LARGEST_RUN_DIVISOR, LEAST_FIND_COST, ODD_COST_WEIGHT, SLIGHTLY_MORE, USUAL_COST, Shared, caller, causes, finished, is_object, weighed
+from engine import COST_FIELDS, COST_MARGIN, LARGEST_RUN_DIVISOR, LEAST_FIND_COST, ODD_COST_WEIGHT, SLIGHTLY_MORE, USUAL_COST, Shared, caller, causes, finished, is_object, named, weighed
 from fill import ROW_ORDER
 from recipes import copied, objects, value
 
@@ -128,7 +128,7 @@ class Changes:
             if state and state[3:]:
                 continue
             before, body, sizes = search.inside(state, ROW_ORDER)
-            self.names.append((state, ROW_ORDER))
+            self.names.append(state)
             held = {k: layers(*n) for k, n in sizes.items()}
             self.built.append(State(before + body, held, {k: n for k, (n, _) in sizes.items()}, self.adder(state), ({}, {}), None, search.price[state]))
         self.base = len(self.built)
@@ -145,9 +145,9 @@ class Changes:
         self.most |= state[State._fields.index("meters")]
         if at is not None:
             self.built[at] = State(*state)
-            self.search.price[self.names[at][0]] = min(self.search.price[self.names[at][0]], self.built[at].price)
+            self.search.price[self.names[at]] = min(self.search.price[self.names[at]], self.built[at].price)
             return
-        self.names.append((("built", len(self.built)), ROW_ORDER))
+        self.names.append(("built", len(self.built)))
         self.built.append(State(*state))
         for k, v in keys:
             if v > self.kept.get(k, (0,))[0]:
@@ -226,7 +226,8 @@ class Changes:
             yield z._replace(by=(call, text, key, (i, key)))
 
     def ask(self, r, i, states, cap, grow, left, probe):
-        parent, name = self.built[i], self.names[i]
+        parent = self.built[i]
+        name = named(parent.steps)
         probes = [self.search.probes(r, view(z.held)) if probe else [] for z in states]
         tries = [{"steps": z.steps[len(parent.steps):], "digest": "none", "max_ins": grow, "tries": [{"steps": finished(self.s, p), "digest": "none", "max_ins": max(1, grow // 50), "only": COST_FIELDS} for *_, p in l]} for z, l in zip(states, probes)]
         a = self.e.ask({"steps": parent.steps, "digest": "none", "tries": tries}, min(cap, (COST_MARGIN if parent.meters else UNMEASURED_PRICE_FACTOR) * parent.price) * (not self.e.keeper.has(name)) + min(left, 2 * grow), self.search.limit, state=name)

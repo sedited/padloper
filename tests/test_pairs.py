@@ -78,25 +78,25 @@ class PairsTest(unittest.TestCase):
                 self.asked, self.spent = self.asked + 1, self.spent + 60
                 return {"tries": [{"ok": True}] * len(program["tries"])}
         e = Paid()
-        p = pairs.PairsBehindState(e, STATE, None, money=100, price=10, key="kept")
+        p = pairs.PairsBehindState(e, STATE, None, money=100, price=10)
         self.assertEqual([p.tries(["x"]), p.tries(["x"]), p.tries(["x"])], [[{"ok": True}], [{"ok": True}], [{}]])
-        self.assertEqual((e.asked, p.key), (2, "kept"))
+        self.assertEqual(e.asked, 2)
 
     def crossed(self, states, money, dead=()):
         shares = []
 
         class Behind:
-            def __init__(self, engine, steps, log, money, price, key):
-                self.key = key
-                shares.append((key, money))
+            def __init__(self, engine, steps, log, money, price):
+                self.steps = steps
+                shares.append((steps, money))
                 engine.spent += money / 2
 
             def run(self):
-                return types.SimpleNamespace(tried=0 if self.key in dead else 5)
+                return types.SimpleNamespace(tried=0 if self.steps in dead else 5)
         real = pairs.PairsBehindState
         pairs.PairsBehindState = Behind
         self.addCleanup(setattr, pairs, "PairsBehindState", real)
-        self.any_pairs = pairs.cross_states(types.SimpleNamespace(spent=0), [(frozenset(kind), [], price, key) for kind, price, key in states], money, None)
+        self.any_pairs = pairs.cross_states(types.SimpleNamespace(spent=0), [(frozenset(kind), steps, price) for kind, price, steps in states], money, None)
         return shares
 
     def test_each_state_gets_an_equal_share_of_what_is_left(self):

@@ -427,6 +427,10 @@ def started(command, **how):
     return process
 
 
+def named(steps, seed=0):
+    return hashlib.blake2b(json.dumps([steps, seed]).encode(), digest_size=8).hexdigest()
+
+
 class Keeper:
     def __init__(self, worker):
         with socket.socket(socket.AF_UNIX) as door:
@@ -436,20 +440,15 @@ class Keeper:
             self.process = started([str(worker)], stdin=door, env=room(3))
         self.there, self.owner = set(), os.getpid()
 
-    @staticmethod
-    @functools.lru_cache(1 << 14)
-    def name(state):
-        return hashlib.blake2b(repr(state).encode(), digest_size=8).hexdigest().encode()
-
     def ask(self, state=None, reach=None, tries=None):
         with socket.socket(socket.AF_UNIX) as s:
             s.connect(self.at)
-            s.sendall(self.name(state) if tries else b"")
+            s.sendall(state.encode() if tries else b"")
             if not tries:
                 s.shutdown(socket.SHUT_WR)
             with s.makefile("rb") as answer:
                 new, *there = answer.readline().split()
-                self.there = set(there)
+                self.there = set(map(bytes.decode, there))
                 if tries:
                     a = {"ok": True, "stopped": True, "calls": {}, "spent": 0}
                     with contextlib.suppress(ConnectionError, ValueError):
@@ -457,11 +456,11 @@ class Keeper:
                             s.sendall(spelled(self.folder, program).encode() + b"\n")
                         s.shutdown(socket.SHUT_WR)
                         a = json.loads(answer.read())
-                    (self.there.discard if a.get("stopped") or not a["ok"] else self.there.add)(self.name(state))
+                    (self.there.discard if a.get("stopped") or not a["ok"] else self.there.add)(state)
                     return a
 
     def has(self, state):
-        return self.name(state) in self.there
+        return state in self.there
 
     def close(self):
         if os.getpid() == self.owner:
@@ -563,7 +562,7 @@ class Engine:
         program = {"only": ANSWER_FIELDS if exe != "worker" or "loop" in program else [*ANSWER_FIELDS, "max_l2"], **program, "max_ins": cap}
         try:
             if state:
-                reach = {k: v for k, v in program.items() if k != "tries"} | {"only": [k for k in program["only"] if k not in TIME_FIELDS]}
+                reach = {k: v for k, v in program.items() if k != "tries"} | {"only": ANSWER_FIELDS}
                 a = later(self.keeper.ask(state, self.behind(reach), {"only": program["only"], "steps": [], "tries": program["tries"]}), self.setting)
             else:
                 a = self._send(exe, program)

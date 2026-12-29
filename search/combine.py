@@ -5,7 +5,7 @@ import json
 import math
 import random
 
-from engine import CAP_MARGIN, COST_FIELDS, EXPENSIVE_PART_SHARE, NEGLIGIBLE_COST, PART_SEPARATOR, SLIGHTLY_MORE, TRY_SLACK, Shared, bounds, caller, count, is_object, most_expensive, until
+from engine import CAP_MARGIN, COST_FIELDS, EXPENSIVE_PART_SHARE, NEGLIGIBLE_COST, PART_SEPARATOR, SLIGHTLY_MORE, TRY_SLACK, Shared, bounds, caller, count, is_object, most_expensive, named, until
 
 TRIES_PER_ASK, RERUN_CAP_FACTOR = 64, 5
 VISIT_DIVISOR, IDLE_VISITS, OPEN_MONEY_SHARE = 5, 20, 0.35
@@ -385,7 +385,7 @@ class Combine:
         own = {0: f.spent, full: f.spent if not full else f.cost + f.spent / 10, end: min(f.spent, f.cost * counts[-1])}
         places = [k for k, v in sorted(own.items()) if k <= end and (k or CAP_MARGIN * v < share)] or [end]
         at = places[0] if r.random() < 0.5 else r.choice(places)
-        cap, state = int(CAP_MARGIN * own[at] + TRY_SLACK), ("edits", json.dumps(steps[:at]))
+        cap, state = int(CAP_MARGIN * own[at] + TRY_SLACK), named(steps[:at])
         reach = CAP_MARGIN * f.spent * (at > 0 and not self.e.keeper.has(state))
         if reach > money / RERUN_CAP_FACTOR / 2:
             return False

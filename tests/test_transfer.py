@@ -202,7 +202,7 @@ class TransferTest(unittest.TestCase):
             f.write_text(json.dumps({"component": "inner", "results": rows}))
             e = Engine(Path(d))
             made, kept = transfer.states(e, [f], [object()] * 4)
-        self.assertEqual((len(made), kept, e.asked[0]), (3, [5, 6], ((4, 0, True), transfer.ROW_ORDER)))
+        self.assertEqual((len(made), kept, e.asked[0]), (3, [5, 6], transfer.named(made[0].steps(None)[1])))
         self.assertEqual(made[1].steps((1, 1)), ([], [{"c": "send", "a": {"thing": 0, "size": 2}, "n": 2}]))
         self.assertTrue(math.isfinite(made[1].known((1, 1))))
 
