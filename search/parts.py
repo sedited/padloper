@@ -138,7 +138,7 @@ class Parts:
         form = one_by_one(form)
         call = form[-1]["c"]
         (_, whole), = self.values([form], call=call)
-        while len(form) > 1 and not self.late():
+        while whole and len(form) > 1 and not self.late():
             for k, other in [(k, False) for k in range(DROPPED_STEPS, 0, -1)] + [(k, True) for k in (2, 1) if len(form) <= PAIRWISE_FORM_LENGTH]:
                 cut = unlike([z for i, z in enumerate(form) if i not in some] for some in itertools.combinations(range(len(form) - 1), k))
                 cut = unlike(put(f, i, z) for f in cut for i in range(len(f) - 1) for z in self.near) if other else cut
@@ -187,10 +187,10 @@ class Parts:
     def raised_numbers(self, step):
         return [a["name"] for a in self.numbers(step) if step["a"].get(a["name"], a["lo"]) != a["lo"]]
 
-    def matched(self, form, old, reach=1):
+    def matched(self, form, old, reach=1, optional=False):
         more, out = sum(z["n"] for z in form) - sum(z["n"] for z in old), []
         for i, z in enumerate(form):
-            other = self.options(z) if reach > 1 else []
+            other = self.options(z) if reach > 1 or optional else []
             for a in self.numbers(z):
                 if reach > 1 and (z["c"], a["name"]) not in self.moving:
                     continue
@@ -202,23 +202,22 @@ class Parts:
     def woken(self, form):
         call, form = form[-1]["c"], one_by_one(form)
         others = [z for z in self.single if z["c"] != call]
-        got = [v for _, v in self.values([[*form, z] for z in others], call=call)]
-        least, front, seen = max(got, default=0), [form], set()
-        last = others[got.index(least)] if least else None
-        for _ in range(MATCHED_STEPS if least else 0):
+        value, least, last = max(((v, cost, i) for i, (v, cost) in enumerate(self.values([[*form, z] for z in others], call=call))), key=lambda x: (x[1], x[0]), default=(0, 0, 0))
+        front, seen, last = [form], set(), others[last] if value else None
+        for k in range(MATCHED_STEPS if last else 0):
             longer = [([*f[:i], z, *f[i:]], f) for f in front for i in range(len(f)) for z in self.single]
             longer = list({text(f): (f, old) for f, old in longer if text(f) not in seen}.values())
             seen |= {text(f) for f, _ in longer}
-            matched = unlike(g for (f, old), (v, _) in zip(longer, self.values([[*f, last] for f, _ in longer])) if not v for g in self.matched(f, old))
+            matched = unlike(g for (f, old), (v, _) in zip(longer, self.values([[*f, last] for f, _ in longer])) if not v for g in self.matched(f, old, optional=not k))
             got = sorted(((v, f) for f, (_, v) in zip(matched, self.values([[*f, last] for f in matched], call=call)) if v), key=lambda x: -x[0])
-            if got and got[0][0] >= WAKING_GAIN * least:
+            if got and least and got[0][0] >= WAKING_GAIN * least:
                 cost, form = got[0]
                 late = [[*form[:i], *form[i + 1:-1], {**z, "a": a}, form[-1]] for i, z in enumerate(form) if self.raised_numbers(z) for a in [z["a"], *self.options(z)]]
                 return [form, *(f for f, (_, v) in zip(late, self.values([[*f, last] for f in late], call=call)) if v >= HELD_COST_SHARE * cost)]
             kinds = {}
             for _, f in got:
                 kinds.setdefault(text(sorted([z["c"], *(z["a"].get(a["name"], 0) for a in self.s.calls[z["c"]]["args"] if a["kind"] == "choice")] for z in f)), f)
-            front = list(kinds.values())[:MATCHED_FORMS]
+            front, least = list(kinds.values())[:MATCHED_FORMS], least or max((v for v, _ in got), default=0)
         return []
 
     def step(self, front, seen, path):
@@ -368,7 +367,7 @@ class Parts:
         ends = self.started({*self.calls} - {f[-1]["c"] for f in forms} - self.alone)
         for f in forms:
             ends.setdefault(f[-1]["c"], []).append(f)
-        ready, woken = sorted((f for l in ends.values() for f in l), key=lambda f: -sum(z["n"] for z in f)), []
+        ready, woken = [f for row in itertools.zip_longest(*ends.values()) for f in row if f], []
         end = time.time() + WAKING_TIME_SHARE * until
         for f in ready:
             woken += self.woken(f) if time.time() < end else []
