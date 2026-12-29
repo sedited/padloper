@@ -300,6 +300,15 @@ def in_parts(tries, least):
     return out
 
 
+def merged(raised):
+    out = {}
+    for x, r in raised:
+        best = out.setdefault(text(x[2]), (x, {}))[1]
+        for t, v in r.items():
+            best[t] = max(v, best.get(t, 0))
+    return sorted((t for t in out.values() if t[1]), key=lambda t: -max(t[1].values()))
+
+
 def affordable(items, price, money):
     out = []
     for x in items:
@@ -393,7 +402,7 @@ class PairsBehindState:
         def behind(live, some, expensive, simple=None):
             each = [[*((second[i], self.alone[i], i) for i in some[text(steps)]), *((g, x, None) for g, x in forms_that_use_what(f, word) if expensive is not None and (x[3] > LIGHT_CALL_COST) == expensive and simple in (None, g.simple))] for f, word, steps in live]
             for wave in itertools.zip_longest(*(in_parts(l, self.price[text(steps)]) if few else [l] for (_, _, steps), l in zip(live, each))):
-                turns, _ = affordable([(x, l) for x, l in zip(live, wave) if l], lambda t: self.price[text(t[0][2])] + sum(x[3] + more[text(t[0][2])] for _, x, _ in t[1]), self.stop - self.e.spent)
+                turns, _ = affordable([(x, l) for x, l in zip(live, wave) if l], lambda t: self.price[text(t[0][2])] + sum(x[3] + more[t[0][0].name] for _, x, _ in t[1]), self.stop - self.e.spent)
                 jobs = [ask(steps, COST_MARGIN * FIRST_CALL_CAP, [ask(g.steps, SECOND_CALL_CAP) for g, _, _ in l]) for (_, _, steps), l in turns]
                 for ((f, word, steps), l), a in zip(turns, self.many(jobs, 1 if few else PAIRS_PER_ASK)):
                     raised, dearer = {}, 0
@@ -405,7 +414,7 @@ class PairsBehindState:
                         for t, v in now[0].items():
                             if self.note_rise(t, v, x, now, f"{f.name} {word}", g.name, steps, g.steps):
                                 raised[t] = max(raised.get(t, 0), v - x[0].get(t, 0))
-                    more[text(steps)] = max(0, dearer / len(l))
+                    more[f.name] = max(0, dearer / len(l))
                     self.tried += sum(bool(b.get("ok")) for b in a.get("tries", ()))
                     yield (f, word, steps), raised
 
@@ -415,27 +424,27 @@ class PairsBehindState:
         fresh = lambda some: some if self.since is None else [i for i in some if second[i].name in late]
         old_ways = [x for x in live if self.since is not None and x[0].name not in late]
         new_ways = [x for x in live if self.since is None or x[0].name in late]
-        easy = [i for i in light if second[i].simple] if few else light
-        raised = list(behind(new_ways, {text(steps): easy for _, _, steps in new_ways}, False, True if few else None))
+        behind_all = lambda ways, some, *which: list(behind(ways, {text(steps): some for _, _, steps in ways}, *which))
         if few:
-            order = [x for x, r in sorted(raised, key=lambda t: -max(t[1].values(), default=0)) if r]
+            one_of_each = list({second[i].call: i for i in reversed(light) if second[i].simple}.values())
+            others = [i for i in light if i not in one_of_each]
+            raised = [x for once in (True, False) for x in behind_all([x for x in new_ways if (x[1] == "once") == once], one_of_each, False, True)]
             ways, effects = {}, {}
-            for x, r in raised:
-                if r:
-                    effects.setdefault(frozenset(r), x)
-            for x in order:
+            for x, r in merged(raised):
                 ways.setdefault((x[0].call, x[1]), x)
-            leading = list({text(x[2]): x for x in (*ways.values(), *effects.values())}.values())
-            rest = [i for i in light if not second[i].simple]
-            raised += list(behind(leading, {text(steps): rest for _, _, steps in leading}, False, False))
+                effects.setdefault(frozenset(r), x)
+            leading = {text(x[2]): x for x in (*ways.values(), *effects.values())}
+            raised += behind_all(list(leading.values()), others, False, False)
+            raised += behind_all([x for x in new_ways if text(x[2]) not in leading], [i for i in others if second[i].simple], None)
+        else:
+            raised = behind_all(new_ways, light, False)
         if old_ways and fresh(light):
-            raised += list(behind(old_ways, {text(steps): fresh(light) for _, _, steps in old_ways}, None))
+            raised += behind_all(old_ways, fresh(light), None)
         expensive_ones, self.stop = fresh(expensive_ones), self.end
         self.paid("pairs")
         self.log(f"{self.tried} pairs; {time.time() - start:.0f}s")
-        order = [(x, r) for x, r in sorted(raised, key=lambda t: -max(t[1].values(), default=0)) if r]
         ways, effects, parts = {}, {}, collections.defaultdict(list)
-        for x, r in order:
+        for x, r in merged(raised):
             ways.setdefault((x[0].call, x[1]), x)
             effects.setdefault(frozenset(r), x)
             for t, v in r.items():
