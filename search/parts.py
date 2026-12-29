@@ -10,10 +10,11 @@ from engine import COST_FIELDS, bounds, names
 PART_FIELDS = [*COST_FIELDS, "sent"]
 REPEAT_COUNTS, MIDDLE_REPEATS, RATE_REPEATS = (1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 128, 256), 1024, 3
 PART_TRY_CAP, PARTS_PER_ASK = 3e9, 24
-BEAM_WIDTH, FORMS_LOOKED_AT, LONGEST_FORM = 4, 240, 40
+LOOKING_BUDGET, BEAM_WIDTH, FORMS_LOOKED_AT, LONGEST_FORM, STARTING_REPEATS, STARTING_FORMS = 2e11, 4, 240, 40, 4, 8
 KINDS_FOLLOWED, LATEST_FORMS, REFUSED_PER_CALL = 3, 3, 12
 LEAST_STEP_GAIN, MENDING_GAIN = 1.005, 1.1
 HELD_COST_SHARE, EQUAL_VALUE_SHARE = 0.9, 0.95
+MATCHED_STEPS, MATCHED_FORMS, WAKING_GAIN, WAKING_TIME_SHARE = 2, 12, 10, 0.2
 DROPPED_STEPS, PAIRWISE_FORM_LENGTH, WRITTEN_OUT_STEPS, NUMBER_REACH = 3, 14, 24, 3
 RAISERS_PER_METER, MIXED_PARTS = 3, 3
 FRONT_HEIGHTS, USUAL_FRONT_HEIGHT = (0.5, 0.75, 0.9, 0.97, 0.995), 0.97
@@ -33,6 +34,10 @@ def inside(steps):
 
 def written(steps):
     return [l for s in steps for l in (written(s["s"]) if "s" in s else [{"c": s["c"], "a": s["a"], "n": s.get("n", 1)}])]
+
+
+def one_by_one(form):
+    return [{**z, "n": 1} for z in form for _ in range(z["n"])] if sum(z["n"] for z in form) <= WRITTEN_OUT_STEPS else form
 
 
 def put(steps, i, step):
@@ -70,7 +75,8 @@ class Parts:
 
     def often(self, forms):
         got = self.values([[{"n": n, "s": f}] for f in forms for n in self.times])
-        return [max((v, n) for (v, _), n in zip(got[i * len(self.times):], self.times)) for i in range(len(forms))]
+        rows = [[(v, n) for (v, _), n in zip(got[i * len(self.times):], self.times)] for i in range(len(forms))]
+        return [(*max(row), next(n for v, n in row if v >= EQUAL_VALUE_SHARE * max(row)[0])) for row in rows]
 
     def turns(self, programs):
         out = {}
@@ -104,10 +110,10 @@ class Parts:
                 at = i if i < len(f) else next(i for i, z in enumerate(f) if z["c"] == c)
                 out.append((a["calls"].get(c, {}).get("max", 0) if i < len(f) else -1, c, [*f[:at], {**f[at], "n": 1}]))
             return out
-        alone = {c for l in self.e.map(ran, [[z] for z in self.single]) for v, c, _ in l if v >= 0}
+        self.alone = {c for l in self.e.map(ran, [[z] for z in self.single]) for v, c, _ in l if v >= 0}
         out = collections.defaultdict(list)
         for v, c, f in sorted((x for l in self.e.map(ran, self.turns(programs)) for x in l), key=lambda x: (-x[0], len(x[2]))):
-            if c not in alone and len(out[c]) < REFUSED_PER_CALL and (v >= 0 or not out[c] or out[c][0][0] < 0):
+            if c not in self.alone and len(out[c]) < REFUSED_PER_CALL and (v >= 0 or not out[c] or out[c][0][0] < 0):
                 out[c].append((v, f))
         return out
 
@@ -129,7 +135,7 @@ class Parts:
         return form if least else None
 
     def simpler(self, form):
-        form = [{**z, "n": 1} for z in form for _ in range(z["n"])] if sum(z["n"] for z in form) <= WRITTEN_OUT_STEPS else form
+        form = one_by_one(form)
         call = form[-1]["c"]
         (_, whole), = self.values([form], call=call)
         while len(form) > 1 and not self.late():
@@ -153,6 +159,10 @@ class Parts:
         out += [put(form, i, {**z, "n": n}) for i, z in enumerate(form) for n in {z["n"] * 2, z["n"] + 1, z["n"] - 1, z["n"] // 2} - {0, z["n"]}]
         for i, z in enumerate(form):
             for a in self.s.calls[z["c"]]["args"]:
+                if a["kind"] == "id":
+                    v = z["a"].get(a["name"], a["lo"])
+                    other = {**z, "n": 1, "a": {**z["a"], a["name"]: {**v, "b": v.get("b", 0) + 1} if isinstance(v, dict) else v + 1}}
+                    out += [put(form, i, {**other, "n": z["n"]}), [*form[:i], other, *form[i:]], [*form[:i + 1], other, *form[i + 1:]]]
                 v = z["a"].get(a["name"], 0 if a.get("options") else a.get("lo"))
                 if a["kind"] == "int" and isinstance(v, int):
                     lo, hi = bounds(a)
@@ -162,25 +172,78 @@ class Parts:
     def mended(self, form):
         return [put(form, i, {**z, "a": {**z["a"], a["name"]: v + d}}) for i, z in enumerate(form) for a in self.numbers(z) for v in [z["a"].get(a["name"], a["lo"])] if isinstance(v, int) for d in range(-NUMBER_REACH, NUMBER_REACH + 1) if d and a["lo"] <= v + d <= a["hi"]]
 
+    def started(self, calls):
+        tries = [[{**x, "n": n}, z] for n in range(1, STARTING_REPEATS + 1) for z in self.single if z["c"] in calls for x in self.single if x["c"] != z["c"]]
+        out = collections.defaultdict(dict)
+        for f, (v, _) in zip(tries, self.values(tries)):
+            have = out[f[-1]["c"]]
+            if v and len(have) < STARTING_FORMS:
+                have.setdefault(text(f[0]["a"] | {"c": f[0]["c"]}), f)
+        return {c: list(have.values()) for c, have in out.items() if have}
+
+    def options(self, step):
+        return [{**step["a"], a["name"]: k} for a in self.s.calls[step["c"]]["args"] if a["kind"] == "choice" for k in range(len(a["options"])) if k != step["a"].get(a["name"], 0)]
+
+    def raised_numbers(self, step):
+        return [a["name"] for a in self.numbers(step) if step["a"].get(a["name"], a["lo"]) != a["lo"]]
+
+    def matched(self, form, old, reach=1):
+        more, out = sum(z["n"] for z in form) - sum(z["n"] for z in old), []
+        for i, z in enumerate(form):
+            other = self.options(z) if reach > 1 else []
+            for a in self.numbers(z):
+                if reach > 1 and (z["c"], a["name"]) not in self.moving:
+                    continue
+                v = z["a"].get(a["name"], a["lo"])
+                ways = [(z["a"], k * (more or 1)) for k in range(1, reach + 1)] + [(o, more) for o in other if more]
+                out += [put(form, i, {**z, "a": {**x, a["name"]: v + d}}) for x, d in ways if isinstance(v, int) and a["lo"] <= v + d <= a["hi"]]
+        return out
+
+    def woken(self, form):
+        call, form = form[-1]["c"], one_by_one(form)
+        others = [z for z in self.single if z["c"] != call]
+        got = [v for _, v in self.values([[*form, z] for z in others], call=call)]
+        least, front, seen = max(got, default=0), [form], set()
+        last = others[got.index(least)] if least else None
+        for _ in range(MATCHED_STEPS if least else 0):
+            longer = [([*f[:i], z, *f[i:]], f) for f in front for i in range(len(f)) for z in self.single]
+            longer = list({text(f): (f, old) for f, old in longer if text(f) not in seen}.values())
+            seen |= {text(f) for f, _ in longer}
+            matched = unlike(g for (f, old), (v, _) in zip(longer, self.values([[*f, last] for f, _ in longer])) if not v for g in self.matched(f, old))
+            got = sorted(((v, f) for f, (_, v) in zip(matched, self.values([[*f, last] for f in matched], call=call)) if v), key=lambda x: -x[0])
+            if got and got[0][0] >= WAKING_GAIN * least:
+                cost, form = got[0]
+                late = [[*form[:i], *form[i + 1:-1], {**z, "a": a}, form[-1]] for i, z in enumerate(form) if self.raised_numbers(z) for a in [z["a"], *self.options(z)]]
+                return [form, *(f for f, (_, v) in zip(late, self.values([[*f, last] for f in late], call=call)) if v >= HELD_COST_SHARE * cost)]
+            kinds = {}
+            for _, f in got:
+                kinds.setdefault(text(sorted([z["c"], *(z["a"].get(a["name"], 0) for a in self.s.calls[z["c"]]["args"] if a["kind"] == "choice")] for z in f)), f)
+            front = list(kinds.values())[:MATCHED_FORMS]
+        return []
+
     def step(self, front, seen, path):
-        tries = list({text(f): (n, f) for _, n, old in front for f in self.changed(old) if text(f) not in seen}.values())
+        tries = list({text(f): (n, f, old) for _, n, old in front for f in self.changed(old) if text(f) not in seen}.values())
+        one = self.values([[{"n": 1, "s": f}] for _, f, _ in tries])
+        more = list({text(g): (n, g) for (n, f, old), a in zip(tries, one) if not a[0] and any(z["c"] in self.joined for z in f) for g in self.matched(f, old, NUMBER_REACH) if text(g) not in seen}.values())
+        one += self.values([[{"n": 1, "s": f}] for _, f in more])
+        tries = [(n, f) for n, f, _ in tries] + more
         seen |= {text(f) for _, f in tries}
-        one = self.values([[{"n": 1, "s": f}] for _, f in tries])
-        more = iter(self.values([[{"n": n, "s": f}] for n, f in tries if n > 1]))
-        many = [next(more) if n > 1 else a for (n, _), a in zip(tries, one)]
+        more = iter(self.values([[{"n": n, "s": f}] for (n, f), a in zip(tries, one) if n > 1 and a[0]]))
+        many = [next(more) if n > 1 and a[0] else a for (n, _), a in zip(tries, one)]
         got = [(max(a[0], b[0]), f) for (_, f), a, b in zip(tries, one, many)]
         if max((v for v, _ in got), default=0) < MENDING_GAIN * path[-1][0]:
-            more = unlike(g for (_, f), a in zip(tries, one) if not a[0] for g in self.mended(f))
+            more = unlike(g for (_, f), a in zip(tries, one) if not a[0] and not any(z["c"] in self.joined for z in f) for g in self.mended(f))
             got += [(v, f) for f, (v, _) in zip(more, self.values([[{"n": 1, "s": f}] for f in more]))]
-        got = [f for v, f in sorted(got, key=lambda x: -x[0])[:FORMS_LOOKED_AT] if v]
+        most = max((ins for _, ins in one), default=0)
+        got = [f for v, f in sorted(got, key=lambda x: -x[0])[:max(BEAM_WIDTH ** 2, min(FORMS_LOOKED_AT, int(LOOKING_BUDGET / max(1, most * sum(self.times)))))] if v]
         new = {}
-        for (v, n), f in sorted(zip(self.often(got), got), key=lambda x: -x[0][0]):
-            new.setdefault(round(v), (v, n, f))
+        for (v, n, fewer), f in sorted(zip(self.often(got), got), key=lambda x: -x[0][0]):
+            new.setdefault(round(v), (v, n, f, fewer))
         new = list(new.values())[:BEAM_WIDTH]
         gain = new[0][0] / path[-1][0] if new else 0
         if gain > LEAST_STEP_GAIN:
-            path.append(new[0])
-            front[:] = sorted([*new, *front], key=lambda x: -x[0])[:BEAM_WIDTH]
+            path.append(new[0][:3])
+            front[:] = sorted([*((v, fewer, f) for v, _, f, fewer in new), *front], key=lambda x: -x[0])[:BEAM_WIDTH]
         return gain
 
     def wide(self, value, n, form, most):
@@ -302,13 +365,22 @@ class Parts:
         rough, (deep, *way) = self.refused(programs), self.behind()
         never = [(c, [f for _, f in l]) for c, l in rough.items() if l[0][0] < 0]
         forms, kinds = unlike(f for f in self.e.map(self.shorter, [f for l in rough.values() for v, f in l if v >= 0]) if f), collections.defaultdict(list)
-        for (v, n), f in sorted(zip(self.often(forms), forms), key=lambda x: -x[0][0]):
-            if len(kinds[f[-1]["c"]]) < BEAM_WIDTH:
+        ends = self.started({*self.calls} - {f[-1]["c"] for f in forms} - self.alone)
+        for f in forms:
+            ends.setdefault(f[-1]["c"], []).append(f)
+        ready, woken = sorted((f for l in ends.values() for f in l), key=lambda f: -sum(z["n"] for z in f)), []
+        end = time.time() + WAKING_TIME_SHARE * until
+        for f in ready:
+            woken += self.woken(f) if time.time() < end else []
+        forms, self.joined = unlike([*forms, *woken]), {f[-1]["c"] for f in woken}
+        self.moving = {(z["c"], name) for f in woken for z in f for name in self.raised_numbers(z)}
+        for (v, *_), f in sorted(zip(self.often(forms), forms), key=lambda x: -x[0][0]):
+            if len(kinds[f[-1]["c"]]) < (STARTING_FORMS if f[-1]["c"] in self.joined else BEAM_WIDTH):
                 kinds[f[-1]["c"]].append(f)
-        firsts = [(c, unlike([*l, *map(self.simpler, l)])) for c, l in [*((c, l[:BEAM_WIDTH]) for c, l in never), *((c, l[:1]) for c, l in list(kinds.items())[:2 * KINDS_FOLLOWED])]]
+        firsts = [(c, unlike([*l, *map(self.simpler, l)])) for c, l in [*((c, l[:BEAM_WIDTH]) for c, l in never), *((c, some) for c, l in list(kinds.items())[:2 * KINDS_FOLLOWED] for some in ([[f] for f in l] if c in self.joined else [l[:1]]))]]
         live = [[float("inf"), [(deep, MIDDLE_REPEATS, way[1])], set(), [(deep, MIDDLE_REPEATS, way[1])], way[0], (MIDDLE_REPEATS, 2 * MIDDLE_REPEATS)]] if deep else []
         for c, l in firsts:
-            front = sorted(((v, n, f) for (v, n), f in zip(self.often(l), l) if v), key=lambda x: -x[0])[:BEAM_WIDTH]
+            front = sorted(((v, n, f) for (v, n, _), f in zip(self.often(l), l) if v), key=lambda x: -x[0])[:BEAM_WIDTH]
             if front:
                 live.append([float("inf"), front, set(), front[:1], [], REPEAT_COUNTS])
         every, self.until = sorted(live, key=lambda x: -x[3][-1][0]), start + until
