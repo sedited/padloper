@@ -224,6 +224,7 @@ class Shared:
 class Journal:
     def __init__(self):
         self.agreed, self.file, self.end, self.seen = {}, tempfile.TemporaryFile(), shared(1), 0
+        self.aside, self.aside_end = tempfile.TemporaryFile(), shared(1)
         self.on = {"agreed": self.agreed.__setitem__}
         self.lock = multiprocessing.get_context("fork").RLock()
 
@@ -237,6 +238,18 @@ class Journal:
     def tell(self, what, *of):
         self.add(what, *of)
         self.read()
+
+    def put(self, value):
+        raw = pickle.dumps(value, -1)
+        with self.lock:
+            at = int(self.aside_end[0])
+            os.pwrite(self.aside.fileno(), raw, at)
+            self.aside_end[0] = at + len(raw)
+        return at, len(raw)
+
+    def get(self, place):
+        at, size = place
+        return pickle.loads(os.pread(self.aside.fileno(), size, at))
 
     def read(self):
         end = int(self.end[0])

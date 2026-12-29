@@ -425,7 +425,7 @@ class LoopsTest(unittest.TestCase):
         search.judge(0, [give], [x.tail])
         (_, origin, what, args), = search.todo
         self.assertEqual(what, "wind")
-        search.wind(origin, *loops.pickle.loads(args))
+        search.wind(origin, *search.journal.get(args))
         self.assertGreater(min(max(loops.turns(h.tail) for h in l) for k, l in search.pool.items() if k[0] == "payer"), 80)
         self.assertTrue(all(loops.turns(h.tail) == 1 for k, l in search.pool.items() if k[0] == "person" for h in l))
 
@@ -619,7 +619,7 @@ class LoopsTest(unittest.TestCase):
         jobs, search.aside = [job for l in search.aside.values() for job in l], {}
         self.assertTrue(jobs)
         for _, origin, _, args in jobs:
-            search.comb(origin, *loops.pickle.loads(args))
+            search.comb(origin, *search.journal.get(args))
         return first, max((l[0] for k, l in search.pool.items() if not k[2]), key=lambda x: x.value)
 
     def test_jobs_from_the_results_get_their_part_while_there_is_other_work(self):

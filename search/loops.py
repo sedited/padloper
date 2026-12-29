@@ -462,7 +462,7 @@ class Loops:
         return random.Random(f"{self.seed}/{what}" if self.seed else what)
 
     def soon(self, price, origin, what, args, kind=None):
-        self.tell("plan", price, origin, what, pickle.dumps(args, -1), *[kind] * (kind is not None))
+        self.tell("plan", price, origin, what, self.journal.put(args), *[kind] * (kind is not None))
 
     def plan(self, *job):
         heapq.heappush(self.aside.setdefault(job[4], []) if job[4:] else self.todo if job[0] < LAST_PRIORITY else self.rest, job[:4])
@@ -999,7 +999,7 @@ class Loops:
                     self.tell("take", kind, ahead)
             begun = time.time()
             if job:
-                getattr(self, job[2])(job[1], *pickle.loads(job[3]))
+                getattr(self, job[2])(job[1], *self.journal.get(job[3]))
                 if kind is not None:
                     self.sums.add("aside", time.time() - begun)
                     self.tell("paid_for", how, kind, time.time() - begun)
@@ -1351,18 +1351,18 @@ class Loops:
 
     def search(self, programs, loops=(), inner=(), hand=(), saved=((), ()), others=()):
         self.hand, self.first = set(hand), len(programs) + len(loops) + 1
-        self.todo = [(10 * share, (origin, share), "unfold", pickle.dumps((p, share), -1)) for origin, p in enumerate(programs) for share in UNFOLD_CAP_SHARES]
+        self.todo = [(10 * share, (origin, share), "unfold", self.journal.put((p, share))) for origin, p in enumerate(programs) for share in UNFOLD_CAP_SHARES]
         for i, p in enumerate(loops):
             used, at = set().union(*map(names, p["steps"])), p["loop"]["from"]
             parts = p["steps"][:at], p["steps"][at:]
             own = used <= set(self.s.calls)
             job = parts if own else (*parts, next(s for s in inner if used <= set(s.calls)))
-            self.todo.append((0, (len(programs) + i, 0), "known" if own else "carry", pickle.dumps(job, -1)))
-        self.todo.append((LAST_PRIORITY, (len(programs) + len(loops), 0), "dense", pickle.dumps((programs,), -1)))
+            self.todo.append((0, (len(programs) + i, 0), "known" if own else "carry", self.journal.put(job)))
+        self.todo.append((LAST_PRIORITY, (len(programs) + len(loops), 0), "dense", self.journal.put((programs,))))
         for p in saved[1]:
             at = p["loop"]["from"]
-            self.todo.append((-1, (self.first, 0), "saved", pickle.dumps((p["steps"][:at], p["steps"][at:]), -1)))
-        self.todo += [(LAST_PRIORITY - 1, (self.first, 0), "unfold", pickle.dumps((p, share), -1)) for p in saved[0] for share in UNFOLD_CAP_SHARES]
+            self.todo.append((-1, (self.first, 0), "saved", self.journal.put((p["steps"][:at], p["steps"][at:]))))
+        self.todo += [(LAST_PRIORITY - 1, (self.first, 0), "unfold", self.journal.put((p, share))) for p in saved[0] for share in UNFOLD_CAP_SHARES]
         self.todo, self.rest = [job for job in self.todo if job[0] < LAST_PRIORITY], [job for job in self.todo if job[0] >= LAST_PRIORITY]
         heapq.heapify(self.todo)
         heapq.heapify(self.rest)
