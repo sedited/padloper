@@ -16,7 +16,7 @@ KINDS_FOLLOWED, LATEST_FORMS, REFUSED_PER_CALL = 3, 3, 12
 LEAST_STEP_GAIN, MENDING_GAIN = 1.005, 1.1
 HELD_COST_SHARE, EQUAL_VALUE_SHARE = 0.9, 0.95
 MATCHED_STEPS, MATCHED_FORMS, WAKING_GAIN = 2, 12, 10
-WAKING_TIME_SHARE, FRONT_TIME_SHARE, ENDING_TIME_SHARE = 0.25, 0.2, 0.25
+WAKING_TIME_SHARE, FIRST_LOOK_SHARE, FRONT_TIME_SHARE, ENDING_TIME_SHARE = 0.35, 0.7, 0.15, 0.4
 DROPPED_STEPS, PAIRWISE_FORM_LENGTH, WRITTEN_OUT_STEPS, NUMBER_REACH = 3, 14, 24, 3
 RAISERS_PER_METER, MIXED_PARTS = 3, 3
 FRONT_HEIGHTS, USUAL_FRONT_HEIGHT = (0.5, 0.75, 0.9, 0.97, 0.995), 0.97
@@ -224,8 +224,10 @@ class Parts:
         return {**x, "front": list(kinds.values())[:MATCHED_FORMS], "seen": x["seen"] | {text(f) for f, _ in longer}, "rise": most / (least or 1), "least": least or most}, []
 
     def waking(self, forms):
-        ready, woken = [x for x in self.e.map(self.asleep, forms) if x], []
-        got = self.e.map(lambda x: self.woken(x, self.e.jobs), ready)
+        begun, woken = time.time(), []
+        end = begun + FIRST_LOOK_SHARE * (self.until - begun)
+        looked = self.e.map(lambda f: (x := time.time() < end and self.asleep(f)) and self.woken(x, self.e.jobs), forms)
+        got = [x for x in looked if x]
         for _ in range(1, MATCHED_STEPS):
             woken += [f for _, l in got for f in l]
             ready, got = sorted((x for x, l in got if x["rise"] and not l), key=lambda x: -x["rise"]), []
