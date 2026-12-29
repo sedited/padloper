@@ -263,6 +263,10 @@ class Memory:
                 return (*((d["list"], d["call"]) if steady(d) else (d["target"].split(":", 1)[1].split(PART_SEPARATOR)[-1], by_time(d["target"]))), bool(d.get("settings")))
             known = {}
 
+            def known_for(d):
+                whole = known.get((d["target"].split(":", 1)[1].split(PART_SEPARATOR)[0], True, bool(d.get("settings"))), 0) if d["what"] == "find" and by_time(d["target"]) else 0
+                return max(whole, known.get(part(d), 0))
+
             def know(d):
                 known[part(d)] = max(known.get(part(d), 0), d["cost"])
                 if d["what"] == "find":
@@ -277,6 +281,8 @@ class Memory:
                 if len(json.dumps(d)) >= LONGEST_LINE or d["what"] == "find" and d["cost"] < LEAST_SAVED_COST:
                     continue
                 old = None if d["what"] == "state" else places.get(self.place(d))
+                if old is None and d["what"] == "find" and by_time(d["target"]) and d["cost"] <= LEAST_TIME_LEAD * known_for(d):
+                    continue
                 if old is not None and not self.better(d, old):
                     if old.get("old") and d["what"] == "find" and not d.get("old"):
                         old.pop("old")
@@ -289,7 +295,7 @@ class Memory:
                     lines.append(line)
                 places[self.place(line)] = line
                 if d["what"] != "state":
-                    gains.append((d["what"], self.place(d), known.get(part(d), 0) if d["what"] == "find" or steady(d) else 0, d.get("cost", 0), line))
+                    gains.append((d["what"], self.place(d), known_for(d) if d["what"] == "find" or steady(d) else 0, d.get("cost", 0), line))
                 if d["what"] == "find" or steady(d):
                     know(d)
             for kind, l in [(kind, l) for kind, alike in states_by_high_levels([d for d in lines if d["what"] == "state"]).items() for l in built_differently(alike)]:
