@@ -533,11 +533,10 @@ JOINED = {"chain": lambda y: y - 1, "star": lambda y: y - 1, "gather": lambda y:
 
 
 class Groups:
-    def __init__(self, engine, call, link, numbers):
-        self.e, self.call, self.link, self.numbers, self.twin = engine, call, link, numbers, self
+    def __init__(self, engine, call, link, numbers, new, old, tie=None):
+        self.e, self.call, self.link, self.numbers, self.twin, self.new, self.old, self.tie = engine, call, link, numbers, self, new, old, tie
         args = engine.schema.calls[call]["args"]
-        self.new = next(a for a in args if a["kind"] == "id")
-        self.old = next(a for a in args if a["kind"] == "list" and a["of"] == self.new["of"])
+        self.least = 3 if old["kind"] == "list" else 1
         self.free = [a for a in args if a["kind"] == "int"]
         self.hi, self.level, self.cost, self.links = self.new["hi"] + 1, {}, {}, None
 
@@ -547,38 +546,52 @@ class Groups:
     def known(self, n):
         return self.cost.get(n, 0)
 
-    def steps(self, n, order=ROW_ORDER, level=None):
+    def steps(self, n, order=ROW_ORDER, level=None, cut=False):
         (x, y), out = n, []
-        level = self.fit(y) if level is None else level
+        level, links = self.fit(y) if level is None else level, LINKS[self.link](y)
+        if cut:
+            first, many, old = links.pop()
+            links += [(first, many - 1, old), (first + many - 1, 1, None)]
         swap = order[2] and order[0] != "shuffle"
-        for first, many, old in [(0, 1, None), *LINKS[self.link](y)]:
+        for first, many, old in [(0, 1, None), *links]:
             if many < 1:
                 continue
             def value(b, o, j):
                 return {"b": b, "k": [j, o] if swap else [o, j]}
-            a = {self.new["name"]: value(first, y, 1), self.old["name"]: []}
+            own = value(first, y, 1)
+            a, parent = {self.new["name"]: own}, [] if self.old["kind"] == "list" else own
             if old:
                 v = old(y, 1)
-                a[self.old["name"]] = {**v, "b": v["b"], "k": v["k"][::-1] if swap else v["k"]}
+                parent = {**v, "k": v["k"][::-1] if swap else v["k"]} if self.old["kind"] == "list" else value(v["b"], *v["k"])
+            if not self.tie:
+                a[self.old["name"]] = parent
             for z in self.free:
                 how = self.numbers.get(z["name"])
                 low = min(z["hi"], z["lo"] * 2 ** level) if how is None else z["lo"]
                 a[z["name"]] = low if how in (None, "low") else value(low + first if how == "rising" else low + y - first, 0, 1 if how == "rising" else -1)
-            step = {"c": self.call, "a": a}
-            out.append({"n": many, "s": [{"n": x, "s": [step]}]} if swap else {"n": x, "s": [{"n": many, "s": [step]}]})
+            step = [{"c": self.call, "a": a}, *([{"c": self.tie[0], "a": {self.tie[1]: own, self.old["name"]: parent}}] if self.tie and (old or cut) else [])]
+            out.append({"n": many, "s": [{"n": x, "s": step}]} if swap else {"n": x, "s": [{"n": many, "s": step}]})
         return [], out if swap or len(out) == 1 else [{"n": x, "s": [z["s"][0] for z in out]}]
 
     def adder(self, n):
         low = 2 ** self.fit(n[1])
-        return [{"c": self.call, "a": {self.new["name"]: 1, self.old["name"]: [0], **{z["name"]: min(z["hi"], z["lo"] * low) for z in self.free}}}]
+        numbers, parent = {z["name"]: min(z["hi"], z["lo"] * low) for z in self.free}, {self.old["name"]: [0] if self.old["kind"] == "list" else 0}
+        if self.tie:
+            return [{"c": self.call, "a": {self.new["name"]: 1, **numbers}}, {"c": self.tie[0], "a": {self.tie[1]: 1, **parent}}]
+        return [{"c": self.call, "a": {self.new["name"]: 1, **parent, **numbers}}]
 
-    def run(self, n, level=None, cap=2e9):
-        pre, body = self.steps(n, level=level)
-        return whole(self.e.ask({"steps": pre + body, "digest": "none"}, cap))
+    def run(self, n, level=None, cap=2e9, cut=False, digest="none"):
+        pre, body = self.steps(n, level=level, cut=cut)
+        return whole(self.e.ask({"steps": pre + body, "digest": digest}, cap))
 
     def good(self, n, level, cap=2e9):
         if self.hi < n[0] * n[1]:
             return False
+        if self.old["kind"] == "id":
+            a = self.run(n, level, cap, digest="end")
+            b = a and n[0] * n[1] in a["meters"].values() and self.run(n, level, cap, True, "end")
+            self.cost[n] = a["spent"] if a else 0
+            return bool(b) and a["shape"] != b["shape"]
         if self.links is None:
             a = whole(self.e.ask({"steps": [{"c": self.call, "a": {**{z["name"]: z["lo"] for z in self.free}, self.new["name"]: {"b": 0, "k": [1]}}, "n": 15}], "digest": "none"}, cap))
             self.links = [m for m, v in a["meters"].items() if not v] if a else []
@@ -590,7 +603,7 @@ class Groups:
     def fit(self, y):
         if y not in self.level:
             top = max((math.ceil(math.log2(a["hi"] / a["lo"])) for a in self.free if a["lo"] > 0 and a["name"] not in self.numbers), default=0)
-            self.level[y] = next((l for l in range(top + 1) if self.good((3, y), l)), None)
+            self.level[y] = next((l for l in range(top + 1) if self.good((self.least, y), l)), None)
         return self.level[y] or 0
 
     def learn(self):
@@ -598,7 +611,7 @@ class Groups:
         if self.level[5] is None:
             return False
         lo, hi = 5, 10
-        while self.fit(hi) is not None and self.level[hi] is not None and hi < self.hi // 3:
+        while self.fit(hi) is not None and self.level[hi] is not None and hi < self.hi // self.least:
             lo, hi = hi, 2 * hi
         while hi - lo > 1:
             y = (lo + hi) // 2
@@ -606,7 +619,7 @@ class Groups:
             lo, hi = (y, hi) if self.level[y] is not None else (lo, y)
         self.corners = []
         for y in dict.fromkeys((lo, max(2, round(lo ** 0.5)))):
-            level, top = self.fit(y), (self.hi - 64) // y
+            level, top = self.fit(y), max(1, (self.hi - 64) // y)
             full, cost = room(self.e, lambda n: self.run((n, y), level), top)
             part = min(1, self.e.budget / 50 / max(1, cost))
             full, cost = int(full * part), cost * part
@@ -617,7 +630,7 @@ class Groups:
                 x = top
                 while x > 1 and not self.good((x, y), level, self.e.budget / part):
                     x //= 2
-                if x > 1 and (x, y) not in self.corners:
+                if (x > 1 or self.least == 1) and (x, y) not in self.corners:
                     self.corners.append((x, y))
         return bool(self.corners)
 
@@ -629,6 +642,19 @@ def learned(e, made):
             yield f
 
 
+def numbered(e, known):
+    makers, pairs = collections.defaultdict(list), []
+    for n, c in e.schema.calls.items():
+        ids = [a for a in c["args"] if a["kind"] == "id"]
+        if c.get("auto") or n in e.schema.build or n in e.schema.outside or not ids or len({a["of"] for a in ids}) > 1 or ids[0]["of"] in known:
+            continue
+        if len(ids) == 1:
+            makers[ids[0]["of"]].append((n, ids[0]))
+        elif len(ids) == 2:
+            pairs += [(n, *ids), (n, *ids[::-1])]
+    return [Groups(e, m, link, {}, x, old, tie) for n, new, old in pairs for m, x, tie in [(n, new, None), *((m, x, (n, new["name"])) for m, x in makers[new["of"]])] for link in ("chain", "star")]
+
+
 def linkers(e):
     out = []
     for n, c in e.schema.calls.items():
@@ -638,8 +664,9 @@ def linkers(e):
         zero = [a["name"] for a in c["args"] if a["kind"] == "int" and a["lo"] == 0]
         for link in LINKS:
             for how in itertools.product(("low", "rising", "falling"), repeat=len(zero)):
-                out.append(Groups(e, n, link, dict(zip(zero, how))))
-    return list(learned(e, out))
+                out.append(Groups(e, n, link, dict(zip(zero, how)), ids[0], next(a for a in c["args"] if a["kind"] == "list" and a["of"] == ids[0]["of"])))
+    out = list(learned(e, out))
+    return [*out, *learned(e, numbered(e, {f.new["of"] for f in out}))]
 
 
 def single(e, phase, shape, rounds, more=()):
