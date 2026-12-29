@@ -22,6 +22,7 @@ import measure
 import pairs
 import places
 import replay
+import waiting
 from change import Changes, view
 from combine import Combine
 from engine import (
@@ -1615,7 +1616,12 @@ def search(folder, seed, budget, jobs, log, groups=False, save=lambda best: None
         some = sorted((i for i, (*_, x) in enumerate(rows) if x.ins >= NEGLIGIBLE_COST), key=lambda i: -rows[i][2].time) if timed else []
         more = dict(zip(some, measure.measured(e, [(rows[i][0], rows[i][2].program, LOOSE_CAP_MARGIN * rows[i][2].spent + TRY_SLACK) for i in some], spent + max(measure.LEAST_MEASURE_BUDGET, measure.MEASURE_SHARE * budget)))) if some else {}
         log(f"{'measured the most expensive' if timed else 'no times'}, spent {e.spent - spent:.3g} more; {e.told()}")
-        results = [{"target": target_name(t), **({"a": before} if before else {}), "claim": x.ins, "estimate": min(x.time, measure.estimate(x.ins, m)) if m else x.time, "seeds": x.seeds, "program": x.program, **({"with": x.inner} if x.inner else {}), **({"places": where[t, x.text]} if (t, x.text) in where else {}), **({"measured": m} if m else {})}
+        spent = e.spent
+        late = [i for i, (*_, x) in enumerate(rows) if x.time >= CAUSE_COST]
+        slowly, wait = waiting.slower_by_steps(e, [(rows[i][0], rows[i][2].program, LOOSE_CAP_MARGIN * rows[i][2].spent + TRY_SLACK) for i in late], max(measure.LEAST_MEASURE_BUDGET, waiting.WAITING_SHARE * budget))
+        slowly = {late[k]: x for k, x in slowly.items()}
+        log(f"{wait} of {len(late)} expensive finds wait, {len(slowly)} of them ran again with the wait in small steps, spent {e.spent - spent:.3g} more")
+        results = [{"target": target_name(t), **({"a": before} if before else {}), "claim": x.ins, "estimate": min(x.time, measure.estimate(x.ins, m)) if m else x.time, "seeds": x.seeds, "program": x.program, **({"with": x.inner} if x.inner else {}), **({"places": where[t, x.text]} if (t, x.text) in where else {}), **({"measured": m} if m else {}), **({"in_small_steps": slowly[i]} if i in slowly else {})}
                    for i, (t, before, x) in enumerate(rows) for m in [more.get(i)]]
         return {"component": e.schema.raw["component"], "seed": seed, "budget_ins": int(budget), "spent": int(spent), "odd": f.odd, "held_once": f.once, **({"on": on} if (on := e.on) else {}),
                 "variants": [{"target": ("step:" if PART_SEPARATOR in t else "call:") + t, "claim": cost, "program": p} for t, cost, p in near.alternatives()],
@@ -1667,6 +1673,8 @@ def main():
         if r["claim"] >= NEGLIGIBLE_COST:
             spread = f"with {len(r['seeds'])} seeds {min(r['seeds']):,} to {max(r['seeds']):,}"
             print(" " * 8 + "; ".join([spread, *(["with the setting " + ", ".join(r["settings"])] if "settings" in r else []), *([measure.told(r["measured"])] if "measured" in r else [])]))
+        if r["claim"] >= NEGLIGIBLE_COST and "in_small_steps" in r:
+            print(" " * 8 + waiting.shown(r["in_small_steps"]))
     if a.places:
         print(*places.listed(res["results"]), sep="\n")
     for t, x in res["held_once"].items():

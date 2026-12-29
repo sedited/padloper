@@ -19,6 +19,12 @@ Add                       97,800,512  in one step: Add 93,201,400, Sort 4,599,11
   instructions of the call, those of the kernel for it and a price for each cache miss (`search/price.json`). It is listed only from 1e8 up and if it is more than a
   quarter above the estimate of every other find of the same call and part, and of the part alone, because misses are never the same twice. The search
   does not look for such finds, it keeps the slowest of what it tries anyway.
+- `the wait in 64 steps of 60 s: M; the component by itself in between N, at most K in one step` stands below an expensive find whose program lets
+  time go by in one jump. It ran again with the same wait in small steps, and after each the component did what it does by itself (`pass` of the
+  adapter). M is the call then. If M stays, the jump does not matter. If M falls but K is as large as the find, the work still comes at once, only
+  earlier. If both are small, the find needs the jump. K counts everything the component does in that step, not one call. If N is 0, the adapter
+  has nothing that the component does by itself, and the run says nothing about what other calls would have done in between. The steps are equally
+  long; if a program waits several times, only N is known. In the file it is `in_small_steps`; nothing is ranked by it.
 - Times and cache misses come from runs at the end. `THE MACHINE WAS LOADED` means that they are too high; instructions are not affected.
 - With `--places` the finds come a second time, grouped by cause. Two finds have the same cause if at least half of their work is in the
   same functions. The number of causes says more about a search than its most expensive find.
