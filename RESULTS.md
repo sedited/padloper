@@ -78,7 +78,8 @@ stopped, only the running job is lost: with the same `--log` it goes on. A job t
 found and when.
 
 The gain of a job is in doublings: a find or a loop that is twice as expensive as the best one before it counts 1. The first loop of a call
-in a list (for each unit sent, in a second) counts 1 as well, but not if it only comes from a saved one; less than 10% more counts nothing.
+in a list (for each unit sent, in a second) counts 1 as well, but not if it only comes from a saved one. Less than 10% more counts nothing,
+nor does a loop below 10 instructions for each unit or half of the time.
 Loops take at most half of the time of a component, `--loop-seconds` each time.
 
 The memory (`--memory`) has a file for each component, a line for each find and each state with its program. Only the best for each place

@@ -320,7 +320,12 @@ def lines_of_loops(rows, source):
 
 
 def better_loops(gains):
-    return [(before, now, line) for _, _, before, now, line in gains if steady(line) and (now > CLEARLY_MORE * before if before else not line.get("saved"))]
+    out = []
+    for _, _, before, now, line in gains:
+        least = LEAST_RATES[line["list"] == "per_second"] if steady(line) else math.inf
+        if now >= least and (now > CLEARLY_MORE * before if before else not line.get("saved")):
+            out.append((before if before >= least else 0, now, line))
+    return out
 
 
 def doublings(gains):
