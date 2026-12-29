@@ -6,6 +6,7 @@ import ctypes
 import functools
 import gc
 import hashlib
+import itertools
 import json
 import math
 import mmap
@@ -36,10 +37,10 @@ CLEARLY_MORE, SLIGHTLY_MORE = 1.1, 1.05
 DEFAULT_BUDGET, UNLIMITED_BUDGET = 3e12, 1e18
 LARGEST_RUN_DIVISOR, LARGEST_BATCH_DIVISOR = 25, 10
 TRY_SLACK, STATE_SLACK = 1e7, 1e8
-SHORT_RUN_CAP, ANY_RUN_CAP = 1e9, 1e13
+SHORT_RUN_CAP, ANY_RUN_CAP, MAKE_CAP = 1e9, 1e13, 1e10
 COST_MARGIN, CAP_MARGIN, LOOSE_CAP_MARGIN, COST_GUESS_MARGIN = 1.1, 1.3, 1.5, 1.5
 CONFIRM_SEEDS = 1, 2
-HIGH_LEVEL_SHARE = 0.5
+HIGH_LEVEL_SHARE, LARGE_STATE_CALLS = 0.5, 100
 PR_SET_PDEATHSIG = 1
 
 
@@ -61,7 +62,8 @@ class Schema:
     def __init__(self, raw):
         Schema.known[raw["component"]] = self
         self.raw = raw
-        self.calls = {c["name"]: c for c in raw["calls"]}
+        self.calls = {c["name"]: {**c, "args": [a for a in c["args"] if not a.get("made_by")]} for c in raw["calls"]}
+        self.taken = [(c["name"], a) for c in raw["calls"] for a in c["args"] if a.get("made_by")]
         self.build = [n for n, c in self.calls.items() if "build" in c["trigger"]]
         self.maxima = {m["name"]: m["max"] for m in raw["meters"] if m.get("max")}
         self.tops = sorted(set(self.maxima.values()))
@@ -92,6 +94,29 @@ class Schema:
 
 def recall(component):
     return Schema.known[component]
+
+
+@functools.lru_cache(256)
+def made(folder, text, cap):
+    r = subprocess.run([str(folder / "worker")], input=json.dumps({**json.loads(text), "digest": "none", "only": ["none"], "make": True, "max_ins": int(cap)}) + "\n", capture_output=True, text=True)
+    try:
+        a = json.loads(r.stdout.splitlines()[-1])
+    except (IndexError, ValueError):
+        a = {}
+    return [] if a.get("stopped") else a.get("made", []), a.get("spent", 0)
+
+
+def spelled(folder, program):
+    def values(x):
+        if isinstance(x, list):
+            return [values(y) for y in x]
+        if not isinstance(x, dict):
+            return x
+        if "made_by" not in x:
+            return {k: values(y) for k, y in x.items()}
+        return made(Path(folder).parent / x["made_by"], json.dumps(x["program"]), MAKE_CAP)[0][x["at"]]["value"]
+    text = json.dumps(program, separators=(",", ":"))
+    return text if '"made_by":' not in text else json.dumps(values(program), separators=(",", ":"))
 
 
 def is_object(a):
@@ -148,6 +173,13 @@ def ended(step, at):
 
 def last_call(step):
     return last_call(step["s"][-1]) if "s" in step else step
+
+
+def in_turns(items, key):
+    turns = collections.defaultdict(list)
+    for x in items:
+        turns[key(x)].append(x)
+    return [x for l in itertools.zip_longest(*turns.values()) for x in l if x]
 
 
 def lists_of(schema, call):
@@ -317,7 +349,7 @@ class Keeper:
         with socket.socket(socket.AF_UNIX) as door:
             door.bind("")
             door.listen(4096)
-            self.at = door.getsockname()
+            self.at, self.folder = door.getsockname(), Path(worker).parent
             self.process = started([str(worker)], stdin=door, env=room(3))
         self.there, self.owner = set(), os.getpid()
 
@@ -339,7 +371,7 @@ class Keeper:
                     a = {"ok": True, "stopped": True, "calls": {}, "spent": 0}
                     with contextlib.suppress(ConnectionError, ValueError):
                         for program in [reach, tries] if new == b"1" else [tries]:
-                            s.sendall(json.dumps(program, separators=(",", ":")).encode() + b"\n")
+                            s.sendall(spelled(self.folder, program).encode() + b"\n")
                         s.shutdown(socket.SHUT_WR)
                         a = json.loads(answer.read())
                     (self.there.discard if a.get("stopped") or not a["ok"] else self.there.add)(self.name(state))
@@ -355,7 +387,7 @@ class Keeper:
 
 
 class Engine:
-    setting = ()
+    setting, folder = (), None
 
     def __init__(self, folder, budget, jobs, log=print, setting=()):
         self.folder, self.budget, self.jobs, self.log, self.setting = folder, budget, jobs, log, list(setting)
@@ -399,7 +431,7 @@ class Engine:
 
     def _send(self, exe, program):
         group = program.get("group")
-        text = "".join(json.dumps(q, separators=(",", ":")) + "\n" for q in ([{"group": len(group)}, *map(self.behind, group)] if group else [self.behind(program)]))
+        text = "".join(spelled(self.folder, q) + "\n" for q in ([{"group": len(group)}, *map(self.behind, group)] if group else [self.behind(program)]))
         for _ in range(2):
             try:
                 p = self.workers.get(exe) or self.workers.setdefault(exe, self.start(exe))

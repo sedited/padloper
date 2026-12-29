@@ -12,6 +12,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+from engine import spelled
 from project import place
 
 SLOWER_FACTOR, CHEAPER_FACTOR, LEAST_REPORTED_COST = 1.25, 0.8, 5000
@@ -27,7 +28,7 @@ def build(component, src, out):
 
 
 def run(worker, program):
-    r = subprocess.run([str(worker)], input=json.dumps(program) + "\n", capture_output=True, text=True)
+    r = subprocess.run([str(worker)], input=spelled(Path(worker).parent, program) + "\n", capture_output=True, text=True)
     try:
         return json.loads(r.stdout.splitlines()[-1])
     except (IndexError, ValueError):

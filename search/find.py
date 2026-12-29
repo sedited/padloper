@@ -32,10 +32,10 @@ from engine import (
 )
 from project import place
 from recipes import Recipes, copied, objects, rename
-from transfer import states as carried_states
+from transfer import CARRY_ALONE_SHARE, CARRY_SHARE, carry_values, states as carried_states
 
 REPEATING_WAYS = ("each", "group", "many")
-SEARCH_PHASES = "begin", "alone", "changes", "combine"
+SEARCH_PHASES = "begin", "alone", "changes", "levels", "combine"
 SEARCH_SHARE, CHANGE_SHARE, BEGIN_SHARE, PAIRS_SHARE, PLAIN_SHARE, SETTING_SHARE = 0.9, 0.15, 0.04, 0.2, 0.15, 0.1
 COMBINE_SHARE, CLOSING_SHARE, CONFIRM_SHARE, LATE_SHARE = 0.13, 0.2, 0.1, 0.05
 REPAIR_SHARE, SHORTEN_SHARE, LONGER_SHARE, LONGER_FINDS, LABEL_SHARE, BESIDE_SHARE = 0.04, 0.03, 0.06, 3, 0.2, 0.1
@@ -316,7 +316,10 @@ class Search:
         return [out[k] for k in sorted(out, key=lambda k: -weight[k]) if k and weight[k] >= HEAVY_STATE_SHARE * max(weight.values())]
 
     def carry(self, given, aside):
-        new, more = carried_states(self.e, given, self.fills, aside) if given else ((), ())
+        share = CARRY_ALONE_SHARE if "levels" in self.leave else CARRY_SHARE
+        if given and self.s.taken:
+            carry_values(self.e, given, share)
+        new, more = carried_states(self.e, given, self.fills, aside, share) if given else ((), ())
         self.fills += new
         for i in more:
             self.price.grow((i, 0, True))
@@ -1549,7 +1552,10 @@ def search(folder, seed, budget, jobs, log, groups=False, save=lambda best: None
         if "alone" not in leave and not crossed:
             s.every_call()
         s.carry(given, near.kept)
-        s.search(lambda: combine(e, near, leave))
+        if "levels" in leave:
+            combine(e, near, leave)
+        else:
+            s.search(lambda: combine(e, near, leave))
         e.forget()
         f = Finish(e)
         f.repair()

@@ -4,15 +4,17 @@ import collections
 import itertools
 import json
 import math
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from engine import TRY_SLACK, Schema, bounds, count, finished, is_object, most_expensive, whole
+from engine import LARGE_STATE_CALLS, LARGEST_BATCH_DIVISOR, MAKE_CAP, TRY_SLACK, Schema, bounds, count, finished, in_turns, is_object, made, most_expensive, names, whole
 from fill import FULLER_FACTOR, ROW_ORDER, probes
 
-CARRY_SHARE, CARRIED_STATE_SHARE, CARRIED_STATES_KEPT = 0.1, 0.04, 2
+CARRY_SHARE, CARRY_ALONE_SHARE, CARRIED_STATE_SHARE, CARRIED_STATES_KEPT = 0.1, 0.3, 0.04, 2
 CARRIED_COST_FACTOR, LEAST_COMPARED_COST = 1.5, 1e7
 CARRIED_COPY_DIVISOR, LEVEL_LOSS_FACTOR = 32, 4
 TOP_NUMBER_SHARE, LEAST_LEVEL_SHARE = 0.9, 0.1
+MAKING_PROGRAMS, MAKING_ROUNDS, DENSEST_VALUES, SMALL_USE_COST, LARGE_USE_SHARES = 10, 2, 3, 1e9, (0.9, 0.5, 0.2)
 
 
 def fits(a, b):
@@ -22,6 +24,8 @@ def fits(a, b):
 def meant(call, outer):
     found = []
     for n, c in outer.calls.items():
+        if any(map(is_object, c["args"])) and not any(map(is_object, call["args"])):
+            continue
         without = [a for a in call["args"] if not any(fits(a, b) for b in c["args"])]
         same = any(fits(a, c["args"][0]) for a in call["args"]) if n in outer.build else set(call["trigger"]) & set(c["trigger"])
         if not c.get("auto") and n not in outer.outside and same and all(a["kind"] in ("choice", "list") for a in without) and any(a["kind"] != "choice" for a in call["args"] if a not in without):
@@ -31,6 +35,10 @@ def meant(call, outer):
 
 def pairs(inner, outer):
     return {n: m for n, c in inner.calls.items() if not c.get("auto") and n not in inner.outside and (m := meant(c, outer))}
+
+
+def shares_objects(inner, outer):
+    return any(is_object(a) for n in pairs(inner, outer) for a in inner.calls[n]["args"])
 
 
 def sender(outer, call):
@@ -60,7 +68,9 @@ def carried(steps, ways, outer):
 
 
 def before(steps):
-    return steps[:-1] if steps and "c" in steps[-1] and steps[-1].get("n", 1) == 1 else steps
+    ahead = steps[:-1] if steps and "c" in steps[-1] and steps[-1].get("n", 1) == 1 else steps
+    large = [i for i, s in enumerate(ahead) if count(s) >= LARGE_STATE_CALLS]
+    return ahead[:large[-1] + 1] if large else ahead
 
 
 def ends(schema, steps, loops=()):
@@ -110,13 +120,38 @@ class Carried:
         return []
 
 
+def remembered(lines):
+    states, finds = [(json.dumps(d["program"]["steps"])[:-1] + ",", d) for d in lines if d["what"] == "state"], collections.defaultdict(list)
+    states, alone = sorted(states, key=lambda t: -len(t[0])), []
+    for d in lines:
+        if d["what"] == "find":
+            text = json.dumps(d["program"]["steps"])
+            state = next((s for head, s in states if text.startswith(head)), None)
+            finds[state["n"]].append(d) if state else alone.append((None, [d]))
+    return sorted([*((s, finds[s["n"]]) for _, s in states), *alone], key=lambda t: -max((d["cost"] for d in t[1]), default=0))
+
+
+def loops_in_turns(rows, value):
+    return [(value(r), r["program"], {}) for r in in_turns(sorted(rows, key=lambda r: -value(r)), lambda r: r.get("list"))]
+
+
 def found(files):
     for f in files:
-        if Path(f).suffix == ".jsonl":
-            yield Path(f).stem, [(max(d["costs"].values()), d["program"], {}) for d in map(json.loads, Path(f).read_text().splitlines())]
+        lines = [json.loads(line) for line in Path(f).read_text().splitlines()] if Path(f).suffix == ".jsonl" else []
+        if any("what" in d for d in lines):
+            rows = []
+            for state, finds in remembered(lines):
+                prior = {"steps": len(state["program"]["steps"]), "meters": state["meters"], "spent": state["spent"]} if state else {}
+                rows += [(d["cost"], d["program"], prior) for d in finds] or [(0, state["program"], prior)]
+            yield Path(f).stem, rows + loops_in_turns([d for d in lines if d["what"] == "loop"], lambda d: d["cost"])
+        elif lines:
+            yield Path(f).stem, [(max(d["costs"].values()), d["program"], {}) for d in lines]
         else:
             d = json.loads(Path(f).read_text())
-            yield d["component"], [(r["claim"], r["program"], (r.get("measured") or {}).get("state") or {}) for r in d["results"]]
+            if isinstance(d, dict):
+                yield d["component"], [(r["claim"], r["program"], (r.get("measured") or {}).get("state") or {}) for r in d["results"]]
+            for component in dict.fromkeys(r["component"] for r in d) if isinstance(d, list) else ():
+                yield component, loops_in_turns([r for r in d if r["component"] == component], lambda r: r.get(r.get("list"), 0))
 
 
 def kinds(levels):
@@ -138,7 +173,7 @@ def wanted(rows, own):
         if any(v > FULLER_FACTOR * have[k] and v >= LEAST_LEVEL_SHARE * top[k] for k, v in levels.items()):
             out.append((spent, steps, meters))
             have |= collections.Counter(levels)
-    return out + [(None, steps, {}) for _, _, steps, meters in sorted(rows, key=lambda r: sum(map(count, r[2]))) if not meters]
+    return out + [(None, steps, {}) for _, _, steps, meters in sorted(rows, key=lambda r: (-r[0], sum(map(count, r[2])))) if not meters]
 
 
 def tries(schema, held, expensive=()):
@@ -146,7 +181,8 @@ def tries(schema, held, expensive=()):
     for z in probes(schema, True):
         made, then = schema.calls[z["c"]]["args"][0], sender(schema, z["c"])
         new = {made["name"]: held.get(made["of"], (0, 1))[0]}
-        out += [[{"c": z["c"], "a": {**z["a"], **new}}, {"c": then, "a": new}]] if then else []
+        both = [{"c": z["c"], "a": {**z["a"], **new}}, {"c": then, "a": new}]
+        out += [both, *([w, *both] for w in waits)] if then else []
     for z in probes(schema):
         if z["c"] in schema.outside:
             continue
@@ -176,22 +212,24 @@ def fills_up(e, steps, meters, cap):
     return sum(max(s["meters"][m] for s in a["steps"]) >= v / LEVEL_LOSS_FACTOR for m, v in want.items()) >= len(want) / 2, a["spent"]
 
 
-def states(e, files, fills, aside={}):
-    out, left, rows, cost_factor, gains, expensive = [], CARRY_SHARE * e.budget, [], CARRIED_COST_FACTOR, [], collections.defaultdict(list)
+def states(e, files, fills, aside={}, share=CARRY_SHARE):
+    out, left, rows, cost_factor, each_call, gains, expensive, claims = [], share * e.budget, [], CARRIED_COST_FACTOR, 0, [], collections.defaultdict(list), collections.Counter()
     for component, programs in found(files):
         inner = Schema(json.loads((e.folder.parent / component / "schema.json").read_text()))
         ways = pairs(inner, e.schema)
         for claim, p, state in programs:
-            steps = carried(p["steps"][:state["steps"]] if state else before(p["steps"]), ways, e.schema) if "loop" not in p else []
-            last = carried(p["steps"][state["steps"]:][:1], ways, e.schema) if steps and state else []
+            head = state["steps"] if state else len(before(p["steps"]))
+            steps = carried(p["steps"][:head], ways, e.schema) if "loop" not in p else []
+            last = carried(p["steps"][head:], ways, e.schema) if steps else []
+            claims[json.dumps(steps)] = max(claims[json.dumps(steps)], claim)
             if last and last not in expensive[json.dumps(steps)]:
                 expensive[json.dumps(steps)].append(last)
             if steps and steps not in [r[2] for r in rows] and all(n < TOP_NUMBER_SHARE * e.schema.top[k] for k, (n, _) in sizes(e.schema, steps).items()):
                 rows.append((claim, state.get("spent"), steps, state.get("meters")))
     own = highest([getattr(f, "seen", None) or {m: v * e.schema.maxima[m] for m, v in getattr(f, "levels", {}).items()} for f in fills])
     for spent, steps, meters in wanted(rows, own):
-        cap = min(left, 2 * CARRIED_STATE_SHARE * e.budget)
-        if spent and cost_factor * spent > cap or cap < e.budget / 1000:
+        cap, calls = min(left, 2 * CARRIED_STATE_SHARE * e.budget), sum(map(count, steps))
+        if (cost_factor * spent if spent else each_call * calls) > cap or cap < e.budget / 1000:
             continue
         if meters and cost_factor * spent > CARRIED_COPY_DIVISOR * 1e8:
             good, paid = fills_up(e, steps, meters, int(cost_factor * spent / CARRIED_COPY_DIVISOR * 4))
@@ -204,10 +242,97 @@ def states(e, files, fills, aside={}):
         each = int((cost_factor * spent if spent else cap / 4) / len(jobs) + TRY_SLACK)
         a = whole(e.ask({"steps": steps, "digest": "none", "tries": [{"steps": z, "digest": "none", "max_ins": each} for z in jobs]}, cap, state=((len(fills) + len(out), 0, True), ROW_ORDER)))
         left -= a["spent"] if a else cap
+        cut = [z for z, b in zip(jobs, a["tries"]) if b.get("stopped")] if a else []
+        each = CARRIED_COST_FACTOR * max(claims[json.dumps(steps)], each)
+        some = in_turns(cut, lambda z: tuple(sorted(set().union(*map(names, z)))))[:max(0, int(min(left, CARRIED_STATE_SHARE * e.budget) / each))]
+        if some:
+            b = e.ask({"steps": steps, "digest": "none", "tries": [{"steps": z, "digest": "none", "max_ins": int(each)} for z in some]}, each * len(some), state=((len(fills) + len(out), 0, True), ROW_ORDER))
+            left -= b["spent"] if b else 0
+            a = {**a, "spent": a["spent"] + b["spent"], "tries": [*a["tries"], *b["tries"]]} if whole(b) else a
         best = max(((c["max"] / max(LEAST_COMPARED_COST, old.get(t, 0)), t, c["max"]) for b in a["tries"] if b.get("ok") and not b.get("odd", 0) > a.get("odd", 0) for t, c in most_expensive(b).items()), default=(0, "", 0)) if a else (0, "", 0)
         if a:
-            f.cost, cost_factor = a["setup"], max(cost_factor, a["setup"] / spent) if spent else cost_factor
+            f.cost, each_call, cost_factor = a["setup"], a["setup"] / calls, max(cost_factor, a["setup"] / spent) if spent else cost_factor
         gains.append((best[0], len(fills) + len(out)))
         out.append(f)
         e.log(f"carried: {f.cost:.3g} and {len(jobs)} tries for {a['spent'] - f.cost if a else 0:.3g}; {best[1]} {best[2]:.3g}, {best[0]:.3g} times as expensive; " + ", ".join(f"{m} {v:,}" for m, v in (a["meters"] if a else {}).items() if v))
     return out, [i for gain, i in sorted(gains, reverse=True)[:CARRIED_STATES_KEPT] if gain > FULLER_FACTOR]
+
+
+def makers(schema):
+    return {component for _, a in schema.taken for component in a["made_by"]}
+
+
+def values(e, files):
+    out = []
+    for call, a in e.schema.taken:
+        of = collections.defaultdict(list)
+        for component, programs in found(files):
+            of[component] += programs if component in a["made_by"] else ()
+        jobs = {}
+        for component, programs in of.items():
+            some = {json.dumps({"steps": p["steps"], **({"loop": {**p["loop"], "rounds": min(p["loop"]["rounds"], MAKING_ROUNDS)}} if "loop" in p else {})}): None for _, p, _ in in_turns(programs, lambda x: "loop" in x[1])}
+            jobs |= {(component, text): None for text in [*some][:MAKING_PROGRAMS]}
+        rows = collections.defaultdict(dict)
+        with ThreadPoolExecutor(e.jobs) as pool:
+            for (component, text), (some, spent) in zip(jobs, pool.map(lambda job: made(e.folder.parent / job[0], job[1], MAKE_CAP), jobs)):
+                e.sums.add("spent", spent)
+                for at, x in enumerate(some):
+                    if len(x["value"]) <= a["max_len"]:
+                        rows[component].setdefault(str(x["value"]), (x["ins"] / x["sent"], x["ins"], {"c": call, "a": {a["name"]: {"made_by": component, "program": json.loads(text), "at": at}}}))
+        for some in rows.values():
+            some = sorted(some.values(), key=lambda x: -x[0])
+            out += [*some[:DENSEST_VALUES], *(x for x in [max(some, key=lambda x: x[1])] if x not in some[:DENSEST_VALUES])]
+        if jobs:
+            e.log(f"{len(jobs)} programs of {', '.join(sorted({c for c, _ in jobs}))} made {sum(map(len, rows.values()))} values for {call}")
+    return out
+
+
+def uses(schema, taker, n):
+    for call, c in schema.calls.items():
+        if call == taker or call in schema.outside or call in schema.build or c.get("auto") or c.get("finish") or "clock" in c["trigger"]:
+            continue
+        ids = itertools.count()
+        base = {a["name"]: next(ids) if a["kind"] == "id" else 0 if a["kind"] == "choice" else a["lo"] if a["kind"] == "int" else {"b": 0, "n": 1, "e": 1} if is_object(a) else [bounds(a)[0]] for a in c["args"]}
+        for a in c["args"]:
+            if a["kind"] == "int" or a["kind"] == "list" and is_object(a):
+                size = int(max(a["lo"], 1, min(n, a["hi"] if a["kind"] == "int" else a["max_len"])))
+                yield (call, a["name"]), size, {"c": call, "a": {**base, a["name"]: size if a["kind"] == "int" else {**base[a["name"]], "n": size}}}
+
+
+def carry_values(e, files, share=CARRY_SHARE):
+    start, money, some, judged = e.spent, share * e.budget, sorted(values(e, files), key=lambda x: x[1]), collections.defaultdict(list)
+    paid = e.spent - start
+    if not some:
+        return
+
+    def use(put, ways, cap):
+        a = whole(e.ask({"steps": [put], "digest": "none", "tries": [{"steps": finished(e.schema, [z]), "digest": "none", "max_ins": int(cap)} for z in ways]}, cap * len(ways) + TRY_SLACK))
+        return [{**t["steps"][-1], "spent": t["spent"]} if t.get("ok") and not t.get("stopped") and t["steps"][-1]["sent"] else {} for t in a["tries"]] if a else [{}] * len(ways)
+
+    def judge(value, known=None):
+        _, ins, put = value
+        ways = [x for x in uses(e.schema, put["c"], max(2, SMALL_USE_COST / ins)) if known is None or x[0] in known]
+        got = use(put, [z for *_, z in ways], 8 * max(ins, SMALL_USE_COST) + TRY_SLACK)
+        return [(t["ins"] / t["sent"], way, size, t, put) for (way, size, _), t in zip(ways, got) if size > 1 and t.get("ins", 0) >= size * ins / 2]
+
+    first = {(put["c"], *(v["made_by"] for v in put["a"].values())): (at, ins, put) for at, ins, put in reversed(some)}
+    rows = e.map(judge, first.values())
+    known = {way for l in rows for _, way, *_ in l}
+    rows += e.map(lambda value: judge(value, known), [x for x in some if x not in first.values()])
+    for l in rows:
+        for call in {way[0] for _, way, *_ in l}:
+            judged[call].append(max((x for x in l if x[1][0] == call), key=lambda x: x[0]))
+    e.log(f"{len(some)} values tried, {sum(map(len, judged.values()))} work in {', '.join(sorted(judged)) or 'no call'}; spent {paid:.3g} to make them and {e.spent - start - paid:.3g} to try them")
+    for call, rows in judged.items():
+        for _, way, size, t, put in sorted(rows, key=lambda x: -x[0])[:DENSEST_VALUES]:
+            cap, most = min(e.budget / LARGEST_BATCH_DIVISOR, start + paid + money - e.spent), 0
+            room = min(((of - floor) / (most - floor) for _, floor, of, most in t.get("room", {}).values() if most > floor), default=math.inf)
+            for share in LARGE_USE_SHARES if cap > 2 * t["spent"] and room > 1 else ():
+                large, z = next((n, z) for other, n, z in uses(e.schema, put["c"], size * share * min(cap / t["spent"], room)) if other == way)
+                now = use(put, [z], cap)[0]
+                if now.get("ins", 0) > t["ins"]:
+                    most = now["ins"]
+                    e.log(f"{call} with {way[1]} {large:,} and what {next(iter(put['a'].values()))['made_by']} made: {most:.3g}, {most / now['sent']:,.0f} for each {e.schema.one}")
+                    break
+            if most and room * t["spent"] > cap:
+                break

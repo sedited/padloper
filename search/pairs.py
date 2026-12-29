@@ -13,7 +13,7 @@ from pathlib import Path
 
 import fill
 import shapes
-from engine import ANY_RUN_CAP, COST_FIELDS, COST_MARGIN, PART_SEPARATOR, SHORT_RUN_CAP, UNLIMITED_BUDGET, Engine, caller, causes, count, finished, is_object, settings
+from engine import ANY_RUN_CAP, COST_FIELDS, COST_MARGIN, PART_SEPARATOR, SHORT_RUN_CAP, UNLIMITED_BUDGET, Engine, caller, causes, count, finished, in_turns, is_object, settings
 
 PAIR_FIELDS = [*COST_FIELDS, "sent", "ret"]
 FIRST_CALL_CAP, SECOND_CALL_CAP, LIGHT_CALL_COST = 2e10, 5e9, 1e7
@@ -287,13 +287,6 @@ def last_call_of(a, f, inner):
     z = (a.get("steps") or [{}])[len(f.make):len(f.make) + 1]
     how = "skipped" if not step_ran(a, len(f.make)) else f"ret {z[0]['ret']}" if "ret" in z[0] else "ran"
     return cost_by_part(a, f.call, inner), how, z[0].get("sent") if z else None, a.get("spent", 0)
-
-
-def in_turns(items, key):
-    turns = collections.defaultdict(list)
-    for x in items:
-        turns[key(x)].append(x)
-    return [x for l in itertools.zip_longest(*turns.values()) for x in l if x]
 
 
 class PairsBehindState:

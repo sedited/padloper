@@ -41,6 +41,7 @@ ARG = {"name":"item","kind":"id","of":"item","lo":0,"hi":999}            the num
     | {"name":"mode","kind":"choice","options":["a","b"]}                the value is the number of the option
     | {"name":"items","kind":"list","of":"item","lo":..,"hi":..,"max_len":..}
       "of" of a list may also be "int" (lo..hi) or "choice" (then with "options")
+      a list of "int" may also have "made_by":["NAME",...]: programs of these other components make its values
 ```
 `lo` and `hi` are included. The order of the calls means nothing. A call may also have
 - `"auto":true`: no program can write it. The component always makes it with another call. It has its own entry in `calls`, and its cost is part of the step's.
@@ -56,6 +57,7 @@ What triggers and prices mean is in [ADAPTERS.md](ADAPTERS.md).
                                           "looks":[round,...] (optional, rising): digests after these rounds only
  "digest":"steps"|"end"|"none",           "end" if it is left out; each round of a loop has one unless it is "none"
  "trace":true,                            optional: the instructions of every call, step by step
+ "make":true,                             optional: the answer also has "made"
  "cov":"new"|"last"|"each"|EDGE|"none",   worker_cov only, "none" if it is left out
  "only":["steps","ins",...],              optional: the answer has only the fields with these names, at every level, also in its tries
  "odd":N,                                 optional: stop when more than N calls were odd ones
@@ -71,6 +73,8 @@ VAL  = integer
      | for a list: the same with "n":length and "e":step from one element to the next; or [v0,v1,...]
 ```
 A value is `b + x` with `x = k0*i0 + k1*i1 + ... + kr*round + e*element`. `i0` counts the outermost repeat around the call, then inwards; the `n` of the call itself is the last. Every STEP adds one, also with `n` 1. `round` is the round of the loop, 0 before it. With `m` > 0 `x` is taken modulo `m`, never negative, and with `s` > 0 also put through a fixed permutation of 0..m-1. Left out arguments have their `lo`, a choice its first option, a list no elements. So `{"n":20,"s":[{"c":"Add","a":{"item":{"k":[100,1]}},"n":100}]}` adds the items 0 to 1,999.
+
+The value of a list that others make is `{"made_by":"NAME","program":{...},"at":i}`: entry `i` of what this program of the component NAME answers in `made`. A worker never sees that. The search asks the worker of NAME, in the folder beside, and puts the numbers there; so a saved program with such a value needs both workers.
 
 Numbers of objects may be above `hi`, so that loops can always use new ones. Any other value outside its range, and a call that is not valid in the state it meets, makes the call **skipped**: it does not run, costs nothing and is counted. That is no error.
 
@@ -99,6 +103,7 @@ What state it left:
 - `meters`: the fill levels. `digest`: everything that can be seen of the state. `shape`: the same without the numbers of objects and without absolute time. Neither may change the component.
 - `loop.stable`: `shape` was the same after each of at least 3 rounds. `loop.cost`: the least `ins` of a round after the first, 0 if the loop is not stable.
 - `ret`: what the last call returned, as a number.
+- `made`, only with `"make":true`: `[{"value":[..],"ins":..,"sent":..},...]`, what the program made that arguments of other components take, each once, with what it cost here and how much of `sent` it takes there.
 - `odd`: how many calls would not have been made in the state they met, whatever comes from outside. They run all the same. From the first one on, `calls` and `whole` also have `fair`, `fair_step` and `fair_at`, the most expensive before it.
 
 How it ended:

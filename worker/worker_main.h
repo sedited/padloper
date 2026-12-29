@@ -438,6 +438,8 @@ struct Schema {
     std::vector<Price> prices;
     std::vector<std::pair<std::string, i64>> triggers; // who outside can bring calls about, and the least seconds from one time to the next; 0: as often as they like
     std::vector<i64> waits{60, 24 * 3600};             // saved programs wait no longer than the first of these with which they cost as much
+    struct Taken { std::string call, arg; std::vector<std::string> made_by; };
+    std::vector<Taken> taken; // arguments, lists of numbers, whose values programs of these other components make
 };
 struct Values { std::vector<i64> v; std::vector<std::vector<i64>> lists; };  // both indexed by argument position
 
@@ -471,6 +473,12 @@ struct Component {
     i64 odd{0};
     // Fixes what the component draws at random, by g_seed. Called before a component is made.
     static void random() {}
+    // With "make":true in the program the answer has `made`: what the calls made that arguments of other components take, with what it
+    // cost here and what it takes of `sent`. Static, so that nothing of the component lies elsewhere for it.
+    struct Made { i64 ins, sent; };
+    static inline bool making{false};
+    static inline std::map<std::vector<i64>, Made> made;
+    static void make(std::vector<i64> value, i64 ins, i64 sent) { Made& x = made.try_emplace(std::move(value), Made{ins, sent}).first->second; x.ins = std::max(x.ins, ins); }
     // The program goes on with another call than the one before.
     virtual void other_call() {}
     int last_call{-1};
@@ -587,7 +595,7 @@ extern "C" { extern u64* padloper_cov_counts; extern uint32_t padloper_cov_n; ex
 struct Val { i64 b{0}, r{0}, m{0}, s{0}, n{0}, e{0}; std::vector<i64> k, plain; bool is_plain{false}; };
 struct Step { int call{-1}; i64 n{1}; bool rounds{false}; std::vector<Val> args; std::vector<Step> body; }; // rounds: each repeat is a round of its own
 using Pairs = std::vector<std::pair<uint32_t, u64>>;
-struct Program { std::vector<Step> steps; int from{-1}, to{-1}; i64 rounds{0}, pass{-1}, odd{-1}; std::vector<i64> looks; std::string digest{"end"}, cov{"none"}; i64 edge{-1}; bool all{true}; std::set<std::string, std::less<>> only; bool trace{false}; u64 max_ins{0}; std::vector<Program> tries;
+struct Program { std::vector<Step> steps; int from{-1}, to{-1}; i64 rounds{0}, pass{-1}, odd{-1}; std::vector<i64> looks; std::string digest{"end"}, cov{"none"}; i64 edge{-1}; bool all{true}; std::set<std::string, std::less<>> only; bool trace{false}, make{false}; u64 max_ins{0}; std::vector<Program> tries;
 #ifdef PADLOPER_FULL
     bool inside{false}; std::vector<Places::Want> places;
 #endif
@@ -672,6 +680,7 @@ inline Program parse_program(const Json& u, const Schema& sc)
     if (u.has("cov") && u["cov"].is(Json::NUMBER)) { p.cov = "last"; p.edge = u["cov"].number("cov"); } else str("cov", p.cov, {"new", "last", "each", "none"});
     if (u.has("only")) { p.all = false; for (size_t i = 0; i < u["only"].size(); ++i) p.only.insert(u["only"][i].string("only")); }
     if (u.has("trace")) p.trace = u["trace"].yes();
+    if (u.has("make")) p.make = u["make"].yes();
     if (u.has("odd")) p.odd = u["odd"].number("odd");
     if (u.has("max_ins")) p.max_ins = u["max_ins"].number("max_ins");
 #ifdef PADLOPER_FULL
@@ -894,6 +903,7 @@ struct Runner {
 
     std::string run()
     {
+        if (p.make) { Component::making = true; Component::made.clear(); }
         start = m.now = m.ins.read();
         const int n = p.steps.size(); const int from = p.rounds ? p.from : n;
         until(from);
@@ -923,6 +933,12 @@ struct Runner {
             for (int i = p.to + 1; i < n && !stopped; ++i) run_top(i);
         }
         std::string o = "\"ok\":true,";
+        if (p.make) {
+            o += "\"made\":[";
+            for (const auto& [value, x] : Component::made) { o += '{'; arr(o, "value", value, true); put(o, "ins", x.ins); put(o, "sent", x.sent); close(o); o += ','; }
+            if (o.back() == ',') o.pop_back();
+            o += "],";
+        }
         if (want("steps")) o += "\"steps\":[";
         for (int i = 0; i < n && want("steps"); ++i) {
             StepStat& s = ss[i]; if (i) o += ',';
@@ -1049,6 +1065,7 @@ inline std::string schema_json(const Schema& s)
             if (!a.of.empty()) o += ",\"of\":" + quote(a.of);
             if (!a.options.empty()) o += ",\"options\":" + strs(a.options); else o += ",\"lo\":" + std::to_string(a.lo) + ",\"hi\":" + std::to_string(a.hi);
             if (a.kind == "list") { o += ",\"max_len\":" + std::to_string(a.max_len); }
+            for (const auto& t : s.taken) if (t.call == c.name && t.arg == a.name) o += ",\"made_by\":" + strs(t.made_by);
             o += "}";
         }
         o += "]}";

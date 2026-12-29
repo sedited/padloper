@@ -22,6 +22,8 @@ Add                       97,800,512  in one step: Add 93,201,400, Sort 4,599,11
 The file of `--out` has the same with the programs: in `results`, `target` is `call:NAME` for a call alone and `step:NAME` for one with
 everything inside. While a search runs, the most expensive calls so far are in `FILE.part`, not yet confirmed.
 
+With `--from FILES` a search also begins with what others found: results of `find.py` or `loops.py`, saved programs, or files of a memory, of components whose workers are built beside this one. States are carried over where a call of this component has the arguments of theirs. What their programs make for an argument of this one is tried in every call, a little of it first, then as much as a run may cost, the most work for each unit sent first. It takes at most a fifth of the budget; the lines `carried` and `values` of the log say what came of it.
+
 A search finds what it finds: other seeds bring other things. That nothing was found does not show that nothing is there.
 
 ## loops.py
@@ -90,6 +92,8 @@ A component rests once more than half of the time of its jobs, and at least 20 m
 times in a row is left out for its component. The others get the time. When nothing is left the run ends before `--hours` and says what each
 component brought last, and the last error. The log decides this: a run with the same `--log` ends at once, a new log or a new build of the
 worker begins again. A rest does not show that nothing is left: rare finds come late, mostly in large components.
+
+What one component finds is tried in the others by jobs of the kind `carry`: a `find.py` that begins with the most expensive states and with everything new that is made for arguments of its component, from all files of the memory whose workers are built beside its own, each find once, and that leaves out most of an ordinary search. There is one when others have found something new, also for a component that rests.
 
 The memory (`--memory`) has a file for each component, a line for each find and each state with its program. Only the best for each place
 stays, for loops the best of each call, list and trigger; `open` are loops that were not confirmed in time, the next job of the kind `loops`

@@ -4,6 +4,8 @@ import argparse
 import collections
 import contextlib
 import copy
+import functools
+import itertools
 import json
 import math
 import os
@@ -16,17 +18,18 @@ from pathlib import Path
 import pairs
 import replay
 import take
-from engine import DEFAULT_BUDGET, ENDED_BY_THE_KERNEL, LOST_TO_MEMORY, PART_SEPARATOR, Schema, caller, count, memory_left, names, settings, taken_by_the_kernel
+import transfer
+from engine import DEFAULT_BUDGET, ENDED_BY_THE_KERNEL, LARGE_STATE_CALLS, LOST_TO_MEMORY, PART_SEPARATOR, Schema, caller, count, memory_left, names, settings, taken_by_the_kernel
 
 HERE = Path(__file__).resolve().parent
 LATEST_JOBS, EVEN_TIME_SHARE = 3, 0.3
 WAITING_TURN_S, JOB_LIMIT_S = 120, 3600
-LARGE_STATE_CALLS, STATE_RUN_CAP = 100, 3e11
+STATE_RUN_CAP = 3e11
 CHEAP_STATE_EVERY, SETTING_STATE_EVERY = 6, 10
-KEY_PREFIX_LENGTH = 12
-ONE_AT_A_TIME = "forms", "waiting", "loops"
+KEY_PREFIX_LENGTH, CARRIED_STATES_PER_JOB, MEMORIES_READ = 12, 8, 64
+ONE_AT_A_TIME = "forms", "carry", "waiting", "loops"
 GUESSED_GB_PER_PROCESS, MEMORY_MARGIN, FREE_MEMORY_SHARE, WATCH_EVERY_S = 0.5, 1.2, 0.9, 3
-JOB_KINDS = "forms", "search", "pairs", "waiting", "loops", "without"
+JOB_KINDS = "forms", "search", "carry", "pairs", "waiting", "loops", "without"
 RESTING_TIME_SHARE, LEAST_RESTING_S = 0.5, 1200
 
 
@@ -53,6 +56,8 @@ class Component:
             return None if any(d["what"] == "worker" and d.get("forms") for d in lines) else True
         if kind in ("search", "without"):
             return self.a.seed + done
+        if kind == "carry":
+            return self.of_others(lines) or None
         if kind == "pairs":
             mark = self.mark(lines)
             states = [d for d in lines if d["what"] == "state" and d.get("crossed") != mark and not d.get("failed") and d["n"] not in crossing]
@@ -70,7 +75,7 @@ class Component:
         return sorted(some, key=lambda d: -d["cost"] / max(1e9, d.get("price") or d["cost"])) or None
 
     def run(self, kind, what, out):
-        return {"forms": self.forms, "search": self.search, "pairs": self.crossing, "waiting": self.waiting, "loops": self.loops, "without": self.without}[kind](what, out)
+        return {"forms": self.forms, "search": self.search, "carry": self.carry, "pairs": self.crossing, "waiting": self.waiting, "loops": self.loops, "without": self.without}[kind](what, out)
 
     def call(self, program, *more, out):
         command = [sys.executable, "-B", str(HERE / f"{program}.py"), self.name, *map(str, more), "--adapter", str(self.folder), "--jobs", str(self.jobs), "--out", f"{out}.json"]
@@ -90,6 +95,32 @@ class Component:
 
     def search(self, seed, out):
         return take.lines_of_result(self.call("find", "--seed", seed, "--budget", self.a.budget, out=out), f"search {seed}")
+
+    def carry(self, given, out):
+        files = [Path(f"{out}.from") / f"{name}.jsonl" for name in given]
+        for file in files:
+            file.parent.mkdir(exist_ok=True)
+            file.write_text("".join(json.dumps(d) + "\n" for d in given[file.stem]))
+        try:
+            return take.lines_of_result(self.call("find", "--seed", self.a.seed, "--budget", self.a.budget, "--pairs", 0, "--leave", "begin", "alone", "changes", "levels", "--from", *files, out=out), f"finds of {', '.join(given)}")
+        finally:
+            if not self.short_of_memory():
+                self.memory.change(lambda lines: [d.setdefault("carried", {}).setdefault(name, []).extend(x["n"] for x in l) for d in lines if d["what"] == "worker" for name, l in given.items()])
+
+    def of_others(self, own):
+        done, turns, given, makers = next((d.get("carried", {}) for d in own if d["what"] == "worker"), {}), [], {}, transfer.makers(self.schema)
+        for path in sorted(self.memory.path.parent.glob("*.jsonl")):
+            name, folder = path.stem, self.folder.parent / path.stem
+            if name == self.name or not (folder / "schema.json").exists():
+                continue
+            (lines, groups), old = remembered(path, path.stat().st_mtime_ns), {*done.get(name, ())}
+            if name in makers:
+                given[name] = [d for d in lines if d["what"] in ("find", "loop") and d["n"] not in old]
+            elif transfer.shares_objects(Schema(json.loads((folder / "schema.json").read_text())), self.schema):
+                turns.append([(name, l) for l in groups if any(d["n"] not in old for d in l)])
+        for name, l in [x for turn in itertools.zip_longest(*turns) for x in turn if x][:CARRIED_STATES_PER_JOB]:
+            given.setdefault(name, []).extend(l)
+        return {name: lines for name, lines in given.items() if lines}
 
     def without(self, seed, out):
         return take.lines_of_result(self.call("find", "--seed", seed, "--budget", self.a.budget, "--leave", *self.a.leave, out=out), f"search {seed} without {' '.join(self.a.leave)}")
@@ -173,6 +204,12 @@ class Component:
             return {"what": "state", "program": {"steps": steps}, "meters": a["meters"], "spent": a["spent"]} if a.get("ok") and not a.get("stopped") and not a.get("odd") and a.get("meters") else None
         with ThreadPoolExecutor(max(1, self.jobs // 4)) as pool:
             return [d for d in pool.map(one, [s for t, s in heads.items() if t not in known]) if d]
+
+
+@functools.lru_cache(MEMORIES_READ)
+def remembered(path, _):
+    lines = take.Memory(path.parent, path.stem).lines()
+    return lines, [[*([state] if state else []), *finds] for state, finds in transfer.remembered(lines)]
 
 
 def cost_of_target(a, target):
@@ -372,7 +409,7 @@ def main():
         ways = {}
         for kind in a.kinds:
             for n, c in components.items():
-                if rests(mine[n], n) or keeps_failing(mine[n], kind) or active[n, kind] and kind in ONE_AT_A_TIME or kind == "loops" and a.kinds != ["loops"] and not loops_are_due(mine[n], n):
+                if rests(mine[n], n) and kind != "carry" or keeps_failing(mine[n], kind) or active[n, kind] and kind in ONE_AT_A_TIME or kind == "loops" and a.kinds != ["loops"] and not loops_are_due(mine[n], n):
                     continue
                 if (what := c.candidate(kind, done[n, kind], crossing[n])) is not None:
                     ways[n, kind] = what

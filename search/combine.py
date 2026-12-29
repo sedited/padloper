@@ -40,7 +40,9 @@ def some(r, l):
 
 
 def first(v):
-    return {k: x for k, x in v.items() if k in ("b", "n", "e")} if isinstance(v, dict) and "n" in v else v["b"] if isinstance(v, dict) else v
+    if not isinstance(v, dict) or "made_by" in v:
+        return v
+    return {k: x for k, x in v.items() if k in ("b", "n", "e")} if "n" in v else v["b"]
 
 
 class Combine:
