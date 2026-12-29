@@ -94,18 +94,21 @@ found and when.
 The gain of a job is in doublings: a find or a loop that is twice as expensive as the best one before it counts 1. The first loop of a call
 in a list (for each unit sent, in a second) counts 1 as well, but not if it only comes from a saved one. Less than 10% more counts nothing,
 nor does a loop below 10 instructions for each unit or half of the time.
-Loops take at most half of the time of a component, `--loop-seconds` each time.
+Loops take at most half of the time of a component, `--loop-seconds` each time, unless nothing else is left to do.
 
 `--processes` and `--gb` are for all jobs together, without them all processors and most of the free memory. `--jobs` is the most for one job.
 A job starts only if the memory is there that earlier jobs of its component took. If the kernel took a process of it away, the next ones of
 its kind have half as many processes.
 
-A component rests once more than half of the time of its jobs, and at least 20 minutes, brought no gain. A kind of job that failed three
-times in a row is left out for its component. The others get the time. When nothing is left the run ends before `--hours` and says what each
-component brought last, and the last error. The log decides this: a run with the same `--log` ends at once, a new log or a new build of the
-worker begins again. A rest does not show that nothing is left: rare finds come late, mostly in large components.
+A kind of job rests for a component once more than half of its time there, and at least 5 minutes, brought no gain, after two jobs if it draws
+at random; an ordinary search, from which all others begin, has 20 minutes. Its time goes to what still gives. It wakes for one more job when
+there is something new for it: for `pairs` a new state, for `loops` a gain of another kind or a loop that waits and would be the best, for
+`carry` a gain of another component, for all a new build of the worker. A kind that failed three times in a row is left out. When all kinds
+rest for all components the run ends before `--hours` and says what each component brought last, what rests, and the last error. The log
+decides this: a run with the same `--log` ends at once, a new log begins again. A rest does not show that nothing is left: rare finds come
+late, mostly in large components.
 
-What one component finds is tried in the others by jobs of the kind `carry`: a `find.py` that begins with the most expensive states and with everything new that is made for arguments of its component, from all files of the memory whose workers are built beside its own, each find once, and that leaves out most of an ordinary search. There is one when others have found something new, also for a component that rests.
+What one component finds is tried in the others by jobs of the kind `carry`: a `find.py` that begins with the most expensive states and with everything new that is made for arguments of its component, from all files of the memory whose workers are built beside its own, each find once, and that leaves out most of an ordinary search. There is one when others have found something new.
 
 The memory (`--memory`) has a file for each component, a line for each find and each state with its program. Only the best for each place
 stays, for loops the best of each call, list and trigger; `open` are loops that were not confirmed in time, the next job of the kind `loops`

@@ -30,7 +30,8 @@ KEY_PREFIX_LENGTH, CARRIED_STATES_PER_JOB, MEMORIES_READ = 12, 8, 64
 ONE_AT_A_TIME = "forms", "carry", "waiting", "loops"
 GUESSED_GB_PER_PROCESS, MEMORY_MARGIN, FREE_MEMORY_SHARE, WATCH_EVERY_S = 0.5, 1.2, 0.9, 3
 JOB_KINDS = "forms", "search", "carry", "pairs", "waiting", "loops", "without"
-RESTING_TIME_SHARE, LEAST_RESTING_S = 0.5, 1200
+DRAWN_AT_RANDOM = "search", "without"
+RESTING_TIME_SHARE, SEARCH_PATIENCE_S, USUAL_PATIENCE_S = 0.5, 1200, 300
 
 
 class Component:
@@ -50,7 +51,7 @@ class Component:
     def mark(self, lines):
         return f"{self.key[:KEY_PREFIX_LENGTH]} {max((d['n'] for d in lines if d['what'] == 'form'), default=0)}"
 
-    def candidate(self, kind, done, crossing=()):
+    def candidate(self, kind, done, crossing=(), newest=False):
         lines = self.memory.lines()
         if kind == "forms":
             return None if any(d["what"] == "worker" and d.get("forms") for d in lines) else True
@@ -68,7 +69,7 @@ class Component:
             def value(d):
                 head = json.dumps(d["program"]["steps"])[:-1]
                 return max((c for t, c in finds if t.startswith(head)), default=0)
-            return min(states, key=lambda d: d.get("spent", 0) if done % CHEAP_STATE_EVERY == CHEAP_STATE_EVERY - 1 else (-value(d), -d.get("spent", 0)) if done % 2 == 0 else -d["n"], default=None)
+            return min(states, key=lambda d: -d["n"] if newest else d.get("spent", 0) if done % CHEAP_STATE_EVERY == CHEAP_STATE_EVERY - 1 else (-value(d), -d.get("spent", 0)) if done % 2 == 0 else -d["n"], default=None)
         if kind == "loops":
             return self.a.seed + done if any(d["what"] in ("find", "loop") for d in lines) else None
         some = [d for d in lines if d["what"] == "later" or d["what"] == "find" and d.get("old")]
@@ -284,28 +285,44 @@ def loops_are_due(log, component, better_waits=False):
     return better_waits and bool(since) or sum(r["seconds"] for r in since) >= rows[last]["seconds"]
 
 
-def last_gain(log, component):
-    return max((i for i, r in enumerate(log) if r["component"] == component and r["score"] > 0), default=-1)
+def without_gain(rows):
+    return rows[max((i for i, r in enumerate(rows) if r["score"] > 0), default=-1) + 1:]
 
 
-def rests(log, component):
-    whole, since = (sum(r["seconds"] for r in rows if r["component"] == component) for rows in (log, log[last_gain(log, component) + 1:]))
-    return since > max(LEAST_RESTING_S, RESTING_TIME_SHARE * whole)
+def seconds(rows):
+    return sum(r["seconds"] for r in rows)
 
 
-def brought_last(log, component):
-    i = last_gain(log, component)
-    if i < 0:
+def is_dry(rows, kind):
+    rows = [r for r in rows if r["kind"] == kind and not (r.get("failed") and r.get("short"))]
+    idle, patience = without_gain(rows), SEARCH_PATIENCE_S if kind == "search" else USUAL_PATIENCE_S
+    return len(idle) > (kind in DRAWN_AT_RANDOM) and seconds(idle) > max(patience, RESTING_TIME_SHARE * seconds(rows))
+
+
+def something_new(log, component, kind):
+    last = [r for r in log if (r["component"], r["kind"]) == (component, kind)][-1]
+    since = [r for r in log if r["at"] > last["at"] - last["seconds"] and r is not last]
+    own = [r for r in since if r["component"] == component]
+    return {"pairs": any(r["states"] for r in own), "loops": any(r["score"] > 0 for r in own if r["kind"] != "loops"), "carry": any(r["score"] > 0 for r in since if r["component"] != component)}.get(kind, False)
+
+
+def resting(log, rows, component):
+    return [k for k in dict.fromkeys(r["kind"] for r in rows) if is_dry(rows, k) and not something_new(log, component, k)]
+
+
+def brought_last(rows, component):
+    idle = without_gain(rows)
+    if len(idle) == len(rows):
         return f"{component}: nothing"
-    r, idle = log[i], sum(x["seconds"] for x in log[i + 1:] if x["component"] == component)
+    r = rows[-len(idle) - 1]
     best = [f"{what} {now:.3g} (before {old:.3g})" for what, old, now in sorted([*r["gains"], *r.get("loops", ())], key=lambda g: -g[2] / max(1, g[1]))[:1]]
-    return f"{component}: {', '.join([*best, f'gain {r['score']}'])} by {r['kind']} after {r['at'] / 60:.0f} minutes, then {idle / 60:.0f} minutes of its own without anything"
+    return f"{component}: {', '.join([*best, f'gain {r['score']}'])} by {r['kind']} after {r['at'] / 60:.0f} minutes, then {seconds(idle) / 60:.0f} minutes of its own without anything"
 
 
-def outcome(rows, component):
+def outcome(log, rows, component):
     last = {r["kind"]: r for r in rows}
     failing = [f"{k} {'keeps failing' if keeps_failing(rows, k) else 'failed'}, last with: {r['failed']}" for k, r in last.items() if r.get("failed")]
-    return "; ".join([brought_last(rows, component), *["it rests"] * rests(rows, component), *failing])
+    return "; ".join([brought_last(rows, component), *[f"at rest: {', '.join(l)}" for l in [resting(log, rows, component)] if l], *failing])
 
 
 def next_job(ways, log):
@@ -336,7 +353,7 @@ def report(log):
         out.append(f"{c:12} {k:8} {len(l):4} jobs {sum(r['seconds'] for r in l) / 60:6.0f} min  gain {sum(r['score'] for r in l):6.1f}  of it in the second half {sum(r['score'] for r in l if r['at'] > end / 2):6.1f}  states {sum(r['states'] for r in l):3}  failed {sum(bool(r.get('failed')) for r in l)}")
     for c in dict.fromkeys(r["component"] for r in log):
         rows = [r for r in log if r["component"] == c]
-        out.append(outcome(of_this_worker(rows, rows[-1].get("worker")), c))
+        out.append(outcome(log, of_this_worker(rows, rows[-1].get("worker")), c))
     best = sorted((g for r in log for g in r["gains"]), key=lambda g: -g[2])
     out += [f"  {g[2]:.2e} (before {g[1]:.2e}) {g[0]}" for g in best[:15]]
     loops = {(r["component"], g[0]): (r, g) for r in log for g in r.get("loops", ())}
@@ -423,14 +440,16 @@ def main():
         active = collections.Counter((job.name, job.kind) for job in running.values())
         done = active + collections.Counter((r["component"], r["kind"]) for r in log)
         crossing = {n: [job.what["n"] for job in running.values() if job.name == n and job.kind == "pairs"] for n in components}
-        ways = {}
+        ways, early = {}, {}
         for kind in a.kinds:
             for n, c in components.items():
-                if rests(mine[n], n) and kind != "carry" or keeps_failing(mine[n], kind) or active[n, kind] and kind in ONE_AT_A_TIME or kind == "loops" and a.kinds != ["loops"] and not loops_are_due(mine[n], n, c.better_loop_waits()):
+                better_waits, dry = kind == "loops" and c.better_loop_waits(), is_dry(mine[n], kind)
+                unproved = dry or kind not in DRAWN_AT_RANDOM and not any(r["score"] > 0 for r in mine[n] if r["kind"] == kind)
+                if keeps_failing(mine[n], kind) or active[n, kind] and (unproved or kind in ONE_AT_A_TIME) or dry and not better_waits and not something_new(log, n, kind):
                     continue
-                if (what := c.candidate(kind, done[n, kind], crossing[n])) is not None:
-                    ways[n, kind] = what
-        return ways
+                if (what := c.candidate(kind, done[n, kind], crossing[n], dry)) is not None:
+                    (ways if kind != "loops" or loops_are_due(mine[n], n, better_waits) else early)[n, kind] = what
+        return ways or ({} if running else early)
 
     def begin(pool, now, ways):
         free, used = a.processes - sum(job.jobs for job in running.values()), sum(job.used for job in running.values())
@@ -467,7 +486,7 @@ def main():
                     started += 1
                     continue
                 if nothing_left and not running:
-                    print("nothing is left to do: every component rests, has no jobs or keeps failing", flush=True)
+                    print("nothing is left to do: every kind of job rests, has nothing to start from or keeps failing", flush=True)
                     break
                 if not running and not told:
                     told = True
@@ -479,7 +498,7 @@ def main():
             for f in done or ():
                 end(running.pop(f), *f.result())
             changed = bool(done) or not running
-    print("what each component brought last:", *(outcome(of_this_worker([r for r in log if r["component"] == n], keys[n]), n) for n in components), sep="\n  ", flush=True)
+    print("what each component brought last:", *(outcome(log, of_this_worker([r for r in log if r["component"] == n], keys[n]), n) for n in components), sep="\n  ", flush=True)
 
 
 if __name__ == "__main__":
