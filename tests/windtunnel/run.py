@@ -174,9 +174,10 @@ def eval_program_on_worker(worker_bin: Path, prog: dict, metric: str, target_cal
     raise ValueError(f"Unknown metric: {metric}")
 
 
-def build_adapters(padloper_dir: Path, out_root: Path, names: list[str], jobs: int) -> None:
+def build_adapters(padloper_dir: Path, out_root: Path, names: list[str], jobs: int, nice_level: int = 0) -> None:
     out_root.mkdir(parents=True, exist_ok=True)
     build_sh = padloper_dir / "build.sh"
+    prefix = ["nice", "-n", str(nice_level)] if nice_level > 0 else []
 
     def _one(name: str) -> tuple[str, bool, str]:
         target_out = out_root / name
@@ -187,7 +188,7 @@ def build_adapters(padloper_dir: Path, out_root: Path, names: list[str], jobs: i
         if ask.returncode == 0:
             return name, False, ""
         p = subprocess.run(
-            ["nice", "-n", "15", "bash", str(build_sh), name, "", str(target_out)],
+            [*prefix, "bash", str(build_sh), name, "", str(target_out)],
             cwd=WT, capture_output=True, text=True,
         )
         if p.returncode != 0:
@@ -263,7 +264,7 @@ def run_one(
     budget_scale: float,
     loops_seconds: int,
     gt_rec: dict,
-    use_nice: bool,
+    nice_level: int,
 ) -> dict:
     name, pair, role, axis, mode, metric, base_budget, spec_fn = entry
     search_dir = padloper_dir / "search"
@@ -272,7 +273,7 @@ def run_one(
     budget = max(1_000_000_000, int(base_budget * budget_scale))
     info = spec_fn(patho_seed)
     env = {**os.environ, "PADLOPER_PATHO_SEED": str(patho_seed), "PADLOPER_HEAP": "2"}
-    prefix = ["nice", "-n", "15"] if use_nice else []
+    prefix = ["nice", "-n", str(nice_level)] if nice_level > 0 else []
 
     t0 = time.time()
     with tempfile.TemporaryDirectory(prefix=f"wt_{name}_") as td:
@@ -332,6 +333,11 @@ def run_one(
             else:
                 tgt = info["targets"][0]
                 v = eval_program_on_worker(wbin, best_prog_for(tgt), metric, tgt, patho_seed)
+                # Re-measure timed (L2-miss) GT back-to-back with candidate so both share identical cache load
+                if metric in TIMED_METRICS:
+                    gt_now = eval_program_on_worker(wbin, info["gt_programs"][0], metric, tgt, patho_seed)
+                    if gt_now > 0:
+                        gt_vals = [gt_now]
                 score_raw = v
                 pct = min(100.0, 100.0 * v / max(1.0, gt_vals[0]))
 
@@ -389,7 +395,7 @@ def _stats(vals: list[float]) -> tuple[float, float, float, float]:
     return mean, sd, se, med
 
 
-def aggregate_report(runs: list[dict], padloper_dir: Path, seeds: list[int], wall_s: float) -> dict:
+def aggregate_report(runs: list[dict], padloper_dir: Path, seeds: list[int], wall_s: float, load1: float) -> dict:
     by_name: dict[str, list[dict]] = {}
     for r in runs:
         by_name.setdefault(r["name"], []).append(r)
@@ -434,6 +440,8 @@ def aggregate_report(runs: list[dict], padloper_dir: Path, seeds: list[int], wal
         "git": git_rev,
         "seeds": seeds,
         "wall_s": round(wall_s, 1),
+        "load1": round(load1, 1),
+        "cpus": os.cpu_count() or 1,
         "adapters": adapters,
     }
 
@@ -443,8 +451,16 @@ def _ordered_adapter_names(adapters: dict) -> list[str]:
     return sorted(adapters.keys(), key=lambda n: order.get(n, 999))
 
 
+def _load_warning(rep: dict, label: str) -> str:
+    load1, cpus = rep.get("load1"), rep.get("cpus")
+    if load1 is not None and cpus and load1 > 0.5 * cpus:
+        return f"[!] LOAD WARNING ({label}): loadavg {load1:.1f} on {cpus} CPUs; wall-clock loop pairs (p5/p10/p12) may be skewed"
+    return ""
+
+
 def print_scorecard(rep: dict) -> None:
-    print(f"\n=== Wind-Tunnel v3 Scorecard: {rep['git'] or rep['padloper']} (seeds={rep['seeds']}, wall={rep['wall_s']}s) ===")
+    load_s = f", load={rep['load1']}/{rep['cpus']}" if "load1" in rep else ""
+    print(f"\n=== Wind-Tunnel v3 Scorecard: {rep['git'] or rep['padloper']} (seeds={rep['seeds']}, wall={rep['wall_s']}s{load_s}) ===")
     print(f"{'Pair':6s} {'Adapter':30s} {'Axis':10s} | {'Mean ± SD':>13s} | {'Median':>6s} | {'Time':>5s} | Per-seed")
     print("-" * 106)
     for name in _ordered_adapter_names(rep["adapters"]):
@@ -454,7 +470,10 @@ def print_scorecard(rep: dict) -> None:
         print(
             f"{pr:6s} {name:30s} {a['axis']:10s} | {ms:>13s} | {a['median_pct']:5.1f}% | {a['mean_s']:4.1f}s | {a['pcts']}"
         )
-    print("-" * 106 + "\n")
+    print("-" * 106)
+    if w := _load_warning(rep, "run"):
+        print(w)
+    print()
 
 
 def _adapter_stats(a: dict) -> tuple[float, float, float, float]:
@@ -525,6 +544,9 @@ def compare_reports(base_path: Path, cand_path: Path) -> None:
     print(f"No difference ({len(nodiff)}): " + (", ".join(nodiff) if nodiff else "none"))
     if overfits:
         print(f"[!] OVERFIT ALERT (pos↑ mir↓): {', '.join(overfits)}")
+    for label, rep in (("base", b), ("cand", c)):
+        if w := _load_warning(rep, label):
+            print(w)
     print()
 
 
@@ -544,7 +566,7 @@ def main() -> None:
     ap.add_argument("--jobs", type=int, default=1, help="--jobs passed to find.py/loops.py")
     ap.add_argument("--budget-scale", type=float, default=1.0)
     ap.add_argument("--loops-s", type=int, default=10, help="Seconds for loops.py on loop pairs")
-    ap.add_argument("--no-nice", action="store_true")
+    ap.add_argument("--nice", type=int, default=0, help="Process niceness for worker runs (default: 0; e.g. 15 when sharing a busy box)")
     ap.add_argument("--build-only", action="store_true")
     ap.add_argument("--verify-gt", action="store_true")
     ap.add_argument("--out", type=Path, help="Save JSON report (relative to windtunnel/results/ if bare name)")
@@ -562,7 +584,7 @@ def main() -> None:
     names = [e[0] for e in entries]
     out_root = WT / "out" / worker_tag(padloper_dir)
 
-    build_adapters(padloper_dir, out_root, names, jobs=max(4, min(16, a.parallel)))
+    build_adapters(padloper_dir, out_root, names, jobs=max(4, min(16, a.parallel)), nice_level=a.nice)
     if a.build_only:
         return
 
@@ -573,13 +595,14 @@ def main() -> None:
     # Launch slowest adapters first so short adapters (3-9s) pack cleanly into the tail
     slow_order = {p: i for i, p in enumerate(("p8", "p11", "p10", "p12", "p9", "p7", "p6", "p5", "p2", "p3", "p4", "p1"))}
     tasks = sorted(((e, s) for e in entries for s in seeds), key=lambda es: (slow_order.get(es[0][1], 99), es[1]))
+    load_start = os.getloadavg()[0]
     t0 = time.time()
     runs = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, a.parallel)) as ex:
         futs = [
             ex.submit(
                 run_one, padloper_dir, out_root, e, s, a.jobs, a.budget_scale, a.loops_s,
-                gt_cache[f"{e[0]}:s{s}"], not a.no_nice,
+                gt_cache[f"{e[0]}:s{s}"], a.nice,
             )
             for e, s in tasks
         ]
@@ -593,7 +616,8 @@ def main() -> None:
                 flush=True,
             )
     wall = time.time() - t0
-    rep = aggregate_report(runs, padloper_dir, seeds, wall)
+    load_avg = 0.5 * (load_start + os.getloadavg()[0])
+    rep = aggregate_report(runs, padloper_dir, seeds, wall, load_avg)
     print_scorecard(rep)
 
     if a.out:
