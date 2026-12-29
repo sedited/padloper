@@ -12,6 +12,7 @@ WALK_STEPS, WALK_SHARE = 60, 0.35
 PROGRAMS_PER_GROUP, COVERAGE_RUN_CAP = 16, 30_000_000
 NEXT_COUNT_FACTOR, COUNTED_METER_TOP = 4, 1000
 LEAST_PAYMENT_DIVISOR = 1000
+FITTED_STEPS, FITTED_FORMS, FITTED_VALUES = 3, 4, 8
 CELL_NEED, CELL_LENGTH, CELL_SEEN, CELL_TAKEN = range(4)
 
 
@@ -95,9 +96,18 @@ def rename(schema, steps, f):
     return steps
 
 
+def wanted(before, after, by):
+    old, new, out = set(map(tuple, before)), set(map(tuple, after)), {}
+    for at, x, y in before[::-1]:
+        for there, more in (((at, x + by, y), y - x), ((at, x - by, y), x - y), ((at, x, y + by), x - y), ((at, x, y - by), y - x)):
+            if there in new and there not in old:
+                out.setdefault(more)
+    return list(out)
+
+
 class Recipes:
-    def __init__(self, engine, seed):
-        self.e, self.seed, self.table, self.journal = engine, seed, engine.places, engine.journal
+    def __init__(self, engine, seed, compared=False):
+        self.compared, self.e, self.seed, self.table, self.journal = compared, engine, seed, engine.places, engine.journal
         self.row = {n: PLACES_PER_CALL * i for i, n in enumerate(engine.schema.calls)}
         self.cells = collections.defaultdict(dict)
         self.sums = Shared({"ins": 0, "steps": 0, "turn": 0, "level": 0, "old": 0, "paid": 0, "money": engine.budget / 1000, "walks": 0, "walked": 0, "cuts": 0, "cut": 0, "apart": 0, **{(k, n): 0 for n in self.row for k in ("ins", "steps")}})
@@ -130,13 +140,13 @@ class Recipes:
     def need(self, call, edge):
         return max(1, self.table[self.at(call, edge) + CELL_NEED])
 
-    def trace(self, programs, group):
+    def trace(self, programs, group, exe="worker_cov"):
         programs = [{"digest": "none", "only": ["steps", "calls", "skipped", "ins", *["meters"] * bool(self.meters)], **p} for p in programs]
         if group and len(programs) > 1:
-            a = self.e.ask({"group": [{**p, "max_ins": COVERAGE_RUN_CAP} for p in programs]}, COVERAGE_RUN_CAP * len(programs), exe="worker_cov")
+            a = self.e.ask({"group": [{**p, "max_ins": COVERAGE_RUN_CAP} for p in programs]}, COVERAGE_RUN_CAP * len(programs), exe=exe)
             answers = a["group"] if a else [None] * len(programs)
         else:
-            answers = [self.e.ask(p, COVERAGE_RUN_CAP, exe="worker_cov") for p in programs]
+            answers = [self.e.ask(p, COVERAGE_RUN_CAP, exe=exe) for p in programs]
         return [whole(a) if a and a["ok"] else None for a in answers]
 
     def places(self, steps, i):
@@ -167,9 +177,45 @@ class Recipes:
     def random(self, turn):
         return walk(self.e.schema, random.Random(f"{self.seed}/{turn}"), self.out)
 
+    def longer(self, r):
+        schema, few = self.e.schema, {k: r.choice([2, 3, 4]) for k in sorted(self.e.schema.top)}
+        calls = [c for c in schema.raw["calls"] if c["name"] not in schema.outside and not c.get("auto")]
+        steps = copied(r.choice(self.by[r.choice(sorted(self.by))]))
+        for _ in range(r.choice((0, 1, 1, 2))):
+            c = r.choice([*calls, *(schema.calls[s["c"]] for s in steps)])
+            steps.insert(r.randrange(len(steps)), {"c": c["name"], "a": {a["name"]: value(schema, r, a, few, False) for a in c["args"]}})
+        return steps
+
+    def fitted(self, turn):
+        r = random.Random(f"{self.seed}/{turn}/fitted")
+        front, out = [self.longer(r)], []
+        for again in range(FITTED_STEPS):
+            forms = []
+            for steps in front:
+                spots = [(i, a, v) for i, s in enumerate(steps) for a in self.e.schema.calls[s["c"]]["args"] if a["kind"] == "int" for v in [s["a"][a["name"]]]]
+                spots = r.sample(spots, min(len(spots), FITTED_VALUES))
+
+                def put(i, a, v):
+                    new = copied(steps)
+                    new[i]["a"][a["name"]] = v
+                    return new
+                tries = [steps, *(put(i, a, v + (1 if v < a["hi"] else -1)) for i, a, v in spots)]
+                first, *others = self.trace([{"steps": t, "compared": True, "only": ["steps", "calls", "compared"]} for t in tries], self.grouped(), "worker_cmp")
+                if not first or again and first["steps"][-1]["calls"]:
+                    continue
+                for (i, a, v), other in zip(spots, others):
+                    if other:
+                        more = wanted(first["steps"][-1]["compared"], other["steps"][-1]["compared"], 1 if v < a["hi"] else -1)[:FITTED_VALUES]
+                        forms += [put(i, a, w) for w in dict.fromkeys(v + m + d for m in more for d in (0, 1, -1)) if a["lo"] <= w <= a["hi"] and w != v]
+            forms = [f for f in {json.dumps(f): f for f in forms}.values() if f not in out]
+            out += forms
+            front = r.sample(forms, min(len(forms), FITTED_FORMS))
+        return out
+
     def walk(self, turns):
-        group = [self.random(turn) for turn in turns]
-        for p, a in zip(group, self.trace([{"steps": p, "cov": "new"} for p in group], self.grouped())):
+        group = [p for turn in turns for p in self.fitted(turn)] if self.compared else [self.random(turn) for turn in turns]
+        parts = [group[i:i + PROGRAMS_PER_GROUP] for i in range(0, len(group), PROGRAMS_PER_GROUP)]
+        for p, a in ((p, a) for part in parts for p, a in zip(part, self.trace([{"steps": p, "cov": "new"} for p in part], self.grouped()))):
             if not a:
                 continue
             self.sums.add("ins", sum(z["ins"] for z in a["steps"]))
@@ -184,7 +230,7 @@ class Recipes:
                     found += [(s["c"], edge, need, len(alive)) for edge, n in self.places(a["steps"], i) for need in [self.need(s["c"], edge)] if n >= need]
             if found:
                 self.journal.add("cells", alive, found)
-        self.sums.add("walks", len(group))
+        self.sums.add("walks", len(turns))
 
     def rarest(self, turn):
         while calls := sorted(c for c in self.cells if self.cells[c]):

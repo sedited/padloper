@@ -261,7 +261,7 @@ class Instance:
 class Search:
     once = {}
 
-    def __init__(self, engine, seed, groups=False, save=lambda best: None, leave=()):
+    def __init__(self, engine, seed, groups=False, save=lambda best: None, leave=(), compared=False):
         self.leave = leave
         self.e, self.s, self.seed, self.groups, self.save = engine, engine.schema, seed, groups, save
         self.jobs, self.journal = engine.jobs, engine.journal
@@ -271,7 +271,7 @@ class Search:
         self.stat = Shared(dict.fromkeys(("programs", "cut off", "got more", "changed states"), 0))
         self.sums = Shared({"tries": 0, "open": 0, "kept": 0, "plain": 0, **{k: 0 for level in range(len(SURVIVORS_PER_LEVEL)) for k in (level, ("out", level))}})
         self.taken = [Shared(at=range(SHARED_SLOTS)) for _ in SURVIVORS_PER_LEVEL]
-        self.source = Recipes(engine, seed)
+        self.source = Recipes(engine, seed, compared)
         self.recipes = self.source.by
         self.part = collections.defaultdict(lambda: 1)
         self.call, self.task, self.searched, self.changes = USUAL_CALL_COST, "tries", SEARCH_SHARE, None
@@ -1556,14 +1556,14 @@ def more_expensive(new, old):
             yield r
 
 
-def find(folder, seed, budget, jobs, log, groups=False, save=lambda best: None, given=(), label=False, leave=(), crossing=PAIRS_SHARE, timed=True):
+def find(folder, seed, budget, jobs, log, groups=False, save=lambda best: None, given=(), label=False, leave=(), crossing=PAIRS_SHARE, timed=True, compared=False):
     schema = Schema(json.loads((folder / "schema.json").read_text()))
     if not schema.settings:
-        return search(folder, seed, budget, jobs, log, groups, save, given, label, leave, crossing, timed)
-    out = search(folder, seed, (1 - SETTING_SHARE) * budget, jobs, log, groups, save, given, label, leave, crossing, timed)
+        return search(folder, seed, budget, jobs, log, groups, save, given, label, leave, crossing, timed, compared)
+    out = search(folder, seed, (1 - SETTING_SHARE) * budget, jobs, log, groups, save, given, label, leave, crossing, timed, compared)
     setting = drawn(schema, seed)
     log(f"the rest of the budget with {json.dumps(setting)}")
-    more = search(folder, seed, SETTING_SHARE * budget, jobs, log, groups, label=label, leave=leave, crossing=crossing, timed=timed, setting=setting)
+    more = search(folder, seed, SETTING_SHARE * budget, jobs, log, groups, label=label, leave=leave, crossing=crossing, timed=timed, compared=compared, setting=setting)
     for r in list(more_expensive(more["results"], out["results"])):
         if state := (r.get("measured") or {}).get("state"):
             state["steps"] += len(setting)
@@ -1571,7 +1571,7 @@ def find(folder, seed, budget, jobs, log, groups=False, save=lambda best: None, 
     return {**out, "budget_ins": int(budget), "spent": out["spent"] + more["spent"], "results": sorted(out["results"], key=lambda r: -r["claim"])}
 
 
-def search(folder, seed, budget, jobs, log, groups=False, save=lambda best: None, given=(), label=False, leave=(), crossing=PAIRS_SHARE, timed=True, setting=()):
+def search(folder, seed, budget, jobs, log, groups=False, save=lambda best: None, given=(), label=False, leave=(), crossing=PAIRS_SHARE, timed=True, compared=False, setting=()):
     e = Engine(folder, budget, jobs, log, setting)
     try:
         e.check_seeds()
@@ -1579,7 +1579,7 @@ def search(folder, seed, budget, jobs, log, groups=False, save=lambda best: None
         if "begin" not in leave:
             near.begin(BEGIN_SHARE * budget)
         near.aside()
-        s = Search(e, seed, groups, save, leave)
+        s = Search(e, seed, groups, save, leave, compared)
         s.prepare()
         crossed = crossing and pairs.cross_states(e, s.one_state_of_each_kind(), crossing * budget, log)
         if "alone" not in leave and not crossed:
@@ -1650,13 +1650,16 @@ def main():
     ap.add_argument("--untimed", action="store_true", help="instructions only, for development")
     ap.add_argument("--pairs", type=float, default=PAIRS_SHARE, help="the share of the budget for pairs of calls behind the fullest states, in place of every call alone; 0 for that")
     ap.add_argument("--leave", nargs="+", default=[], choices=SEARCH_PHASES, help="phases to leave out, to see what they bring")
+    ap.add_argument("--compared", action="store_true", help="begin with numbers that fit what the code compares them with, in place of programs drawn at random; builds worker_cmp")
     ap.add_argument("--out", help="file for the results")
     a = ap.parse_args()
     root = place("out")
     folder = Path(a.adapter) if a.adapter else replay.build(a.component, a.src, root)
+    if a.compared:
+        replay.build_in(folder, a.component, a.src, "--compared")
     start = time.time()
     out = Path(a.out) if a.out else root / f"{a.component}.{a.seed}.json"
-    res = find(folder, a.seed, a.budget, a.jobs, lambda m: print(f"[{time.time() - start:.0f}s] {m}", file=sys.stderr, flush=True), a.groups, lambda best: Path(f"{out}.part").write_text(json.dumps(best)), a.given, a.places, a.leave, a.pairs, not a.untimed)
+    res = find(folder, a.seed, a.budget, a.jobs, lambda m: print(f"[{time.time() - start:.0f}s] {m}", file=sys.stderr, flush=True), a.groups, lambda best: Path(f"{out}.part").write_text(json.dumps(best)), a.given, a.places, a.leave, a.pairs, not a.untimed, a.compared)
     out.write_text(json.dumps(res))
     Path(f"{out}.part").unlink(missing_ok=True)
     known, own = collections.Counter(), Schema(json.loads((folder / "schema.json").read_text())).settings
