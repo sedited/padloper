@@ -14,7 +14,8 @@ LOOKING_BUDGET, BEAM_WIDTH, FORMS_LOOKED_AT, LONGEST_FORM, STARTING_REPEATS, STA
 KINDS_FOLLOWED, LATEST_FORMS, REFUSED_PER_CALL = 3, 3, 12
 LEAST_STEP_GAIN, MENDING_GAIN = 1.005, 1.1
 HELD_COST_SHARE, EQUAL_VALUE_SHARE = 0.9, 0.95
-MATCHED_STEPS, MATCHED_FORMS, WAKING_GAIN, WAKING_TIME_SHARE = 2, 12, 10, 0.2
+MATCHED_STEPS, MATCHED_FORMS, WAKING_GAIN = 2, 12, 10
+FRONT_TIME_SHARE, WAKING_TIME_SHARE, ENDING_TIME_SHARE = 0.3, 0.2, 0.5
 DROPPED_STEPS, PAIRWISE_FORM_LENGTH, WRITTEN_OUT_STEPS, NUMBER_REACH = 3, 14, 24, 3
 RAISERS_PER_METER, MIXED_PARTS = 3, 3
 FRONT_HEIGHTS, USUAL_FRONT_HEIGHT = (0.5, 0.75, 0.9, 0.97, 0.995), 0.97
@@ -329,6 +330,8 @@ class Parts:
         return {k: (b[k] - a[k]) / n for k in b if k in a} if a and b else None
 
     def mixed(self, front, form, clear, most, found, rough):
+        if self.late():
+            return
         base, high = [*front, {"n": MIDDLE_REPEATS, "s": form}], front[0]["n"]
         clear = [(k, x) for (k, x, m), d in zip(clear, self.e.map(lambda t: self.shift(base, t[1], 1), clear)) if d and d[m] == -k]
         ends = [[{**x, "n": high // k}, *rest] for k, x in clear for rest in ([[]] if not high % k else [[{**y, "n": high % k // w}] for w, y in clear if not high % k % w])]
@@ -361,7 +364,9 @@ class Parts:
 
     def search(self, programs, most, until, found):
         start = time.time()
+        self.until = start + FRONT_TIME_SHARE * until
         rough, (deep, *way) = self.refused(programs), self.behind()
+        self.until = start + until
         never = [(c, [f for _, f in l]) for c, l in rough.items() if l[0][0] < 0]
         forms, kinds = unlike(f for f in self.e.map(self.shorter, [f for l in rough.values() for v, f in l if v >= 0]) if f), collections.defaultdict(list)
         ends = self.started({*self.calls} - {f[-1]["c"] for f in forms} - self.alone)
@@ -382,14 +387,14 @@ class Parts:
             front = sorted(((v, n, f) for (v, n, _), f in zip(self.often(l), l) if v), key=lambda x: -x[0])[:BEAM_WIDTH]
             if front:
                 live.append([float("inf"), front, set(), front[:1], [], REPEAT_COUNTS])
-        every, self.until = sorted(live, key=lambda x: -x[3][-1][0]), start + until
+        every = sorted(live, key=lambda x: -x[3][-1][0])
         while live and not self.late():
             now = max(live, key=lambda x: (x[0], x[3][-1][0]))
             self.front, self.times = now[4:]
             now[0] = self.step(*now[1:4])
             if now[0] <= LEAST_STEP_GAIN:
                 live.remove(now)
-        self.front, self.times, self.until = [], REPEAT_COUNTS, float("inf")
+        self.front, self.times, self.until = [], REPEAT_COUNTS, max(time.time(), start + until) + ENDING_TIME_SHARE * until
         every.sort(key=lambda x: -x[3][-1][0])
         for *_, path, front, _ in every[:KINDS_FOLLOWED]:
             forms, form = [f for _, _, f in path], path[-1][2]
