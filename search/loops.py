@@ -20,7 +20,7 @@ sys.path.insert(0, str(HERE))
 import measure
 import parts
 import replay
-from engine import CLEARLY_MORE, CONFIRM_SEEDS, COST_FIELDS, UNLIMITED_BUDGET, Engine, Schema, Shared, bounds, caller, count, is_object, most_expensive, names, settings
+from engine import CLEARLY_MORE, CONFIRM_SEEDS, COST_FIELDS, UNLIMITED_BUDGET, Engine, Schema, Shared, bounds, caller, count, instructions, is_object, most_expensive, names, settings
 from project import place
 
 FIRST_ROUNDS, LOOP_ROUNDS, LATER_ROUNDS, LONG_LOOP_ROUNDS = 5, 30, 1000, 3840
@@ -1395,7 +1395,7 @@ class Loops:
 
 def from_memory(paths):
     lines = [json.loads(line) for path in paths for line in Path(path).read_text().splitlines()]
-    finds = [{"target": d["target"], "claim": d["cost"], "program": d["program"]} for d in sorted((d for d in lines if d["what"] == "find"), key=lambda d: -d["n"])]
+    finds = [{"target": d["target"], "claim": instructions(d), "program": d["program"]} for d in sorted((d for d in lines if d["what"] == "find"), key=lambda d: -d["n"])]
     return {"results": finds, "seed": 0}, [d for d in lines if d["what"] in ("loop", "open")]
 
 

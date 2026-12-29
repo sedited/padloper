@@ -7,7 +7,7 @@ import math
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from engine import LARGE_STATE_CALLS, LARGEST_BATCH_DIVISOR, MAKE_CAP, TRY_SLACK, Schema, bounds, count, finished, in_turns, is_object, made, most_expensive, names, whole
+from engine import LARGE_STATE_CALLS, LARGEST_BATCH_DIVISOR, MAKE_CAP, TRY_SLACK, Schema, bounds, count, finished, in_turns, instructions, is_object, made, most_expensive, names, whole
 from fill import FULLER_FACTOR, ROW_ORDER, probes
 
 CARRY_SHARE, CARRY_ALONE_SHARE, CARRIED_STATE_SHARE, CARRIED_STATES_KEPT = 0.1, 0.3, 0.04, 2
@@ -125,7 +125,7 @@ def remembered(lines):
     states, alone = sorted(states, key=lambda t: -len(t[0])), []
     for d in lines:
         if d["what"] == "find":
-            text = json.dumps(d["program"]["steps"])
+            d, text = {**d, "cost": instructions(d)}, json.dumps(d["program"]["steps"])
             state = next((s for head, s in states if text.startswith(head)), None)
             finds[state["n"]].append(d) if state else alone.append((None, [d]))
     return sorted([*((s, finds[s["n"]]) for _, s in states), *alone], key=lambda t: -max((d["cost"] for d in t[1]), default=0))

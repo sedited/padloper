@@ -217,6 +217,10 @@ def untimed(target):
     return target.removeprefix(TIME_PREFIX)
 
 
+def instructions(find):
+    return find.get("instructions", find["cost"])
+
+
 def same_execution(target):
     n = untimed(target)
     return {n, n + PART_SEPARATOR + n} if PART_SEPARATOR not in n else {n}

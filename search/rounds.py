@@ -19,7 +19,7 @@ import pairs
 import replay
 import take
 import transfer
-from engine import DEFAULT_BUDGET, ENDED_BY_THE_KERNEL, LARGE_STATE_CALLS, LOST_TO_MEMORY, PART_SEPARATOR, Schema, by_time, caller, count, memory_left, names, same_execution, settings, taken_by_the_kernel, times
+from engine import DEFAULT_BUDGET, ENDED_BY_THE_KERNEL, LARGE_STATE_CALLS, LOST_TO_MEMORY, PART_SEPARATOR, Schema, by_time, caller, count, instructions, memory_left, names, same_execution, settings, taken_by_the_kernel, times
 
 HERE = Path(__file__).resolve().parent
 LATEST_JOBS, EVEN_TIME_SHARE = 3, 0.3
@@ -63,7 +63,7 @@ class Component:
             states = [d for d in lines if d["what"] == "state" and d.get("crossed") != mark and not d.get("failed") and d["n"] not in crossing]
             turn = done % SETTING_STATE_EVERY == SETTING_STATE_EVERY - 1
             states = [d for d in states if bool(d.get("settings")) == turn] or [d for d in states if turn or not d.get("settings")]
-            finds = [(json.dumps(d["program"]["steps"]), d["cost"]) for d in lines if d["what"] == "find"]
+            finds = [(json.dumps(d["program"]["steps"]), instructions(d)) for d in lines if d["what"] == "find"]
 
             def value(d):
                 head = json.dumps(d["program"]["steps"])[:-1]
@@ -72,7 +72,7 @@ class Component:
         if kind == "loops":
             return self.a.seed + done if any(d["what"] in ("find", "loop") for d in lines) else None
         some = [d for d in lines if d["what"] == "later" or d["what"] == "find" and d.get("old")]
-        return sorted(some, key=lambda d: -d["cost"] / max(1e9, d.get("price") or d["cost"])) or None
+        return sorted(some, key=lambda d: -instructions(d) / max(1e9, d.get("price") or instructions(d))) or None
 
     def run(self, kind, what, out):
         return {"forms": self.forms, "search": self.search, "carry": self.carry, "pairs": self.crossing, "waiting": self.waiting, "loops": self.loops, "without": self.without}[kind](what, out)
