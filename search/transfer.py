@@ -301,10 +301,10 @@ def makers(schema):
 
 
 def made_values(e, files):
-    out = []
+    known, by = [*found(files)], collections.defaultdict(list)
     for call, a in e.schema.taken:
         of = collections.defaultdict(list)
-        for component, programs in found(files):
+        for component, programs in known:
             of[component] += programs if component in a["made_by"] else ()
         jobs = {}
         for component, programs in of.items():
@@ -317,10 +317,10 @@ def made_values(e, files):
                 for at, x in enumerate(some):
                     if len(x["value"]) <= a["max_len"]:
                         rows[component].setdefault(str(x["value"]), (x["ins"] / x["sent"], x["ins"], {"c": call, "a": {a["name"]: {"made_by": component, "program": json.loads(text), "at": at}}}))
-        out += [sorted(some.values(), key=lambda x: -x[0]) for some in rows.values()]
+        by[call].append([sorted(some.values(), key=lambda x: -x[0]) for some in rows.values()])
         if jobs:
             e.log(f"{len(jobs)} programs of {', '.join(sorted({c for c, _ in jobs}))} made {sum(map(len, rows.values()))} values for {call}")
-    return out
+    return [[(max(x[0] for x in xs), sum(x[1] for x in xs), {"c": call, "a": {k: v for *_, put in xs for k, v in put["a"].items()}}) for xs in zip(*some)] for call, args in by.items() for some in itertools.product(*args)]
 
 
 def uses(schema, taker, n):
