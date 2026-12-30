@@ -11,7 +11,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 import take
-from engine import CLEARLY_MORE, LARGE_STATE_CALLS, LARGEST_BATCH_DIVISOR, LARGEST_RUN_DIVISOR, MAKE_CAP, PART_SEPARATOR, TRY_SLACK, Schema, Shared, by_time, in_turns, made, most_expensive, named, target_name, whole
+from engine import CLEARLY_MORE, LARGE_STATE_CALLS, LARGEST_BATCH_DIVISOR, LARGEST_RUN_DIVISOR, MAKE_CAP, PART_SEPARATOR, TRY_SLACK, Schema, Shared, by_time, caller, in_turns, made, most_expensive, named, target_name, whole
 from fill import FULLER_FACTOR, ROW_ORDER
 from steps import bounds, count, finished, is_object, names, probes, wait_steps
 
@@ -341,6 +341,21 @@ def without(steps, call):
     return [s for s in out if s.get("s", True)]
 
 
+def replaced(steps, put):
+    return [{**s, "s": replaced(s["s"], put)} if "s" in s else {**s, "a": {**s["a"], **put["a"]}} if s["c"] == put["c"] else s for s in steps]
+
+
+def with_value(schema, steps, put, behind):
+    if put["c"] not in behind:
+        return [put, *without(steps, put["c"])]
+    return replaced(steps, put) if any(put["c"] in names(s) for s in steps) else finished(schema, [*steps, put])
+
+
+def runs_alone(e, put):
+    a = e.ask({"steps": [put], "digest": "none"}, e.budget / LARGEST_BATCH_DIVISOR)
+    return bool(a) and not a["steps"][0].get("skipped") and not a["steps"][0].get("refused")
+
+
 def known_costs(finds):
     return {d["target"]: d["cost"] for d in sorted(finds, key=lambda d: d.get("cost", 0)) if d["what"] == "find" and not d.get("old")}
 
@@ -366,10 +381,10 @@ def answers(runs, value):
     return {t: c * min(value[0] / dense, value[1] / more) for t, c in cost.items() if c > CLEARLY_MORE * less.get(t, 0)}
 
 
-def carry_into_finds(e, groups, finds, share=CARRY_SHARE):
+def carry_into_finds(e, groups, finds, share=CARRY_SHARE, behind=frozenset()):
     start, money, cap, programs = e.spent, share * e.budget, e.budget / LARGEST_BATCH_DIVISOR, {}
     for d in sorted((d for d in finds if d["what"] == "find" and not d.get("old") and not by_time(d["target"])), key=lambda d: -d["cost"]):
-        if not d.get("settings") and not d.get("met") and '"made_by"' not in json.dumps(d["program"]):
+        if not d.get("settings") and not d.get("met") and ('"made_by"' not in json.dumps(d["program"]) or caller(d["target"]).split(":")[-1] in behind):
             programs.setdefault(json.dumps(d["program"]["steps"]), d)
     records, found = {}, collections.Counter({target_name(t): int(l[0].cost) for t, l in e.finds().items()})
     for d in sorted((d for d in finds if d["what"] == "find" and not d.get("old")), key=lambda d: -d["cost"]):
@@ -381,7 +396,8 @@ def carry_into_finds(e, groups, finds, share=CARRY_SHARE):
 
     def price(text, group, ins, now=()):
         runs = [*ran.get(text, {}).get(group, ()), *now] or [x for some in ran.get(text, {}).values() for x in some]
-        return priced(runs, ins, objects[text]) if runs else prices[text] + ins * objects[text]
+        most_uses = 1 if len(runs) < 2 and group & behind else objects[text]
+        return priced(runs, ins, most_uses) if runs else prices[text] + ins * most_uses
 
     def look(ways, limit):
         def one(way):
@@ -396,7 +412,7 @@ def carry_into_finds(e, groups, finds, share=CARRY_SHARE):
                         time.sleep(0.005)
                     most = limit + start - e.spent - running["money"]
                     running.add("money", cost)
-                a = e.ask({"steps": [put, *without(json.loads(text), put["c"])], "digest": "none"}, min(cap, most))
+                a = e.ask({"steps": with_value(e.schema, json.loads(text), put, behind), "digest": "none"}, min(cap, most))
                 running.add("money", -cost)
                 if not a:
                     return out
@@ -441,7 +457,7 @@ def carry_into_finds(e, groups, finds, share=CARRY_SHARE):
             for t, c in ways[tuple(way)][1].items():
                 trust[tuple(way), t] *= min(1, cost.get(t, 0) / c)
     most = max((c / max(first[t], LEAST_COMPARED_COST) for runs in ran.values() for l in runs.values() for *_, (_, cost) in l for t, c in cost.items()), default=0)
-    e.log(f"{len(programs)} programs known, {len(ran)} tried with values of others in front, {looked} times with a small one, then {dense} times with a more expensive one, up to {most:.3g} times what was known, spent {e.spent - start:.3g} of {money:.3g}")
+    e.log(f"{len(programs)} programs known, {len(ran)} tried with values of others, {looked} times with a small one, then {dense} times with a more expensive one, up to {most:.3g} times what was known, spent {e.spent - start:.3g} of {money:.3g}")
     for group in groups:
         could, did = sum(g == group for _, g, _ in planned), sum(len(runs.get(group, ())) == len(small[group]) for runs in ran.values())
         e.log(f"{len(groups[group])} values that work in {', '.join(sorted(group)) or 'no call alone'}: {did} programs, " + (f"{could - did} more were left out for lack of money" if did < could else f"the other {len(programs) - could} cost too much with them"))
@@ -454,6 +470,13 @@ def carry_values(e, files, share=CARRY_SHARE, own=()):
     paid = e.spent - start
     if not some:
         return
+    behind, groups = frozenset(call for call in {x[2]["c"] for x in some} if not any(runs_alone(e, x[2]) for x in some if x[2]["c"] == call)), collections.defaultdict(list)
+    for x in some:
+        if x[2]["c"] in behind:
+            groups[frozenset({x[2]["c"]})].append(x)
+    if behind:
+        e.log(f"{', '.join(sorted(behind))} cannot run alone: its values go into known programs that have it, or behind them")
+    some = [x for x in some if x[2]["c"] not in behind]
 
     def use(put, ways, cap):
         a = ways and whole(e.ask({"steps": [put], "digest": "none", "tries": [{"steps": finished(e.schema, [z]), "digest": "none", "max_ins": int(cap)} for z in ways]}, cap * len(ways) + TRY_SLACK))
@@ -473,7 +496,7 @@ def carry_values(e, files, share=CARRY_SHARE, own=()):
         for call in {way[0] for _, way, *_ in l}:
             judged[call].append(max((x for x in l if x[1][0] == call), key=lambda x: x[0]))
     e.log(f"{len(some)} values tried, {sum(map(len, judged.values()))} work in {', '.join(sorted(judged)) or 'no call'}; spent {paid:.3g} to make them and {e.spent - start - paid:.3g} to try them")
-    best, groups = known_costs(own), collections.defaultdict(list)
+    best = known_costs(own)
     for x in some:
         groups[frozenset(way[0] for l in rows for _, way, _, t, put in l if put == x[2] and not t.get("refused"))].append(x)
 
@@ -551,4 +574,4 @@ def carry_values(e, files, share=CARRY_SHARE, own=()):
             fill_up(call, i, large, now)
     if len(groups) > 1 and (alone := groups.pop(frozenset(), None)):
         e.log(f"{len(alone)} values that no call takes alone are left out of the known programs")
-    carry_into_finds(e, groups, own, money / e.budget)
+    carry_into_finds(e, groups, own, money / e.budget, behind)

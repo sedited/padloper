@@ -237,6 +237,36 @@ class TransferTest(unittest.TestCase):
             transfer.carry_values(e, [], own=known)
         self.assertEqual(e.seen, 400 * 4 * 10 ** 7)
 
+    def test_a_value_goes_behind_the_state_that_its_call_needs(self):
+        s = schema("outer", [("make", "person", []), ("search", "person", [{"name": "v", "kind": "list", "of": "int", "lo": 0, "hi": 9, "max_len": 9}, SIZE])])
+        value = lambda ins: (ins / 1e3, ins, {"c": "search", "a": {"v": {"made_by": "maker", "program": {}, "at": ins}}})
+
+        class Engine:
+            budget, jobs, schema, spent, seen = 1e12, 1, s, 0, {}
+            log, finds, map = lambda self, line: None, lambda self: {}, lambda self, f, items: [f(x) for x in items]
+
+            def ask(self, program, cap):
+                made, calls, steps = 0, {}, []
+                for i, z in enumerate(program["steps"]):
+                    n, runs = z.get("n", 1), z["c"] == "make" or made
+                    made += n * (z["c"] == "make")
+                    cost = 1e3 if z["c"] == "make" else made * z["a"]["v"]["at"] * bool(runs)
+                    calls[z["c"]] = {"max": cost, "max_step": i, "max_at": 0}
+                    steps.append({"ins": n * cost, "sent": 1, "part": "", **({} if runs else {"skipped": n})})
+                    if cost > 1e6:
+                        self.seen[z["a"].get("size", 0)] = max(cost, self.seen.get(z["a"].get("size", 0), 0))
+                spent = sum(z["ins"] for z in steps)
+                self.spent += spent
+                return {"ok": True, "odd": 0, "spent": spent, "calls": calls, "steps": steps, "tries": [{"ok": True, "steps": [{"ins": 0, "sent": 0}], "spent": 1, "calls": {}} for _ in program.get("tries", ())]}
+
+        find = lambda target, cost, *steps: {"what": "find", "target": target, "cost": cost, "program": {"steps": [*steps]}}
+        known = [find("call:make", 1e3, {"c": "make", "a": {}, "n": 30}), find("call:search", 5e5, {"c": "make", "a": {}, "n": 50}, {**value(10 ** 4)[2], "a": {**value(10 ** 4)[2]["a"], "size": 7}})]
+        e = Engine()
+        with mock.patch.object(transfer, "made_values", lambda *_: [[value(ins) for ins in (5 * 10 ** 7, 10 ** 6, 10 ** 5)]]):
+            transfer.carry_values(e, [], own=known)
+        self.assertIn(0, e.seen)
+        self.assertEqual(e.seen[7], 50 * 5 * 10 ** 7)
+
     def test_programs_that_cost_more_than_the_job_has_make_no_values(self):
         s = schema("outer", [("put", "person", [{"name": "v", "kind": "list", "of": "int", "lo": 0, "hi": 9, "max_len": 9, "made_by": ["maker"]}])])
         ran, lines = [], []
