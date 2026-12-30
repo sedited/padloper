@@ -36,6 +36,14 @@ import spec  # noqa: E402
 
 DEFAULT_SEEDS = [1, 2, 3, 4, 101, 102, 103, 104]
 TIMED_METRICS = ("time_eq", "time_eq_steady", "time_eq_warmed")
+LOOPS_PROCESS_SPEED = 10_000_000_000  # matches loops.py PROCESS_SPEED (1e10 ins/s)
+LOOPS_CAP_DIVISOR = 25                # keeps STEADY_RUN_CAP_FACTOR * cap <= 0.2 * budget
+LOOPS_WALL_SLACK = 18                 # outer --seconds slack so instruction budget governs under high load
+
+
+def supports_loops_budget(padloper_dir: Path) -> bool:
+    loops_py = padloper_dir / "search" / "loops.py"
+    return loops_py.is_file() and '"--budget"' in loops_py.read_text()
 
 
 def worker_tag(padloper_dir: Path) -> str:
@@ -263,6 +271,7 @@ def run_one(
     jobs: int,
     budget_scale: float,
     loops_seconds: int,
+    loops_budget: int | None,
     gt_rec: dict,
     nice_level: int,
 ) -> dict:
@@ -343,17 +352,26 @@ def run_one(
 
         elif mode == "find+loops" and find_out.exists():
             loops_out = td_path / "loops.json"
+            if loops_budget and loops_budget > 0:
+                equiv_s = loops_budget / max(1, jobs) / LOOPS_PROCESS_SPEED
+                outer_s = max(180, int(math.ceil(equiv_s * LOOPS_WALL_SLACK)))
+                loops_cap = max(1, min(40_000_000_000, loops_budget // LOOPS_CAP_DIVISOR))
+                budget_args = ["--budget", str(loops_budget), "--cap", str(loops_cap), "--seconds", str(outer_s)]
+                loops_timeout = outer_s + 90
+            else:
+                budget_args = ["--seconds", str(loops_seconds)]
+                loops_timeout = loops_seconds + 90
             loops_cmd = [
                 *prefix, sys.executable, "-B", str(search_dir / "loops.py"),
                 name, str(find_out),
                 "--adapter", str(adapter_out),
-                "--seconds", str(loops_seconds),
+                *budget_args,
                 "--jobs", str(jobs),
                 "--forget", "--untimed",
                 "--out", str(loops_out),
             ]
             try:
-                lp = subprocess.run(loops_cmd, cwd=WT, env=env, capture_output=True, text=True, timeout=loops_seconds + 90)
+                lp = subprocess.run(loops_cmd, cwd=WT, env=env, capture_output=True, text=True, timeout=loops_timeout)
                 if lp.returncode != 0:
                     err_msg += " | loops:" + (lp.stderr or lp.stdout)[-180:]
             except subprocess.TimeoutExpired:
@@ -395,7 +413,14 @@ def _stats(vals: list[float]) -> tuple[float, float, float, float]:
     return mean, sd, se, med
 
 
-def aggregate_report(runs: list[dict], padloper_dir: Path, seeds: list[int], wall_s: float, load1: float) -> dict:
+def aggregate_report(
+    runs: list[dict],
+    padloper_dir: Path,
+    seeds: list[int],
+    wall_s: float,
+    load1: float,
+    loops_budget: int | None = None,
+) -> dict:
     by_name: dict[str, list[dict]] = {}
     for r in runs:
         by_name.setdefault(r["name"], []).append(r)
@@ -442,6 +467,8 @@ def aggregate_report(runs: list[dict], padloper_dir: Path, seeds: list[int], wal
         "wall_s": round(wall_s, 1),
         "load1": round(load1, 1),
         "cpus": os.cpu_count() or 1,
+        "loops_mode": "budget" if loops_budget else "wall",
+        **({"loops_budget": loops_budget} if loops_budget else {}),
         "adapters": adapters,
     }
 
@@ -452,6 +479,8 @@ def _ordered_adapter_names(adapters: dict) -> list[str]:
 
 
 def _load_warning(rep: dict, label: str) -> str:
+    if rep.get("loops_mode") == "budget":
+        return ""
     load1, cpus = rep.get("load1"), rep.get("cpus")
     if load1 is not None and cpus and load1 > 0.5 * cpus:
         return f"[!] LOAD WARNING ({label}): loadavg {load1:.1f} on {cpus} CPUs; wall-clock loop pairs (p5/p10/p12) may be skewed"
@@ -565,7 +594,8 @@ def main() -> None:
     ap.add_argument("--parallel", type=int, default=8, help="Concurrent adapter runs")
     ap.add_argument("--jobs", type=int, default=1, help="--jobs passed to find.py/loops.py")
     ap.add_argument("--budget-scale", type=float, default=1.0)
-    ap.add_argument("--loops-s", type=int, default=10, help="Seconds for loops.py on loop pairs")
+    ap.add_argument("--loops-s", type=int, default=10, help="Equivalent loop seconds (sets default --loops-budget = loops_s * jobs * 1e10 * budget_scale, or wall-clock fallback)")
+    ap.add_argument("--loops-budget", type=float, default=None, help="Explicit instruction budget for loops.py on loop pairs (0 forces wall-clock --seconds)")
     ap.add_argument("--nice", type=int, default=0, help="Process niceness for worker runs (default: 0; e.g. 15 when sharing a busy box)")
     ap.add_argument("--build-only", action="store_true")
     ap.add_argument("--verify-gt", action="store_true")
@@ -592,6 +622,20 @@ def main() -> None:
     if a.verify_gt:
         return
 
+    has_loops_budget = supports_loops_budget(padloper_dir)
+    if a.loops_budget == 0:
+        loops_budget = None
+    elif a.loops_budget is not None:
+        if not has_loops_budget:
+            raise SystemExit(f"{padloper_dir / 'search/loops.py'} does not support --budget")
+        loops_budget = int(a.loops_budget)
+    elif has_loops_budget:
+        loops_budget = max(1_000_000_000, int(a.loops_s * a.jobs * LOOPS_PROCESS_SPEED * a.budget_scale))
+    else:
+        loops_budget = None
+        if any(e[4] == "find+loops" for e in entries):
+            print(f"[warn] {padloper_dir / 'search/loops.py'} lacks --budget; falling back to wall-clock --seconds {a.loops_s}", file=sys.stderr, flush=True)
+
     # Launch slowest adapters first so short adapters (3-9s) pack cleanly into the tail
     slow_order = {p: i for i, p in enumerate(("p8", "p11", "p10", "p12", "p9", "p7", "p6", "p5", "p2", "p3", "p4", "p1"))}
     tasks = sorted(((e, s) for e in entries for s in seeds), key=lambda es: (slow_order.get(es[0][1], 99), es[1]))
@@ -601,7 +645,7 @@ def main() -> None:
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, a.parallel)) as ex:
         futs = [
             ex.submit(
-                run_one, padloper_dir, out_root, e, s, a.jobs, a.budget_scale, a.loops_s,
+                run_one, padloper_dir, out_root, e, s, a.jobs, a.budget_scale, a.loops_s, loops_budget,
                 gt_cache[f"{e[0]}:s{s}"], a.nice,
             )
             for e, s in tasks
@@ -617,7 +661,7 @@ def main() -> None:
             )
     wall = time.time() - t0
     load_avg = 0.5 * (load_start + os.getloadavg()[0])
-    rep = aggregate_report(runs, padloper_dir, seeds, wall, load_avg)
+    rep = aggregate_report(runs, padloper_dir, seeds, wall, load_avg, loops_budget)
     print_scorecard(rep)
 
     if a.out:
