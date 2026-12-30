@@ -19,6 +19,7 @@ LEARN_SHARE, LEARN_BUDGET_CAP, FURTHER_SHARE, FILL_ROUNDS = 0.015, 3e12, 0.03, 2
 # just below 1 / LARGEST_RUN_DIVISOR: the search leaves out states that cost more
 STATE_SHARE = 0.039
 PHASES_PER_BATCH, PHASES_BEHIND_STATE, PHASES_PER_KIND, DRAWS_PER_PHASE = 64, 8, 6, 8
+LEAST_SEVERAL_SHARE, MOST_SEVERAL_SHARE, CALLS_IN_TURN = 0.02, 0.5, (2, 3, 4)
 CAP_STAGES, PHASE_TRY_COST, ROUND_DOUBLINGS = (1, 8), 1e7, 20
 NEW_LEVEL_GAIN, NOTICED_LEVEL, NEARLY_FULL_LEVEL = 0.04, 0.05, 0.9
 SLIGHT_LEVEL_GAIN = NEW_LEVEL_GAIN / 5
@@ -207,13 +208,16 @@ class Climb:
             return {"how": r.choice(NUMBERING_WAYS), "by": 1}
         return r.randint(lo, hi) if a.get("options") else r.choice([lo, hi, self.s.limit(r, a, hi, self.numbers)])
 
-    def part(self):
-        call, args = self.r.choice(self.calls), {}
+    def part(self, call=None):
+        call, args = call or self.r.choice(self.calls), {}
         for a in self.s.calls[call]["args"]:
             args[a["name"]] = self.value(a, {}) if is_object(a) or self.r.random() < 0.3 else None if a["kind"] == "list" else bounds(a)[0]
         return [int(self.r.random() < 0.5), call, {k: v for k, v in args.items() if v is not None}]
 
     def start(self):
+        if self.r.random() < max(LEAST_SEVERAL_SHARE, MOST_SEVERAL_SHARE * sum(not l for l in self.table.values()) / max(1, len(self.table))):
+            calls = self.r.sample(self.calls, min(self.r.choice(CALLS_IN_TURN), len(self.calls)))
+            return self.plain({"parts": [[0, *self.part(call)[1:]] for call in calls], "inner": 1, "shape": self.r.choice(self.shapes)})
         return self.plain({"parts": [self.part()], "inner": self.r.choice([1, self.r.choice(self.numbers)]), "shape": self.r.choice(self.shapes)})
 
     def plain(self, phase):
