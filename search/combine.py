@@ -5,7 +5,7 @@ import json
 import math
 import random
 
-from engine import CAP_MARGIN, COST_FIELDS, EXPENSIVE_PART_SHARE, NEGLIGIBLE_COST, PART_SEPARATOR, SLIGHTLY_MORE, TRY_SLACK, Shared, bounds, caller, count, is_number_list, is_object, most_expensive, named, names, nearby_lists, until
+from engine import CAP_MARGIN, COST_FIELDS, EXPENSIVE_PART_SHARE, NEGLIGIBLE_COST, PART_SEPARATOR, SLIGHTLY_MORE, TRY_SLACK, Shared, bounds, caller, count, is_object, is_plain_list, most_expensive, named, names, nearby_lists, until
 from loops import bound, deeper, split
 
 TRIES_PER_ASK, RERUN_CAP_FACTOR = 64, 5
@@ -102,9 +102,9 @@ class Combine:
         if a["kind"] == "choice":
             return range(len(a["options"]))
         if a.get("options"):
-            return [[v] for v in range(len(a["options"]))]
+            return [[v] for v in range(len(a["options"]))] + [self.s.long_list(r, a) for _ in range(LONG_LISTS_DRAWN * is_plain_list(a))]
         if a["kind"] == "list":
-            return [[], *some(r, seen[call, a["name"]]), *([self.s.long_list(r, a) for _ in range(LONG_LISTS_DRAWN)] if is_number_list(a) else ())]
+            return [[], *some(r, seen[call, a["name"]]), *([self.s.long_list(r, a) for _ in range(LONG_LISTS_DRAWN)] if is_plain_list(a) else ())]
         lo, hi = bounds(a)
         return list(dict.fromkeys([lo, min(hi, lo + 1), hi, *some(r, [v for v in self.s.limits if lo < v < hi]), *some(r, a.get("learned", ())), *some(r, seen[call, a["name"]])]))
 
@@ -163,7 +163,7 @@ class Combine:
         for a in self.s.calls[step["c"]]["args"]:
             if not is_object(a):
                 old = step["a"].get(a["name"])
-                for v in [*self.values(r, step["c"], a, seen), *(nearby_lists(a, old) if is_number_list(a) and isinstance(old, dict) else ())]:
+                for v in [*self.values(r, step["c"], a, seen), *(nearby_lists(a, old) if is_plain_list(a) and isinstance(old, dict) else ())]:
                     if step["a"].get(a["name"]) != v:
                         yield (a["name"], json.dumps(v)), {**step, "a": {**step["a"], a["name"]: v}}
 

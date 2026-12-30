@@ -117,8 +117,11 @@ class Schema:
     def long_list(self, r, a, old=None):
         lo, hi = bounds(a)
         if isinstance(old, dict) and r.random() < 0.5:
-            return r.choice([*nearby_lists(a, old), pattern(r.randint(lo, hi - old.get("m", 1) + 1), old["n"], old.get("m", 1))])
+            return r.choice([*nearby_lists(a, old), {**old, "b": r.randint(lo, hi - old.get("m", 1) + old.get("e", 1))}])
         size = min(hi - lo + 1, r.choice([1, 1, 2, 3, hi - lo + 1]))
+        if a.get("options") and size == 2:
+            step = r.randint(1, hi - lo)
+            return pattern(r.randint(lo, hi - step), r.choice(list_lengths(a)), size, step)
         return pattern(r.choice([lo, hi - size + 1, r.randint(lo, hi - size + 1), min(hi - size + 1, self.limit(r, a, lo))]), r.choice(list_lengths(a)), size)
 
     def apart(self, call):
@@ -168,27 +171,28 @@ def bounds(a):
     return (0, len(a["options"]) - 1) if a.get("options") else (a["lo"], a["hi"])
 
 
-def is_number_list(a):
-    return a["kind"] == "list" and a["of"] == "int" and not a.get("options") and a["max_len"] > 1
+def is_plain_list(a):
+    return a["kind"] == "list" and not is_object(a) and a["max_len"] > 1
 
 
 def list_lengths(a):
     return sorted({max(2, round(a["max_len"] ** (i / LIST_LENGTHS))) for i in range(1, LIST_LENGTHS + 1)})
 
 
-def pattern(first, length, size=1):
-    return {"b": first, "n": length, **({"e": 1, "m": size} if size > 1 else {})}
+def pattern(first, length, size=1, step=1):
+    return {"b": first, "n": length, **({"e": step, "m": size * step} if size > 1 else {})}
 
 
 def long_lists(a):
     lo, hi = bounds(a)
-    return [v for n in list_lengths(a) for v in (pattern(hi, n), *([pattern(lo, n, hi - lo + 1)] if hi > lo else ()))]
+    return [v for n in list_lengths(a) for v in (*(pattern(o, n) for o in (range(lo, hi + 1) if a.get("options") else (hi,))), *([pattern(lo, n, hi - lo + 1)] if hi > lo else ()))]
 
 
 def nearby_lists(a, old):
-    n, size = old["n"], old.get("m", 1)
+    n, step = old["n"], old.get("e", 1)
+    size = old.get("m", step) // step
     half = (size + 1) // 2
-    return [pattern(old["b"] + first, n, half) for first in ({0, size - half} if size > 1 else ())] + [pattern(old["b"], longer, size) for longer in {min(a["max_len"], 4 * n), a["max_len"]} - {n}]
+    return [pattern(old["b"] + first * step, n, half, step) for first in ({0, size - half} if size > 1 else ())] + [pattern(old["b"], longer, size, step) for longer in {min(a["max_len"], 4 * n), a["max_len"]} - {n}]
 
 
 def names(step):

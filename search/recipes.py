@@ -6,7 +6,7 @@ import json
 import math
 import random
 
-from engine import LARGEST_RUN_DIVISOR, LEARNED_PER_ARGUMENT, PLACES_PER_CALL, Shared, bounds, is_number_list, is_object, whole
+from engine import LARGEST_RUN_DIVISOR, LEARNED_PER_ARGUMENT, PLACES_PER_CALL, Shared, bounds, is_object, is_plain_list, whole
 
 WALK_STEPS, WALK_SHARE = 60, 0.35
 PROGRAMS_PER_GROUP, COVERAGE_RUN_CAP = 16, 30_000_000
@@ -38,7 +38,7 @@ def value(schema, r, a, few, big, long=True):
     if a["kind"] == "int":
         v = number(schema, r, a)
         return v if big or v - a["lo"] <= 100 or v in a.get("learned", ()) else a["lo"]
-    if long and is_number_list(a) and r.random() < LONG_LIST_SHARE:
+    if long and is_plain_list(a) and r.random() < LONG_LIST_SHARE:
         return schema.long_list(r, a)
     n = min(a["max_len"], r.choice([1, 1, 2, 3]))
     if a.get("options"):

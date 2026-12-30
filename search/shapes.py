@@ -15,7 +15,7 @@ from pathlib import Path
 import fill
 from engine import (
     ANY_RUN_CAP, CAUSE_COST, COST_FIELDS, LEAST_TIME_GAIN, NEGLIGIBLE_COST, TIME_PREFIX, UNLIMITED_BUDGET, Engine, by_time,
-    caller, causes, estimated_time, finished, is_number_list, is_object, long_lists, named,
+    caller, causes, estimated_time, finished, is_object, is_plain_list, long_lists, named,
 )
 
 SHAPE_FIELDS = [*COST_FIELDS, "meters", "room"]
@@ -90,7 +90,7 @@ class Shapes:
                     if a["kind"] == "list":
                         yield k, ladder(0, a["max_len"]), True
                 elif a["kind"] == "list":
-                    yield k, self.seen[self.maker[place], a["name"]] if place else [[v] for v in (range(len(a["options"])) if a.get("options") else ladder(a["lo"], a["hi"]))] + (long_lists(a) if is_number_list(a) and not place else []), False
+                    yield k, self.seen[self.maker[place], a["name"]] if place else [[v] for v in (range(len(a["options"])) if a.get("options") else ladder(a["lo"], a["hi"]))] + (long_lists(a) if is_plain_list(a) and not place else []), False
                 elif a.get("options"):
                     yield k, list(range(len(a["options"]))), False
                 else:

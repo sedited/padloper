@@ -13,7 +13,7 @@ from pathlib import Path
 
 import fill
 import shapes
-from engine import ANY_RUN_CAP, COST_FIELDS, COST_GUESS_MARGIN, COST_MARGIN, PART_SEPARATOR, SHORT_RUN_CAP, UNLIMITED_BUDGET, Engine, caller, causes, count, finished, in_turns, is_number_list, is_object, long_lists, named, settings
+from engine import ANY_RUN_CAP, COST_FIELDS, COST_GUESS_MARGIN, COST_MARGIN, PART_SEPARATOR, SHORT_RUN_CAP, UNLIMITED_BUDGET, Engine, caller, causes, count, finished, in_turns, is_object, is_plain_list, long_lists, named, settings
 
 PAIR_FIELDS = [*COST_FIELDS, "sent", "ret"]
 FIRST_CALL_CAP, SECOND_CALL_CAP, LIGHT_CALL_COST = 2e10, 5e9, 1e7
@@ -196,7 +196,7 @@ def forms(schema, state, missing, apart=0, given=None):
         for a in c["args"]:
             if not is_object(a) and not a.get("options") and a["hi"] > a["lo"]:
                 plain.append((f" {a['name']}={a['hi']}", {a["name"]: [a["hi"]] if a["kind"] == "list" else a["hi"]}))
-                plain += [(f" {a['name']}={text(v)}", {a["name"]: v}) for v in (long_lists(a)[-2:] if is_number_list(a) else ())]
+            plain += [(f" {a['name']}={text(v)}", {a["name"]: v}) for v in (long_lists(a) if is_plain_list(a) else ()) if v["n"] == a["max_len"]]
         for a in c["args"]:
             if a.get("options") and high:
                 for v in range(1, len(a["options"])):
