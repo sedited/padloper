@@ -20,7 +20,7 @@ from project import place
 
 REPLAY_CAP, LEAST_SAVED_COST, LONGEST_LINE, LONG_LINES = 2e11, 1e5, 20000, 1e7
 SMALL_CAUSE_SHARE = 0.1
-# chosen: twice the most that came together for one target when the jobs of a campaign of 14 hours were replayed
+# chosen: twice the most that came together for one target in a long run
 CAUSES_BESIDE = 4
 SAVED_VALUE_SHARE, NEAR_BEST_SHARE = 0.98, 0.9
 BEGUN_ROUNDS, SAVED_ROUNDS, WHOLE_PROGRAMS = (0, 2), 4, 20
