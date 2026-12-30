@@ -831,6 +831,8 @@ class Engine:
 
     def record(self, program, a, spent, before=(), setup=0):
         for call, kind, find in self.extract_finds(program, a, spent, before, setup, only_worth=True):
+            if (bar := getattr(self, "bar", None)) and find.cost <= (LEAST_TIME_LEAD if by_time(call[0]) else CLEARLY_MORE) * bar(target_name(call[0])):
+                continue
             new = kind and find.cost > SLIGHTLY_MORE * (self.seen[kind].cost if kind in self.seen else 0)
             if new or self.worth(call, find.cost, find.spent):
                 self.note(call, find)

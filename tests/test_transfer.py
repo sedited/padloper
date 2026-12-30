@@ -267,6 +267,34 @@ class TransferTest(unittest.TestCase):
         self.assertIn(0, e.seen)
         self.assertEqual(e.seen[7], 50 * 5 * 10 ** 7)
 
+    def test_a_known_program_with_a_value_is_a_find_only_where_it_beats_the_known(self):
+        s = schema("outer", [("make", "person", []), ("look", "person", []), ("search", "person", [{"name": "v", "kind": "list", "of": "int", "lo": 0, "hi": 9, "max_len": 9}])])
+        value = lambda ins: (ins / 1e3, ins, {"c": "search", "a": {"v": {"made_by": "maker", "program": {}, "at": ins}}})
+
+        class Aside:
+            budget, jobs, schema, spent, cheap = 1e12, 1, s, 0, 1e9
+            log, map = lambda self, line: None, lambda self, f, items: [f(x) for x in items]
+            worth, kept, extract_finds, record, note, keep, finds = Engine.worth, Engine.kept, Engine.extract_finds, Engine.record, Engine.note, Engine.keep, Engine.finds
+
+            def __init__(self):
+                self.best, self.seen, self.journal = {}, {}, engine.Journal()
+                self.journal.on.update(best=self.keep, seen=self.seen.__setitem__)
+
+            def ask(self, program, cap):
+                costs = [{"make": 1e3, "look": 5e7}.get(z["c"]) or (i and 9.0 * z["a"]["v"]["at"]) for i, z in enumerate(program["steps"])]
+                a = {"ok": True, "odd": 0, "spent": sum(costs), "calls": {z["c"]: {"max": c, "max_step": i, "max_at": 0} for i, (z, c) in enumerate(zip(program["steps"], costs))}, "steps": [{"ins": c, "sent": 1, **({} if c else {"skipped": 1})} for c in costs]}
+                self.spent += a["spent"]
+                self.record(program, a, a["spent"])
+                return a
+
+        steps = [{"c": "make", "a": {}, "n": 1}, {"c": "look", "a": {}, "n": 1}]
+        for known, kept in ((5e7, {"search"}), (1e7, {"search", "look"})):
+            e = Aside()
+            with mock.patch.object(transfer, "made_values", lambda *_: [[value(ins) for ins in (10 ** 7, 10 ** 6)]]):
+                transfer.carry_values(e, [], own=[{"what": "find", "target": t, "cost": c, "program": {"steps": steps}} for t, c in (("call:look", known), ("call:make", 1e3))])
+            e.journal.read()
+            self.assertEqual({*e.finds()}, kept)
+
     def test_programs_that_cost_more_than_the_job_has_make_no_values(self):
         s = schema("outer", [("put", "person", [{"name": "v", "kind": "list", "of": "int", "lo": 0, "hi": 9, "max_len": 9, "made_by": ["maker"]}])])
         ran, lines = [], []

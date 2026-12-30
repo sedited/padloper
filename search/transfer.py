@@ -11,7 +11,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 import take
-from engine import CLEARLY_MORE, LARGE_STATE_CALLS, LARGEST_BATCH_DIVISOR, LARGEST_RUN_DIVISOR, MAKE_CAP, PART_SEPARATOR, TRY_SLACK, Schema, Shared, by_time, caller, in_turns, made, most_expensive, named, target_name, whole
+from engine import CLEARLY_MORE, LARGE_STATE_CALLS, LARGEST_BATCH_DIVISOR, LARGEST_RUN_DIVISOR, MAKE_CAP, PART_SEPARATOR, TIME_PREFIX, TRY_SLACK, Schema, Shared, by_time, caller, in_turns, made, most_expensive, named, target_name, whole
 from fill import FULLER_FACTOR, ROW_ORDER
 from steps import bounds, count, finished, is_object, names, probes, wait_steps
 
@@ -360,6 +360,14 @@ def known_costs(finds):
     return {d["target"]: d["cost"] for d in sorted(finds, key=lambda d: d.get("cost", 0)) if d["what"] == "find" and not d.get("old")}
 
 
+def bars(finds):
+    out = collections.Counter()
+    for d in finds:
+        if d["what"] == "find" and not d.get("old") and not d.get("operator") and not d.get("settings"):
+            out |= collections.Counter({d["target"]: d["cost"]} if by_time(d["target"]) else {d["target"]: d["cost"], TIME_PREFIX + d["target"].split(":")[-1]: d.get("estimate", d["cost"])})
+    return out
+
+
 def handled(step):
     return step.get("n", 1) * (sum(map(handled, step["s"])) if "s" in step else 1 + sum(v.get("n", 0) for v in step["a"].values() if isinstance(v, dict)))
 
@@ -392,7 +400,10 @@ def carry_into_finds(e, groups, finds, share=CARRY_SHARE, behind=frozenset()):
     objects = {text: sum(map(handled, d["program"]["steps"])) for text, d in programs.items()}
     prices = {text: max(d["cost"], d.get("price") or 0) + min(USUAL_OBJECT_COST * objects[text], e.budget / LARGEST_RUN_DIVISOR) for text, d in programs.items()}
     running, ran, trust, first = Shared({"money": 0}), collections.defaultdict(dict), collections.defaultdict(lambda: 1), found | collections.Counter({t: cost for t, (cost, _) in records.items()})
-    gate = multiprocessing.get_context("fork").Lock()
+    gate, known, itself = multiprocessing.get_context("fork").Lock(), bars(finds), collections.defaultdict(collections.Counter)
+    for d in finds:
+        if d["what"] == "find" and json.dumps(d["program"]["steps"]) in programs:
+            itself[json.dumps(d["program"]["steps"])] |= collections.Counter({d["target"]: d["cost"]})
 
     def price(text, group, ins, now=()):
         runs = [*ran.get(text, {}).get(group, ()), *now] or [x for some in ran.get(text, {}).values() for x in some]
@@ -402,7 +413,7 @@ def carry_into_finds(e, groups, finds, share=CARRY_SHARE, behind=frozenset()):
     def look(ways, limit):
         def one(way):
             text, group, some = way
-            out = []
+            out, e.bar = [], lambda target: max(known[target], itself[text][caller(target)])
             for dense, ins, put in some:
                 cost = price(text, group, ins, out)
                 with gate:
@@ -419,6 +430,7 @@ def carry_into_finds(e, groups, finds, share=CARRY_SHARE, behind=frozenset()):
                 out.append((ins, a["spent"], (dense, {target_name(t): c["max"] for t, c in most_expensive(a).items() if not by_time(t)})))
             return out
         got = [(way, runs) for way, runs in zip(ways, e.map(one, ways)) if runs]
+        e.bar = None
         for (text, group, _), runs in got:
             ran[text].setdefault(group, []).extend(runs)
             for _, _, (_, cost) in runs:
@@ -457,7 +469,7 @@ def carry_into_finds(e, groups, finds, share=CARRY_SHARE, behind=frozenset()):
             for t, c in ways[tuple(way)][1].items():
                 trust[tuple(way), t] *= min(1, cost.get(t, 0) / c)
     most = max((c / max(first[t], LEAST_COMPARED_COST) for runs in ran.values() for l in runs.values() for *_, (_, cost) in l for t, c in cost.items()), default=0)
-    e.log(f"{len(programs)} programs known, {len(ran)} tried with values of others, {looked} times with a small one, then {dense} times with a more expensive one, up to {most:.3g} times what was known, spent {e.spent - start:.3g} of {money:.3g}")
+    e.log(f"{len(programs)} programs known, {len(ran)} tried with values of others, {looked} times with a small one, then {dense} times with a more expensive one, up to {most:.3g} times what was known, spent {e.spent - start:.3g} of {money:.3g}" + (f", {e.spent - start - money:.3g} too much: a call that has begun runs to its end" if e.spent - start > money else ""))
     for group in groups:
         could, did = sum(g == group for _, g, _ in planned), sum(len(runs.get(group, ())) == len(small[group]) for runs in ran.values())
         e.log(f"{len(groups[group])} values that work in {', '.join(sorted(group)) or 'no call alone'}: {did} programs, " + (f"{could - did} more were left out for lack of money" if did < could else f"the other {len(programs) - could} cost too much with them"))
