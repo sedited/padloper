@@ -395,8 +395,8 @@ class Waker:
         still_asleep = [c for c in never if c not in starters]
         rel_seeds = {c: self._relevant_seeds(c, awake_calls, known_covered) for c in still_asleep}
         ordered = []
-        for group in (starters, rel_seeds, seeded):
-            ordered += [item for row in itertools.zip_longest(*(((c, f) for f in fs) for c, fs in group.items())) for item in row if item]
+        for group in (starters if len(never) <= MATCHED_FORMS else {}, rel_seeds, seeded):
+            ordered += [item for row in itertools.zip_longest(*([(c, f) for f in fs] for c, fs in group.items())) for item in row if item]
         states = self._init_states(ordered)
         woken_forms, solved = collections.defaultdict(list), set()
         for c, fs in (*starters.items(), *seeded.items()):

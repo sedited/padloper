@@ -78,9 +78,8 @@ class Parts:
                 some = []
         return list(out.values())
 
-    def simpler(self, form):
+    def simpler(self, form, call):
         form = wake.one_by_one(form)
-        call = form[-1]["c"]
         (_, whole), = self.values([form], call=call)
         while whole and len(form) > 1 and not self.budget.exhausted():
             for k, other in [(k, False) for k in range(DROPPED_STEPS, 0, -1)] + [(k, True) for k in (2, 1) if len(form) <= PAIRWISE_FORM_LENGTH]:
@@ -341,7 +340,7 @@ class Parts:
                 c = call_of.get(text(f), f[-1]["c"])
                 if v and len(kinds[c]) < (wake.STARTING_FORMS if c in self.joined else BEAM_WIDTH):
                     kinds[c].append(f)
-            firsts = [(c, wake.unlike([*l, *map(self.simpler, l)])) for c, l in sorted(kinds.items(), key=lambda t: t[0] not in self.joined)[:2 * KINDS_FOLLOWED] for l in ([[f] for f in l] if c in self.joined else [l[:1]])]
+            firsts = [(c, wake.unlike([*l, *(self.simpler(f, c) for f in l)])) for c, l in sorted(kinds.items(), key=lambda t: t[0] not in self.joined)[:2 * KINDS_FOLLOWED] for l in ([[f] for f in l] if c in self.joined else [l[:1]])]
             live = [[float("inf"), [(deep, MIDDLE_REPEATS, way[1])], set(), [(deep, MIDDLE_REPEATS, way[1])], way[0], (MIDDLE_REPEATS, 2 * MIDDLE_REPEATS)]] if deep else []
             for c, l in firsts:
                 if self.budget.exhausted():
