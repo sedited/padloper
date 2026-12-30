@@ -304,9 +304,11 @@ class Memory:
                     left.append((d["cost"], False))
                     continue
                 old = None if d["what"] == "state" else places.get(self.place(d))
-                if len(json.dumps(d)) >= LONGEST_LINE and not (d["what"] == "find" and d["cost"] > replay.SLOWER_FACTOR * known_for(d) and sum(n for n in (len(json.dumps(x)) for x in [d, *lines] if x is not old) if n >= LONGEST_LINE) <= LONG_LINES):
+                if len(json.dumps(d)) >= LONGEST_LINE and not ((d["what"] == "state" or d["what"] == "find" and d["cost"] > replay.SLOWER_FACTOR * known_for(d)) and sum(n for n in (len(json.dumps(x)) for x in [d, *lines] if x is not old) if n >= LONGEST_LINE) <= LONG_LINES):
                     if d["what"] == "find" and (old is None or self.better(d, old)):
                         left.append((d["cost"], True))
+                    elif d["what"] == "state":
+                        left.append((0, None))
                     continue
                 if old is None and d["what"] == "find" and by_time(d["target"]) and d["cost"] <= LEAST_TIME_LEAD * known_for(d):
                     continue
