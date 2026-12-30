@@ -1216,6 +1216,30 @@ class LoopsTest(unittest.TestCase):
             l.judge_all([form, form, [*form, *form]], waker)
         self.assertEqual(said, ["2 of 2 groups were not judged to the end, their time was over"])
 
+    def grouped(self, names, one):
+        schema = Schema({"component": "grouped", "meters": [], "limits": {}, "prices": [], "calls": [{"name": n, "trigger": ["person"], "args": [], **({"finish": True} if n == "Eval" else {})} for n in (*names, "Eval")]})
+
+        def answer(q):
+            before, out = [], []
+            for s in q["steps"]:
+                ins = skipped = calls = 0
+                for z in s.get("s", [s]) * s.get("n", 1):
+                    cost = one(before, z["c"])
+                    before.append(z["c"])
+                    ins, skipped, calls = ins + (cost or 0), skipped + (cost is None), calls + 1
+                out.append({"ins": ins, "sent": calls, "calls": calls, "skipped": skipped, "meters": {}})
+            return {"ok": True, "steps": out}
+        e = SimpleNamespace(schema=schema, budget=engine.UNLIMITED_BUDGET, jobs=1, spent=0, until=None, log=lambda *_: None, map=lambda f, xs, each=1: [f(x) for x in xs], ask=lambda q, cap: {"ok": True, "tries": [answer(t) for t in q["tries"]]})
+        budget = engine.Budget(e)
+        return parts.Parts(e, budget, loops.wake.Waker(e, budget))
+
+    def test_a_start_that_is_cheap_without_a_call_in_front_is_tried_with_it(self):
+        costs, found = {"Eval": 10, "Dear": 1, "Wake": 1, "Rest": 1}, []
+        p = self.grouped(["Dear", "Wake", "Rest", "A", "B", "C", "D"], lambda before, c: 9000 if c == "Dear" and before[-2:] == ["Rest", "Wake"] else costs.get(c, 100))
+        with mock.patch.object(parts.Parts, "climbed", lambda *_: []):
+            p.groups(1e9, float("inf"), lambda _, forms: found.extend(forms), 1)
+        self.assertIn({"Dear", "Wake", "Rest"}, [{z["c"] for z in form[-1]["s"]} for form in found])
+
     def test_groups_allocates_real_climb_window_and_preserves_best_first_judge_order(self):
         import types
         sc = Schema({"component": "grp", "meters": [], "limits": {}, "prices": [], "calls": [
