@@ -9,7 +9,7 @@ from engine import CAP_MARGIN, COST_FIELDS, EXPENSIVE_PART_SHARE, NEGLIGIBLE_COS
 from loops import bound, deeper, split
 
 TRIES_PER_ASK, RERUN_CAP_FACTOR = 64, 5
-VISIT_DIVISOR, IDLE_VISITS, OPEN_MONEY_SHARE = 5, 20, 0.35
+VISIT_DIVISOR, IDLE_VISITS, OPEN_MONEY_SHARE, SMALL_COST_SHARE = 5, 20, 0.35, 0.1
 ALTERNATIVE_TARGETS, ALTERNATIVES_PER_TARGET, ALTERNATIVE_COST_SHARE = 8, 3, 0.5
 SEEN_VALUES, SAMPLED_VALUES, LONG_LISTS_DRAWN = 8, 2, 2
 MOVE_KEY_LENGTH, MOVE_PRIORS = 3, {"make": 0.5, "offer": 1, "top": 0.3, "front": 0.2, "before": 0.2, "both": 0.2, "all": 0.05, "next": 0.05}
@@ -688,7 +688,9 @@ class Combine:
                 turn = int(self.sums["turn"])
             r = random.Random(f"combine/{self.seed}/{turn}")
             self.e.journal.read()
-            found = {t: l for t, l in self.e.finds().items() if l[0].cost > NEGLIGIBLE_COST and l[0].at}
+            finds = self.e.finds()
+            least = min(NEGLIGIBLE_COST, SMALL_COST_SHARE * max((l[0].cost for l in finds.values()), default=0))
+            found = {t: l for t, l in finds.items() if l[0].cost > least and l[0].at}
             if not found:
                 return
             order = sorted(found, key=lambda t: found[t][0].spent)
