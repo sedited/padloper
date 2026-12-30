@@ -323,7 +323,7 @@ class Loops:
         self.slack = seconds / self.seconds
         self.aside, self.combs, self.pool, self.done, self.todo, self.lost, self.ways, self.old, self.hand, self.first, self.rest, self.failed, self.open = {}, {}, {}, {}, [], [], {}, {}, set(), None, [], set(), []
         self.sums, self.journal = Shared({"tried": 0, "steady": 0, "written": 0, "aside": 0, "second": 0, "given": 0, "busy": 0}), engine.journal
-        self.budget = Budget(engine, deadline=self.start + self.seconds, clock=self.now, phases=(*TIMED_WORK, "groups", "wake", "search", "prove", "restart", "polish", "shake", "measure"))
+        self.budget = Budget(engine, money, deadline=self.start + self.seconds, clock=self.now, phases=(*TIMED_WORK, "groups", "wake", "search", "prove", "restart", "polish", "shake", "measure"))
         self.journal.on.update({f.__name__: f for f in (self.plan, self.take, self.add, self.settle, self.note, self.comb_of, self.paid_for, self.fail)})
         self.lock, self.tell = self.journal.lock, self.journal.tell
         self.calls = [n for n in self.s.calls if n not in self.s.outside and not self.s.calls[n].get("auto") and n not in self.s.build]
