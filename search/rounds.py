@@ -77,7 +77,7 @@ class Component:
             return self.a.seed + done if any(d["what"] in ("find", "loop") for d in lines) else None
         if kind == "groups":
             learned = sum(d["what"] == "value" for d in lines)
-            return None if not self.schema.finish or any(d["what"] == "worker" and d.get("grouped") == learned for d in lines) else (self.a.seed + done, learned)
+            return None if not self.schema.finish or self.a.end - time.time() < SHORTEST_LOOPS_S or any(d["what"] == "worker" and d.get("grouped") == learned for d in lines) else (self.a.seed + done, learned)
         some = [d for d in lines if d["what"] == "later" or d["what"] == "find" and d.get("old")]
         return sorted(some, key=lambda d: -instructions(d) / max(1e9, d.get("price") or instructions(d))) or None
 
@@ -191,7 +191,7 @@ class Component:
 
     def groups(self, what, out):
         seed, learned = what
-        rows = self.call("loops", self.memory.path, "--groups", "--seconds", GROUPS_S, "--seed", seed, "--untimed", "--forget", out=out)
+        rows = self.call("loops", self.memory.path, "--groups", "--seconds", round(min(GROUPS_S, self.a.end - time.time())), "--seed", seed, "--untimed", "--forget", out=out)
         self.memory.change(lambda lines: next(d for d in lines if d["what"] == "worker").update(grouped=learned))
         return take.lines_of_loops(rows, f"groups {seed}")
 
@@ -496,6 +496,7 @@ def main():
         return
     folder, before, start = Path(f"{a.log}.jobs"), log[-1]["at"] if log else 0, time.time()
     folder.mkdir(parents=True, exist_ok=True)
+    a.end = start + 3600 * a.hours
     most, running, started = a.gb or FREE_MEMORY_SHARE * memory_left() / 1e9, {}, len(log)
     keys = {n: c.key[:KEY_PREFIX_LENGTH] for n, c in components.items()}
     room = most * min(1, a.jobs / a.processes)
@@ -552,7 +553,7 @@ def main():
     with ThreadPoolExecutor(a.processes) as pool:
         changed, told = True, False
         while True:
-            if changed and time.time() - start < 3600 * a.hours:
+            if changed and time.time() < a.end:
                 now = [*(r for r in log if not (r.get("failed") and r.get("short"))), *({"component": job.name, "kind": job.kind, "seconds": max(WAITING_TURN_S, job.seconds()), "score": 0} for job in running.values())]
                 ways = ways_now()
                 nothing_left = not ways
