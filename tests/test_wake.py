@@ -254,6 +254,31 @@ class WakeTest(unittest.TestCase):
         self.assertEqual(woken([]), set())
         self.assertEqual(woken([[put, put, {"c": "Use", "a": {}, "n": 1}]]), {("Use", 5000)})
 
+    def test_a_call_that_the_closing_call_did_not_come_to_is_not_awake(self):
+        sc = Schema({"component": "stack", "meters": [], "limits": {}, "calls": [
+            *({"name": n, "trigger": ["person"], "args": []} for n in ("Halt", "Lay", "Put", "Use")),
+            {"name": "End", "trigger": ["person"], "finish": True, "args": []},
+        ]})
+
+        def run(steps):
+            ran, refused, written = {}, False, [s["c"] for s in steps if s["c"] != "End" for _ in range(s.get("n", 1))]
+            for n in written:
+                ran[n] = 100
+                refused = n == "Use" and not {"Lay", "Put"} <= {*ran}
+                if n == "Halt" or refused:
+                    break
+            total = 1000 + sum(ran.values())
+            out = [{"calls": s.get("n", 1), "skipped": 0, "ins": 5, "sent": 1} for s in steps]
+            out[-1].update({"ins": total, **({"refused": 1} if refused else {})})
+            calls = {n: {"max": 5, "max_step": 0, "max_at": 0} for n in written} | {"End": {"max": total, "max_step": len(steps) - 1, "max_at": 0}}
+            return {"ok": True, "odd": 0, "spent": 100, "calls": calls, "steps": out, "whole": {"End": {"End": {"max": total, "max_step": len(steps) - 1, "max_at": 0, "with": {"End": 1000, **ran}}}}}
+
+        e = real_engine(sc, run, test=self)
+        ctl = engine.Budget(e, max_ins=None, phases=("wake",))
+        with ctl.phase("wake", ins=1e9):
+            forms = {w["call"]: [z["c"] for z in w["program"]["steps"]] for w in wake.wake(e, ctl)}
+        self.assertEqual(sorted(set(forms["Use"])), ["Lay", "Put", "Use"])
+
     def test_dag_non_zero_lo_and_multi_id_calls_avoid_self_cycles(self):
         sc = Schema({"component": "dag", "meters": [], "limits": {}, "calls": [
             {"name": "Add", "trigger": ["person"], "args": [
