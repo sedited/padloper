@@ -147,9 +147,7 @@ class BudgetTest(unittest.TestCase):
         jobs = [{"steps": [{"c": "Go", "a": {}}], "max_ins": int(2e10), "tries": [{"max_ins": int(5e9)} for _ in range(8)]}]
         got = p.tries(jobs)
         self.assertEqual(got, [{"ok": True}])
-        hold = 2 * 1e8 + engine.SHORT_RUN_CAP
-        self.assertEqual(caps[0], int(hold + engine.TRY_SLACK))
-        self.assertEqual(caps[1], int(2 * hold + engine.TRY_SLACK))
+        self.assertEqual(caps, [int(3e10 + engine.TRY_SLACK), int(2 * 1e8 + engine.SHORT_RUN_CAP + 3e10 + engine.TRY_SLACK)])
         self.assertEqual(seen_jobs[0][0]["max_ins"], int(2e10))
         self.assertEqual([t["max_ins"] for t in seen_jobs[0][0]["tries"]], [int(5e9)] * 8)
 

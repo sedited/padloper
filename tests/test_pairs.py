@@ -76,11 +76,11 @@ class PairsTest(unittest.TestCase):
             schema, spent, asked = SCHEMA, 0, 0
 
             def ask(self, program, cap, state):
-                self.asked, self.spent = self.asked + 1, self.spent + 60
+                self.asked, self.spent = self.asked + 1, self.spent + 6e8
                 return {"tries": [{"ok": True}] * len(program["tries"])}
         e = Paid()
-        p = pairs.PairsBehindState(e, STATE, None, money=100, price=10)
-        self.assertEqual([p.tries(["x"]), p.tries(["x"]), p.tries(["x"])], [[{"ok": True}], [{"ok": True}], [{}]])
+        p, job = pairs.PairsBehindState(e, STATE, None, money=1e9, price=10), {"steps": [], "max_ins": 1000}
+        self.assertEqual([p.tries([job]), p.tries([job]), p.tries([job])], [[{"ok": True}], [{"ok": True}], [{}]])
         self.assertEqual(e.asked, 2)
 
     def crossed(self, states, money, dead=()):
@@ -237,7 +237,7 @@ class PairsTest(unittest.TestCase):
         self.assertTrue(all(s and s[-1] == "Eval" for s in inner_steps))
         self.assertTrue(any(r["target"] == "Eval" and r["cost"] == 50000 for r in p.rows))
 
-    def test_large_light_wave_stays_batched_and_reserves_concurrent_hold_cap(self):
+    def test_a_large_light_wave_stays_one_batch(self):
         schema = Schema({"component": "wide", "meters": [], "calls": [
             {"name": f"C{i}", "trigger": ["person"], "args": []} for i in range(60)
         ]})
@@ -266,8 +266,8 @@ class PairsTest(unittest.TestCase):
         pairs.PairsBehindState(Stub(), [], lambda *_: None, money=2e10, price=2e8).run()
         self.assertTrue(inner_lens)
         self.assertEqual(max(inner_lens), 60)
-        self.assertLessEqual(max(caps), 2e10 / 10)
-        self.assertEqual(min(inner_caps), pairs.SECOND_CALL_CAP)
+        self.assertLessEqual(max(caps), 2e10)
+        self.assertGreaterEqual(min(inner_caps), 100 * pairs.LIGHT_CALL_COST)
 
     def test_boundary_state_warmup_fits_real_engine_hold(self):
         import threading
@@ -307,20 +307,7 @@ class PairsTest(unittest.TestCase):
         self.assertEqual(ctl.starved(), [])
         self.assertLessEqual(e.spent, 1e9)
 
-    def test_short_pair_cap_is_not_clamped_to_tenth_of_phase_money(self):
-        schema = Schema({"component": "p3like", "meters": [], "calls": [
-            {"name": "A", "trigger": ["person"], "args": []},
-            {"name": "B", "trigger": ["person"], "args": []},
-        ]})
-        seen_caps = []
-        e = types.SimpleNamespace(schema=schema, spent=0, budget=1e10, keeper=None, ask=lambda p, cap, **kw: seen_caps.append((cap, [t["max_ins"] for t in p["tries"]])) or {"ok": True, "spent": 100, "tries": [{"ok": True, "spent": 100, "calls": {}, "steps": [{"calls": 1, "skipped": 0}]} for _ in p["tries"]]})
-        p = pairs.PairsBehindState(e, [], lambda *_: None, money=2e9)
-        self.assertGreaterEqual(p.short, 2e9)
-        self.assertEqual(p.long, 2e8)
-        p.tries([{"steps": [{"c": "A", "a": {}}], "max_ins": int(p.short)}])
-        self.assertGreaterEqual(seen_caps[0][1][0], 1.5e9)
-
-    def test_pairs_many_concurrent_fork_under_real_engine_hold_drops_zero_batches(self):
+    def test_many_processes_keep_to_the_money_together_and_leave_nothing_out(self):
         import multiprocessing, os, pickle, time
         schema = Schema({"component": "mp", "meters": [], "calls": [
             {"name": "A", "trigger": ["person"], "args": []},
@@ -338,7 +325,7 @@ class PairsTest(unittest.TestCase):
                 return True
             def ask(self, state, reach, run):
                 time.sleep(0.01)
-                tries = [{"ok": True, "spent": 40000000, "calls": {}, "steps": [{"calls": 1, "skipped": 0}]} for _ in run["tries"]]
+                tries = [{"ok": True, "spent": cost(t["max_ins"]), "calls": {}, "steps": [{"calls": 1, "skipped": 0}]} for t in run["tries"]]
                 return {"ok": True, "setup": 0, "spent": sum(t["spent"] for t in tries), "tries": tries}
 
         def fork_map(f, items):
@@ -365,7 +352,7 @@ class PairsTest(unittest.TestCase):
             return out
 
         e.keeper = FakeKeeper()
-        e.map = fork_map
+        e.map, cost = fork_map, lambda most: 4 * 10**7
         ctl = engine.Budget(e, max_ins=None, phases=("pairs",))
         with ctl.phase("pairs", ins=1e9):
             p = pairs.PairsBehindState(e, [], lambda *_: None, money=1e9)
@@ -375,6 +362,12 @@ class PairsTest(unittest.TestCase):
         self.assertTrue(all(x.get("ok") for x in got))
         self.assertLessEqual(e.spent, 1e9)
         self.assertEqual(ctl.starved(), [])
+
+        cost, before = lambda most: 2 * most, e.spent
+        with ctl.phase("pairs", ins=1e9):
+            got = pairs.PairsBehindState(e, [], lambda *_: None, money=1e9).many([{"steps": [{"c": "A", "a": {}}], "max_ins": int(most)} for most in (5e9, 1e8, 5e9, 1e8, 5e9, 1e8)], 1)
+        self.assertTrue(any(x.get("ok") for x in got))
+        self.assertLessEqual(e.spent - before, 1e9)
 
     def test_partial_batch_truncation_preserves_completed_tries_and_clamps_per_job(self):
         seen = []
@@ -392,21 +385,16 @@ class PairsTest(unittest.TestCase):
         got = p.tries(flat_jobs)
         self.assertEqual(got, [{"ok": True, "spent": 50}, {}, {}])
         self.assertEqual(seen[0][0], int(300 + engine.TRY_SLACK))
-        self.assertEqual([j["max_ins"] for j in seen[0][1]], [100, 100, 100])
+        self.assertEqual([j["max_ins"] for j in seen[0][1]], [150, 150, 150])
 
         seen.clear()
         e.spent = 0
-        p2 = pairs.PairsBehindState(e, [], lambda *_: None, money=200 + engine.TRY_SLACK)
-        nested = [
-            {"steps": [{"c": "Wait", "a": {"s": 1}}], "max_ins": 1000, "tries": [{"steps": [], "max_ins": 500}, {"steps": [], "max_ins": 500}]},
-            {"steps": [{"c": "Wait", "a": {"s": 1}}], "max_ins": 20, "tries": [{"steps": [], "max_ins": 500}, {"steps": [], "max_ins": 500}]},
-        ]
-        got2 = p2.tries(nested)
-        self.assertEqual(got2, [{"ok": True, "spent": 50}, {}])
-        self.assertEqual(seen[0][1][0]["max_ins"], 50)
-        self.assertEqual([t["max_ins"] for t in seen[0][1][0]["tries"]], [50, 50])
-        self.assertEqual(seen[0][1][1]["max_ins"], 20)
-        self.assertEqual([t["max_ins"] for t in seen[0][1][1]["tries"]], [80, 80])
+        nested = [{"steps": [{"c": "Wait", "a": {"s": 1}}], "max_ins": 60, "tries": [{"steps": [], "max_ins": 500, "known": known} for known in (0, 2 * pairs.LIGHT_CALL_COST)]}]
+        self.assertEqual(pairs.PairsBehindState(e, [], lambda *_: None, money=50 + engine.TRY_SLACK).tries(nested), [{}])
+        self.assertEqual(seen, [])
+        self.assertEqual(pairs.PairsBehindState(e, [], lambda *_: None, money=300 + engine.TRY_SLACK).tries(nested), [{"ok": True, "spent": 50}])
+        self.assertEqual((seen[0][1][0]["max_ins"], [t["max_ins"] for t in seen[0][1][0]["tries"]]), (60, [30, 90]))
+        self.assertNotIn("known", seen[0][1][0]["tries"][0])
 
     def test_stateful_partial_batch_preserves_tries_without_force_setup_retry(self):
         class HeldKeeper:

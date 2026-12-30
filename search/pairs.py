@@ -20,6 +20,9 @@ FIRST_CALL_CAP, SECOND_CALL_CAP, LIGHT_CALL_COST = 2e10, 5e9, 1e7
 EXPENSIVE_PAIRS_BUDGET, CONFIRM_BUDGET = 2e11, 1e11
 FIRST_CALLS_SHARE, LIGHT_PAIRS_SHARE, RUNNING_FORMS_SHARE = 0.35, 0.45, 0.05
 LEAST_RISE, LEAST_RISE_SHARE, TABLE_ROWS = 1000, 0.01, 60
+# a run may spend as much again beside the measured calls
+BESIDE_FACTOR = 2
+LOOKS_IN_MONEY = 20
 REPEATS, PAIRS_PER_ASK, CALLS_PER_ASK = 16, 4, 8
 FREE_NUMBERS, SECOND_CALL_OFFSET, COUNTED_NUMBERS = 200, 100, 1 << 21
 
@@ -334,6 +337,19 @@ def affordable(items, price, money):
     return out, money
 
 
+def most_spent(job):
+    if "tries" not in job:
+        return BESIDE_FACTOR * job["max_ins"]
+    return job["max_ins"] + sum(t.get("known", 0) for t in job["tries"]) + BESIDE_FACTOR * max(t["max_ins"] for t in job["tries"])
+
+
+def within(job, room):
+    if "tries" not in job:
+        return {**job, "max_ins": max(1, int(min(job["max_ins"], room / BESIDE_FACTOR)))}
+    left, parts = math.inf if most_spent(job) <= room else (room - job["max_ins"]) / BESIDE_FACTOR, [t.get("known", 0) + LIGHT_CALL_COST for t in job["tries"]]
+    return {**job, "tries": [{**{k: v for k, v in t.items() if k != "known"}, "max_ins": max(1, int(min(t["max_ins"], left * part / sum(parts))))} for t, part in zip(job["tries"], parts)]}
+
+
 class PairsBehindState:
     def __init__(self, engine, steps, log, found=(), since=None, money=math.inf, price=None, include_pairs=True):
         self.since, self.end, self.stop, self.include_pairs = since, engine.spent + money, engine.spent + money, include_pairs
@@ -358,12 +374,6 @@ class PairsBehindState:
             return min(need, max(1, left - 2 * TRY_SLACK)) if self.end < math.inf else need
         return min(max(self.e.budget / LARGEST_BATCH_DIVISOR, slack), self.e.budget, max(1, left - 2 * TRY_SLACK) if self.end < math.inf else 1e12, 1e12)
 
-    def _hold_cap(self, room):
-        if self.end == math.inf:
-            return math.inf
-        share = room if self.workers == 1 else max(TRY_SLACK, room / (2 * self.workers) - TRY_SLACK)
-        return min(2 * self.setup_price + SHORT_RUN_CAP, share)
-
     def _room(self):
         if self.end == math.inf:
             return math.inf
@@ -382,34 +392,16 @@ class PairsBehindState:
         state = named(self.steps)
         keeper = getattr(self.e, "keeper", None)
         setup = 0 if not self.steps or (not force_setup and keeper and keeper.has(state)) else self._reach_cap()
-        need = sum((j.get("max_ins", 0) + sum(t.get("max_ins", 0) for t in j.get("tries", ()))) if isinstance(j, dict) else 0 for j in jobs)
         budget = getattr(self.e, "budget", None)
         kw = {"limit": min(1.0, self.end / budget)} if self.end < math.inf and budget else {}
-        prev_cap = math.inf
         while True:
             room = self._room()
-            if self.e.spent >= self.stop or (self.end < math.inf and room <= 0):
+            avail = room - setup - TRY_SLACK
+            if self.e.spent >= self.stop or avail < max([1, *(j["max_ins"] for j in jobs if "tries" in j)]):
                 return [{} for _ in jobs]
-            avail = room - setup - TRY_SLACK if self.end < math.inf else math.inf
-            if self.end < math.inf and need > 0 and avail < 1:
-                return [{} for _ in jobs]
-            cur_jobs = jobs
-            if self.end < math.inf and need > 0 and setup + need + TRY_SLACK > room:
-                flat = not any(isinstance(j, dict) and "tries" in j for j in jobs)
-                top = max(1, int(avail // max(1, len(jobs))))
-                cur_jobs = []
-                for j in jobs:
-                    if not isinstance(j, dict):
-                        cur_jobs.append(j)
-                    elif "tries" in j:
-                        j_max = j.get("max_ins", 0)
-                        outer = min(j_max, max(1, top // 2)) if j_max >= top else min(j_max, max(1, top - 1))
-                        sub = max(1, top - outer)
-                        cur_jobs.append({**j, "max_ins": outer, "tries": [{**t, "max_ins": min(t.get("max_ins", 0), sub)} for t in j["tries"]]})
-                    else:
-                        cur_jobs.append({**j, "max_ins": min(j.get("max_ins", 0), top if flat else int(avail))})
-            cap = setup + need + TRY_SLACK if self.end == math.inf else int(min(room, setup + (min(self._hold_cap(room), need) if need > 0 else 0) + TRY_SLACK))
-            a = self.e.ask({"steps": self.steps, "digest": "none", "only": only, "tries": cur_jobs}, cap, state=state, **kw)
+            some = [within(j, avail) for j in jobs]
+            cap = int(min(room, setup + max(map(most_spent, jobs), default=0) + TRY_SLACK))
+            a = self.e.ask({"steps": self.steps, "digest": "none", "only": only, "tries": some}, cap, state=state, **kw)
             if a is not None:
                 if a.get("stopped") and not a.get("tries") and not setup and self.steps:
                     return self.tries(jobs, only, force_setup=True)
@@ -417,10 +409,8 @@ class PairsBehindState:
                     self.setup_price = max(self.setup_price, a["setup"])
                 got = a.get("tries")
                 return (list(got) + [{}] * len(jobs))[:len(jobs)] if isinstance(got, list) else [{} for _ in jobs]
-            rem = self._room()
-            if self.end == math.inf or rem <= setup + TRY_SLACK or cap <= rem or cap >= prev_cap:
+            if cap <= self._room():
                 return [{} for _ in jobs]
-            prev_cap = cap
 
     def many(self, jobs, each):
         parts = [jobs[i:i + each] for i in range(0, len(jobs), each)]
@@ -438,7 +428,12 @@ class PairsBehindState:
         second = [f for simple in (True, False) for f in in_turns([f for f in second if f.simple == simple], lambda f: f.call)]
         few = self.end < math.inf
         self.stop = self.e.spent + (1.0 if not self.include_pairs else FIRST_CALLS_SHARE) * (self.end - self.e.spent) if few else self.end
-        alone = self.many([ask(f.steps, self.short) for f in second], 1 if few else CALLS_PER_ASK)
+        look = min(self.short, max(TRY_SLACK, (self.stop - self.e.spent) / max(LOOKS_IN_MONEY, BESIDE_FACTOR * self.workers))) if few else self.short
+        alone = self.many([ask(f.steps, look) for f in second], 1 if few else CALLS_PER_ASK)
+        cut = [i for i, a in enumerate(alone) if a.get("stopped")] if look < self.short else []
+        each = min(self.short, (self.stop - self.e.spent) / BESIDE_FACTOR / max(1, min(len(cut), self.workers)))
+        for i, a in zip(cut, self.many([ask(second[i].steps, each) for i in cut], 1) if each > look else ()):
+            alone[i] = a if a.get("ok") else alone[i]
         self.alone = [last_call_of(a, f, self.inner) for f, a in zip(second, alone)]
         ran = {i for i, (f, a) in enumerate(zip(second, alone)) if step_ran(a, len(f.make))}
         self.ran = len(ran)
@@ -470,7 +465,7 @@ class PairsBehindState:
         guess = {text(steps): a.get("spent", 0) * sum(map(count, steps)) / sum(map(count, f.steps)) for (f, _, _), a in zip(before, got) if a.get("ok") for _, steps in ways_to_repeat(self.s, self.state, f)}
         again = [(f, word, steps) for f, _, _ in before for word, steps in ways_to_repeat(self.s, self.state, f) if not few and word == f"{REPEATS} times" or guess.get(text(steps), math.inf) <= COST_GUESS_MARGIN * self.long / (REPEATS if few and word != f"{REPEATS} times" else 1)]
         again, _ = affordable(in_turns(again, lambda x: (x[0].call, x[1])), lambda x: guess.get(text(x[2]), 0), money)
-        got += self.many([ask(steps, self.long) for _, _, steps in again], PAIRS_PER_ASK)
+        got += self.many([ask(steps, min(self.long, REPEATS * guess.get(text(steps), math.inf) + SHORT_RUN_CAP)) for _, _, steps in again], PAIRS_PER_ASK)
         before += again
         self.paid("every call alone")
         once = {f.name: last_call_of(a, f, self.inner) for (f, word, _), a in zip(before, got) if word == "once"}
@@ -500,7 +495,8 @@ class PairsBehindState:
             each = [[*((second[i], self.alone[i], i) for i in some[text(steps)]), *((g, x, None) for g, x in forms_that_use_what(f, word) if expensive is not None and (x[3] > LIGHT_CALL_COST) == expensive and simple in (None, g.simple))] for f, word, steps in live]
             for wave in itertools.zip_longest(*(in_parts(l, self.price[text(steps)]) if few else [l] for (_, _, steps), l in zip(live, each))):
                 turns, _ = affordable([(x, l) for x, l in zip(live, wave) if l], lambda t: self.price[text(t[0][2])] + sum(x[3] + more[t[0][0].name] for _, x, _ in t[1]), self.stop - self.e.spent)
-                jobs = [ask(steps, min(COST_MARGIN * FIRST_CALL_CAP, COST_MARGIN * max(self.price[text(steps)], TRY_SLACK) + TRY_SLACK) if few else COST_MARGIN * FIRST_CALL_CAP, [ask(g.steps, self.short) for g, _, _ in l]) for (_, _, steps), l in turns]
+                light_cap = min(self.short, max(SHORT_RUN_CAP, (self.end - self.e.spent) / BESIDE_FACTOR ** 2 / self.workers))
+                jobs = [ask(steps, min(COST_MARGIN * FIRST_CALL_CAP, COST_MARGIN * max(self.price[text(steps)], TRY_SLACK) + TRY_SLACK) if few else COST_MARGIN * FIRST_CALL_CAP, [{"known": x[3], **ask(g.steps, light_cap if x[3] <= LIGHT_CALL_COST else self.short)} for g, x, _ in l]) for (_, _, steps), l in turns]
                 for ((f, word, steps), l), a in zip(turns, self.many(jobs, 1 if few else PAIRS_PER_ASK)):
                     raised, dearer = {}, 0
                     for (g, x, i), b in zip(l, a.get("tries", ())):
