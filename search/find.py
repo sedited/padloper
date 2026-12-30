@@ -42,7 +42,7 @@ REPEATING_WAYS = ("each", "group", "many")
 SEARCH_PHASES = "begin", "alone", "changes", "levels", "combine"
 # when money for confirming was taken out of this share, one expensive call was found in 11 of 18 runs, without that in 22 of 22
 SEARCH_SHARE = 0.9
-CHANGE_SHARE, BEGIN_SHARE, PAIRS_SHARE, PLAIN_SHARE, SETTING_SHARE = 0.15, 0.04, 0.2, 0.15, 0.1
+CHANGE_SHARE, BEGIN_SHARE, EXPLORE_SHARE, PAIRS_SHARE, PLAIN_SHARE, SETTING_SHARE = 0.11, 0.04, 0.04, 0.2, 0.15, 0.1
 COMBINE_SHARE, CLOSING_SHARE, CONFIRM_SHARE, LATE_SHARE, SLOWEST_SHARE = 0.13, 0.2, 0.1, 0.05, 0.1
 REPAIR_SHARE, SHORTEN_SHARE, LONGER_SHARE, LONGER_FINDS, LABEL_SHARE, BESIDE_SHARE = 0.04, 0.03, 0.06, 3, 0.2, 0.1
 # chosen: a third goes on, and as all levels get the same money each survivor has three times more
@@ -345,9 +345,7 @@ class Search:
                 a = self.e.ask(prog, cap)
                 if a and a.get("ok"):
                     for key, _, f in self.e.extract_finds(prog, a, a.get("setup", a["spent"])):
-                        kept = [x for x in aside.get(key, ()) if x.text != f.text or x.cost >= f.cost]
-                        if not any(x.text == f.text for x in kept):
-                            aside[key] = self.e.kept([*kept, f])
+                        self.e.keep(key, f, aside)
         woken_spent = (self.e.spent - start) / max(1.0, self.e.budget)
         own = [f for f in given if Path(f).suffix == ".jsonl" and Path(f).stem == self.s.raw["component"]]
         given = [f for f in given if f not in own]
@@ -1472,15 +1470,19 @@ def find(folder, seed, budget, jobs, log, groups=False, save=lambda best: None, 
 def search(folder, seed, budget, jobs, log, groups=False, save=lambda best: None, given=(), label=False, leave=(), crossing=PAIRS_SHARE, timed=True, compared=False, setting=()):
     e = Engine(folder, budget, jobs, log, setting)
     e.known = known_costs(known_finds(bool(setting)))
-    ctl = Budget(e, max_ins=None, phases=("search", "begin", "fill", "pairs", "alone", "carry", "levels", "combine", "finish", "improve", "slowest", "label", "measure", "waiting"))
+    ctl = Budget(e, max_ins=None, phases=("search", "begin", "explore", "fill", "pairs", "alone", "carry", "levels", "combine", "finish", "improve", "slowest", "label", "measure", "waiting"))
     try:
         with ctl.phase("search", ins=budget):
             e.check_seeds()
             near = Combine(e, seed)
             initial_forms, initial_finds = [], {}
             if "begin" not in leave:
-                with ctl.phase("begin", ins=BEGIN_SHARE * budget):
-                    initial_forms, initial_finds = shapes.explore(e, BEGIN_SHARE * budget, seed, log)
+                with ctl.phase("begin"):
+                    begun = near.begin(BEGIN_SHARE * budget)
+                with ctl.phase("explore", ins=EXPLORE_SHARE * budget):
+                    initial_forms, initial_finds = shapes.explore(e, EXPLORE_SHARE * budget, seed, log)
+                for call, f in ((call, f) for call, l in begun.items() for f in l):
+                    e.keep(call, f, initial_finds)
             s = Search(e, seed, groups, save, leave, compared)
             with ctl.phase("fill"):
                 s.prepare()

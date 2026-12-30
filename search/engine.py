@@ -855,10 +855,11 @@ class Engine:
         if kind not in self.seen or new.cost > self.seen[kind].cost:
             self.seen[kind] = new
 
-    def keep(self, call, new):
-        l = [t for t in self.best.get(call, ()) if t.text != new.text or t.cost >= new.cost]
+    def keep(self, call, new, into=None):
+        into = self.best if into is None else into
+        l = [t for t in into.get(call, ()) if t.text != new.text or t.cost >= new.cost]
         if not any(t.text == new.text for t in l):
-            self.best[call] = self.kept([*l, new])
+            into[call] = self.kept([*l, new])
 
     def child(self, f, n, to, at):
         good, slot = False, self.slots[at]
