@@ -197,7 +197,7 @@ def nearby_lists(a, old):
     return [pattern(b + first * step, n, half, step) for first in ({0, size - half} if size > 1 else ())] + [pattern(b, longer, size, step) for longer in {min(a["max_len"], 4 * n), a["max_len"]} - {n}]
 
 
-def later(a, setting):
+def after_setting(a, setting):
     if not setting or "calls" not in a:
         return a
     n, own = len(setting), set().union(*map(names, setting))
@@ -730,7 +730,7 @@ class Engine:
                 if got is None:
                     self.renew(exe)
                     break
-                answers = [later(json.loads(line), self.setting) for line in got]
+                answers = [after_setting(json.loads(line), self.setting) for line in got]
                 return {"ok": True, "spent": sum(a["spent"] for a in answers), "group": answers} if group else answers[0]
             except (OSError, ValueError):
                 if p := self.workers.get(exe):
@@ -777,7 +777,7 @@ class Engine:
         try:
             if state:
                 reach = {k: v for k, v in program.items() if k != "tries"} | {"only": ANSWER_FIELDS}
-                a = later(self.keeper.ask(state, self.behind(reach), {"only": program["only"], "steps": [], "tries": program["tries"]}), self.setting)
+                a = after_setting(self.keeper.ask(state, self.behind(reach), {"only": program["only"], "steps": [], "tries": program["tries"]}), self.setting)
             else:
                 a = self._send(exe, program)
         finally:

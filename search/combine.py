@@ -6,7 +6,7 @@ import math
 import random
 
 from engine import CAP_MARGIN, COST_FIELDS, EXPENSIVE_PART_SHARE, NEGLIGIBLE_COST, PART_SEPARATOR, SLIGHTLY_MORE, TRY_SLACK, Shared, caller, is_plain_list, most_expensive, named, nearby_lists
-from steps import bound, bounds, count, counts, deeper, is_object, names, split, until
+from steps import bound, bounds, count, counts, deeper, default_step, is_object, names, split, until
 
 TRIES_PER_ASK, RERUN_CAP_FACTOR = 64, 5
 VISIT_DIVISOR, IDLE_VISITS, OPEN_MONEY_SHARE, SMALL_COST_SHARE = 5, 20, 0.35, 0.1
@@ -20,16 +20,6 @@ MAKER_SHARE, LEAST_MAKER_SHARE, MAKER_VISITS, IDLE_TUNINGS = 0.3, 0.03, 3, 2
 TOGETHER_STEPS, TOGETHER_REPEATS, TOGETHER_DRAWS = 8, tuple(4 ** k for k in range(1, 8)), 6
 GROUP_SIZES, GROUP_ROUNDS, GROUPS_PER_ASK, FIRST_GROUPS, GROUPS_GROWN, GROUPS_KEPT, NEAR_SHARE, GROUP_ASKS, LARGEST_GROUP = (2, 3, 4), (4, 16), 64, 4, 3, 12, 0.5, 8, 1 << 20
 VISIT_PRIORS, UNPROVED_SHARE, UNPROVED_LOOKS = {"group": 0.05, "visit": 0.1}, 0.1, 4
-
-
-def default_step(schema, call):
-    at, step = collections.Counter(), {"c": call, "a": {}, "n": 1}
-    for a in schema.calls[call]["args"]:
-        lo, hi = bounds(a)
-        step["a"][a["name"]] = [] if a["kind"] == "list" else min(hi, lo + at[a["of"]]) if a["kind"] == "id" else lo
-        if a["kind"] == "id":
-            at[a["of"]] += 1
-    return step
 
 
 def leaves(step):

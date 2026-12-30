@@ -8,7 +8,7 @@ import random
 
 import wake
 from engine import COST_FIELDS, in_turns
-from steps import bounds, deeper, finished, names, text
+from steps import bounds, deeper, default_step, finished, names, text
 
 PART_FIELDS = [*COST_FIELDS, "sent"]
 REPEAT_COUNTS, ROUGH_REPEATS, MIDDLE_REPEATS, RATE_REPEATS = (1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 128, 256), 64, 1024, 3
@@ -273,7 +273,7 @@ class Parts:
             return
         clear = ends[max(got)[1]]
         base += clear
-        setups = wake.unlike([*f[:-1], wake.default_step(self.s, f[-1]["c"])] for f in in_turns(seeds, lambda f: f[-1]["c"])[:BEAM_WIDTH * 2] if f)
+        setups = wake.unlike([*f[:-1], default_step(self.s, f[-1]["c"], filled=True)] for f in in_turns(seeds, lambda f: f[-1]["c"])[:BEAM_WIDTH * 2] if f)
         tries = []
         for setup in setups:
             if self.budget.exhausted():

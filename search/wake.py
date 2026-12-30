@@ -15,7 +15,7 @@ sys.path.insert(0, str(HERE))
 import take
 from engine import COST_FIELDS, DEFAULT_BUDGET, TRY_SLACK, Budget, Engine, caller, in_turns
 from project import place
-from steps import bounds, finished, flat, is_object, maker_shapes, names, nodes, text, wait_steps
+from steps import bounds, default_step, finished, flat, is_object, maker_shapes, names, nodes, text, wait_steps
 
 WAKE_TRY_CAP, WAKE_PER_ASK = 1e9, 16
 LONGEST_FORM, WRITTEN_OUT_STEPS = 40, 24
@@ -87,26 +87,6 @@ def run_tries(engine, budget, step_lists, fields, max_try_cap, group, each=1):
     return out
 
 
-def default_step(schema, call, override=None):
-    seen, args = collections.Counter(), {}
-    id_kinds = {a["of"] for a in schema.calls[call]["args"] if a["kind"] == "id"}
-    for a in schema.calls[call]["args"]:
-        lo, hi = bounds(a)
-        if a["kind"] == "id":
-            v = min(hi, lo + seen[a["of"]])
-            seen[a["of"]] += 1
-            args[a["name"]] = v
-        elif is_object(a):
-            args[a["name"]] = [] if a["of"] in id_kinds else [lo]
-        elif a["kind"] == "list":
-            args[a["name"]] = [lo]
-        else:
-            args[a["name"]] = lo
-    if override:
-        args.update(override)
-    return {"c": call, "a": args, "n": 1}
-
-
 class Waker:
     def __init__(self, engine, budget):
         self.e, self.s, self.budget = engine, engine.schema, budget
@@ -114,9 +94,9 @@ class Waker:
         self.calls = sorted(n for n, c in self.s.calls.items() if n not in self.s.outside and n not in self.s.build and n not in self.s.settings and not c.get("auto") and n not in self.finish_names)
         self.maker = {self.s.calls[b]["args"][0]["of"]: b for b in reversed(self.s.build)}
         self.base_maker = {b: args for b, args in reversed(maker_shapes(self.s))}
-        self.single = [default_step(self.s, n, ch) for n in self.calls for ch in ({}, *({a["name"]: k} for a in self.s.calls[n]["args"] if a.get("options") and a["kind"] != "list" for k in range(1, len(a["options"]))))]
+        self.single = [default_step(self.s, n, ch, True) for n in self.calls for ch in ({}, *({a["name"]: k} for a in self.s.calls[n]["args"] if a.get("options") and a["kind"] != "list" for k in range(1, len(a["options"]))))]
         self.waits = [{**z, "n": 1} for z in wait_steps(self.s)]
-        self.highs = [default_step(self.s, n, {a["name"]: a["hi"]}) for n in self.calls for a in self.s.calls[n]["args"] if a["kind"] == "int" and not a.get("options") and a["hi"] > a["lo"]]
+        self.highs = [default_step(self.s, n, {a["name"]: a["hi"]}, True) for n in self.calls for a in self.s.calls[n]["args"] if a["kind"] == "int" and not a.get("options") and a["hi"] > a["lo"]]
         self.prefixes = unlike([*self.waits, *self.single, *self.highs])
 
     def _build_obj(self, of, num, made, building=()):
@@ -222,7 +202,7 @@ class Waker:
         n = step.get("n", 1)
         if type(n) is not int or n < 1:
             return None
-        base = default_step(self.s, c)["a"]
+        base = default_step(self.s, c, filled=True)["a"]
         raw = step.get("a", {})
         if not isinstance(raw, dict):
             return None
@@ -343,7 +323,7 @@ class Waker:
             *in_turns(cov, lambda x: x["c"]),
             *in_turns([x for x in self.prefixes if x["c"] != call], lambda x: x["c"]),
         ])
-        z = default_step(self.s, call)
+        z = default_step(self.s, call, filled=True)
         return [[x, z] for x in ranked[:MATCHED_FORMS]]
 
     def _init_states(self, forms):
@@ -485,7 +465,7 @@ def main():
         with ctl.phase("wake", ins=a.budget):
             woken = wake(e, ctl, programs, known=known, covered=covered, awake=awake)
         print(ctl.summary())
-        Path(a.out).write_text(json.dumps({"component": e.schema.raw["component"], "woken": woken}))
+        Path(a.out).write_text(json.dumps({"component": e.schema.raw["component"], "seed": 0, "woken": woken}))
     finally:
         e.close()
 

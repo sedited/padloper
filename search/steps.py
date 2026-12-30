@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import collections
 import copy
 import json
 
@@ -246,6 +247,21 @@ def maker_shapes(schema):
             elif not is_object(a) and a["hi"] > a["lo"]:
                 out.append((b, {**base, n: a["hi"]}))
     return out
+
+
+def default_step(schema, call, change=(), filled=False):
+    seen, args = collections.Counter(), {}
+    kinds = {a["of"] for a in schema.calls[call]["args"] if a["kind"] == "id"}
+    for a in schema.calls[call]["args"]:
+        lo, hi = bounds(a)
+        if a["kind"] == "id":
+            args[a["name"]] = min(hi, lo + seen[a["of"]])
+            seen[a["of"]] += 1
+        elif a["kind"] == "list":
+            args[a["name"]] = [lo] if filled and not (is_object(a) and a["of"] in kinds) else []
+        else:
+            args[a["name"]] = lo
+    return {"c": call, "a": {**args, **dict(change)}, "n": 1}
 
 
 def probes(schema, build=False):

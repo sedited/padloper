@@ -14,6 +14,7 @@ import engine
 import find
 import loops
 import recipes
+import steps
 import take
 import wake
 
@@ -234,8 +235,8 @@ class WakeTest(unittest.TestCase):
                 {"name": "v", "kind": "id", "of": "node", "lo": 5, "hi": 99},
             ]},
         ]})
-        add = wake.default_step(sc, "Add")
-        link = wake.default_step(sc, "Link")
+        add = steps.default_step(sc, "Add", filled=True)
+        link = steps.default_step(sc, "Link", filled=True)
         self.assertEqual(add["a"], {"x": 5, "parents": []})
         self.assertEqual(link["a"], {"u": 5, "v": 6})
 
@@ -494,7 +495,7 @@ class WakeTest(unittest.TestCase):
                  mock.patch.object(sys, "argv", ["wake", "cli", str(mem), str(res_json), "--adapter", d, "--budget", "1e9", "--jobs", "1", "--out", str(out_path)]):
                 wake.main()
             self.assertEqual(e.asks, 0)
-            self.assertEqual(json.loads(out_path.read_text()), {"component": "cli", "woken": []})
+            self.assertEqual(json.loads(out_path.read_text()), {"component": "cli", "seed": 0, "woken": []})
             e2 = real_engine(sc, run, test=self)
             e2.close = lambda: None
             with mock.patch.object(wake, "Engine", lambda *a, **k: e2), \
