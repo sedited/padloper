@@ -82,7 +82,7 @@ class Component:
         return {"forms": self.forms, "search": self.search, "carry": self.carry, "pairs": self.crossing, "waiting": self.waiting, "loops": self.loops, "compared": self.compared, "without": self.without}[kind](what, out)
 
     def call(self, program, *more, out):
-        command = [sys.executable, "-B", str(HERE / f"{program}.py"), self.name, *map(str, more), "--adapter", str(self.folder), "--jobs", str(self.jobs), "--out", f"{out}.json"]
+        command = [sys.executable, "-B", str(HERE / f"{program}.py"), self.name, *map(str, more), *["--places"] * (program == "find"), "--adapter", str(self.folder), "--jobs", str(self.jobs), "--out", f"{out}.json"]
         with open(f"{out}.log", "w") as log, subprocess.Popen(command, stdout=log, stderr=log, env={**os.environ, "PADLOPER_JOB_ROOM": str(int(self.room * 1e9) >> 20), "PADLOPER_LEARNED": json.dumps(self.memory.learned())}) as self.process:
             try:
                 self.process.wait(JOB_LIMIT_S)
@@ -196,12 +196,12 @@ class Component:
         self.memory.change(lambda lines: [(d.update(cost=again[d["n"]]), d.pop("old", None)) for d in lines if d.get("n") in again])
         return new
 
-    def causes(self, gains):
-        known = [d["places"] for d in self.memory.of("find") if d.get("places")]
-        rows = [line for what, _, before, now, line in gains if what == "find" and now >= self.least > (before or 0)]
+    def causes(self, gains, known):
+        rows = [line for what, _, before, now, line in gains if what == "find" and now >= self.least and (line.get("places") or self.least > (before or 0))]
         programs, exe = collections.defaultdict(list), self.folder / "worker_full"
         for d in rows if exe.exists() else ():
-            programs[json.dumps(d["program"]["steps"])].append(d)
+            if not d.get("places"):
+                programs[json.dumps(d["program"]["steps"])].append(d)
 
         def one(text):
             steps, lines = json.loads(text), programs[text]
@@ -212,6 +212,7 @@ class Component:
         with ThreadPoolExecutor(max(1, self.jobs // 4)) as pool:
             found = dict(x for l in pool.map(one, programs) for x in l)
         self.memory.change(lambda lines: [d.update(places=found[d["n"]]) for d in lines if d.get("n") in found])
+        found |= {d["n"]: d["places"] for d in rows if d.get("places")}
         new = [c[0] for c in places.causes([(d["cost"], found[d["n"]], d) for d in rows if d["n"] in found])]
         return [(d, where) for _, where, d in new if all(places.common(where, x) < places.SAME_CAUSE_SHARE for x in known)]
 
@@ -222,9 +223,11 @@ class Component:
 
     def whole(self):
         try:
-            gains = self.add(self.run(self.kind, self.what, self.out), self.left)
+            found = self.run(self.kind, self.what, self.out)
+            known = [d["places"] for d in self.memory.of("find") if d.get("places")]
+            gains = self.add(found, self.left)
             self.least = take.least_cause(self.memory.dearest())
-            self.new = self.causes(gains)
+            self.new = self.causes(gains, known)
             return gains, self.add(self.states([line for what, *_, line in gains if what in ("find", "later")]), self.left)
         except Exception as x:
             self.failed = str(x)[:200] or repr(x)

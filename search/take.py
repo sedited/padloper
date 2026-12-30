@@ -369,7 +369,7 @@ def lines_of_result(d, source):
     for r in d.get("results", ()):
         if r.get("claim"):
             out.append({"what": "find", "target": r["target"], "a": r.get("a", "").split(" ")[0], "operator": r.get("operator", False), "cost": r["estimate" if by_time(r["target"]) else "claim"], "program": {"steps": r["program"]["steps"]}, "from": source, **({"instructions": r["claim"]} if by_time(r["target"]) else {}),
-                        **{k: r[k] for k in ("cut", "price", "alone", "sent", "estimate") if r.get(k) is not None}})
+                        **{k: r[k] for k in ("cut", "price", "alone", "sent", "estimate", "places") if r.get(k) is not None}})
     for r in d.get("later", ()):
         out.append({"what": "later", "target": r["target"], "a": r["a"].split(" ")[0], "operator": r["operator"], "cost": r["cost"], "price": r["price"], "cut": r["cut"], "program": {"steps": r["program"]["steps"]}, "from": source})
     return out + [{"what": "value", "call": call, "argument": name, "value": v, "from": source} for call, name, v in d.get("learned", ())]
