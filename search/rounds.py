@@ -203,8 +203,7 @@ class Component:
         return new
 
     def causes(self, gains, known):
-        apart = {d["target"] for d in self.memory.of("find") if d.get("beside")}
-        rows = [line for what, _, before, now, line in gains if what == "find" and now >= self.least and (line.get("places") or self.least > (before or 0) or line["target"] in apart)]
+        rows = [line for what, *_, now, line in gains if what == "find" and now >= self.least]
         programs, exe = collections.defaultdict(list), self.folder / "worker_full"
         for d in rows if exe.exists() else ():
             if not d.get("places"):
