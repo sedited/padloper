@@ -11,7 +11,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 import take
-from engine import LARGE_STATE_CALLS, LARGEST_BATCH_DIVISOR, LARGEST_RUN_DIVISOR, MAKE_CAP, PART_SEPARATOR, TRY_SLACK, Schema, Shared, by_time, in_turns, made, most_expensive, named, target_name, whole
+from engine import CLEARLY_MORE, LARGE_STATE_CALLS, LARGEST_BATCH_DIVISOR, LARGEST_RUN_DIVISOR, MAKE_CAP, PART_SEPARATOR, TRY_SLACK, Schema, Shared, by_time, in_turns, made, most_expensive, named, target_name, whole
 from fill import FULLER_FACTOR, ROW_ORDER
 from steps import bounds, count, finished, is_object, names, probes, wait_steps
 
@@ -21,7 +21,9 @@ CARRIED_COPY_DIVISOR, LEVEL_LOSS_FACTOR = 32, 4
 TOP_NUMBER_SHARE, LEAST_LEVEL_SHARE = 0.9, 0.1
 MAKING_PROGRAMS, MAKING_ROUNDS, DENSEST_VALUES, SMALL_USE_COST, LARGE_USE_SHARES = 10, 2, 3, 1e9, (1, 0.9, 0.5, 0.2)
 SAME_SUM_SHARE = 0.9
-VALUE_STEP_FACTOR, FIRST_LOOK_SHARE = 4, 0.9
+VALUE_STEP_FACTOR = 4
+# between two values the parts that do not answer to them rose by up to 1.2 in 95 of 100 readings; the larger this is, the more the second value costs and the fewer programs get both
+TELLING_FACTOR, LOOK_SHARE, DENSE_SHARE = 1.5, 0.25, 0.5
 # measured: what a program that fills a state costs for each call and each object in its lists, the middle one of the known programs of two components
 USUAL_OBJECT_COST = 2e5
 
@@ -340,48 +342,95 @@ def priced(ran, ins, most_uses=math.inf):
     return spent + max(ins - few, 0) * min(most_uses, spent / few, min(rises, default=math.inf))
 
 
-def carry_into_finds(e, rows, finds, share=CARRY_SHARE):
-    start, money, cap, known, programs = e.spent, share * e.budget, e.budget / LARGEST_BATCH_DIVISOR, known_costs(finds), {}
+def telling_values(some):
+    pairs = [(x, y) for x, y in itertools.permutations(some, 2) if y[0] >= TELLING_FACTOR * x[0] and y[1] >= TELLING_FACTOR * x[1]]
+    return min(pairs, key=lambda t: t[0][1] + t[1][1]) if pairs else larger_values(some)[:2]
+
+
+def answers(runs, value):
+    (_, _, (_, less)), (more, _, (dense, cost)) = runs[:2]
+    return {t: c * min(value[0] / dense, value[1] / more) for t, c in cost.items() if c > CLEARLY_MORE * less.get(t, 0)}
+
+
+def carry_into_finds(e, groups, finds, share=CARRY_SHARE):
+    start, money, cap, programs = e.spent, share * e.budget, e.budget / LARGEST_BATCH_DIVISOR, {}
     for d in sorted((d for d in finds if d["what"] == "find" and not d.get("old") and not by_time(d["target"])), key=lambda d: -d["cost"]):
         if not d.get("settings") and not d.get("met") and '"made_by"' not in json.dumps(d["program"]):
             programs.setdefault(json.dumps(d["program"]["steps"]), d)
+    records, found = {}, collections.Counter({target_name(t): int(l[0].cost) for t, l in e.finds().items()})
+    for d in sorted((d for d in finds if d["what"] == "find" and not d.get("old")), key=lambda d: -d["cost"]):
+        records.setdefault(d["target"], (d["cost"], json.dumps(d["program"]["steps"])))
     objects = {text: sum(map(handled, d["program"]["steps"])) for text, d in programs.items()}
     prices = {text: max(d["cost"], d.get("price") or 0) + min(USUAL_OBJECT_COST * objects[text], e.budget / LARGEST_RUN_DIVISOR) for text, d in programs.items()}
-    texts = [text for text, _ in in_turns(programs.items(), lambda t: t[1]["target"])]
-    ladders, running, ran = sorted((larger_values(some) for some in rows), key=lambda l: l[0][1]), Shared({"money": 0}), collections.defaultdict(list)
+    running, ran, trust, first = Shared({"money": 0}), collections.defaultdict(dict), collections.defaultdict(lambda: 1), found | collections.Counter({t: cost for t, (cost, _) in records.items()})
     gate = multiprocessing.get_context("fork").Lock()
 
-    def price(text, ins):
-        return priced(ran[text], ins, objects[text]) if ran[text] else prices[text] + ins * objects[text]
+    def price(text, group, ins, now=()):
+        runs = [*ran.get(text, {}).get(group, ()), *now] or [x for some in ran.get(text, {}).values() for x in some]
+        return priced(runs, ins, objects[text]) if runs else prices[text] + ins * objects[text]
 
     def look(ways, limit):
         def one(way):
-            text, ladder, at = way
-            _, ins, put = ladders[ladder][at]
-            cost = price(text, ins)
-            with gate:
-                while e.spent - start + running["money"] + cost > limit:
-                    if e.spent - start + cost > limit:
-                        return None
-                    time.sleep(0.005)
-                running.add("money", cost)
-            a = e.ask({"steps": [put, *without(json.loads(text), put["c"])], "digest": "none"}, cap)
-            running.add("money", -cost)
-            return a and (ins, a["spent"], max((c["max"] / max(known.get(target_name(t), 0), LEAST_COMPARED_COST) for t, c in most_expensive(a).items() if not by_time(t)), default=0))
-        got = [(way, x) for way, x in zip(ways, e.map(one, ways)) if x]
-        for (text, *_), x in got:
-            ran[text].append(x)
-        return {way for way, _ in got}
+            text, group, some = way
+            out = []
+            for dense, ins, put in some:
+                cost = price(text, group, ins, out)
+                with gate:
+                    while e.spent - start + running["money"] + cost > limit:
+                        if e.spent - start + cost > limit:
+                            return out
+                        time.sleep(0.005)
+                    most = limit + start - e.spent - running["money"]
+                    running.add("money", cost)
+                a = e.ask({"steps": [put, *without(json.loads(text), put["c"])], "digest": "none"}, min(cap, most))
+                running.add("money", -cost)
+                if not a:
+                    return out
+                out.append((ins, a["spent"], (dense, {target_name(t): c["max"] for t, c in most_expensive(a).items() if not by_time(t)})))
+            return out
+        got = [(way, runs) for way, runs in zip(ways, e.map(one, ways)) if runs]
+        for (text, group, _), runs in got:
+            ran[text].setdefault(group, []).extend(runs)
+            for _, _, (_, cost) in runs:
+                found.update({t: max(0, c - found[t]) for t, c in cost.items()})
+        return got
 
-    done = look([(texts[k - i], i, 0) for k in range(len(texts) + len(ladders) - 1) for i in range(len(ladders)) if 0 <= k - i < len(texts)], FIRST_LOOK_SHARE * money)
-    looked = len(done)
+    small = {group: telling_values(sorted(some, key=lambda x: x[1])) for group, some in groups.items()}
+    planned = [(text, group, some) for text in sorted(programs, key=prices.get) for group, some in small.items() if price(text, group, max(x[1] for x in some)) <= min(cap, LOOK_SHARE * money)]
+    look(planned, 2 * LOOK_SHARE * money)
+    left = {(text, group): [x for x in groups[group] if x not in small[group]] for text, runs in ran.items() for group in runs if len(runs[group]) == 2}
+    looked, given, dense, part = sum(len(l) for runs in ran.values() for l in runs.values()), collections.Counter(), 0, DENSE_SHARE
     while True:
-        ways = [(text, i, at) for text in sorted(ran, key=lambda text: min(rise for *_, rise in ran[text]) / (max(rise for *_, rise in ran[text]) or 1)) for i, ladder in enumerate(ladders) for at in [next((at for at in range(len(ladder)) if (text, i, at) not in done), None)] if at is not None and price(text, ladder[at][1]) <= min(cap, money + start - e.spent)]
-        if not (new := look(ways[:e.jobs], money)):
+        rest, best, ways = (money + start - e.spent) * part, found | collections.Counter({t: cost for t, (cost, text) in records.items() if text not in ran}), {}
+        hopes = []
+        for way, x in ((way, x) for way, l in left.items() for x in l):
+            _, (_, paid, (_, now)), *_ = runs = ran[way[0]][way[1]]
+            hope = answers(runs, x)
+            more = sum(c - now[t] for t, c in hope.items() if t.startswith("call:"))
+            hopes.append((way, x, {t: c * trust[way, t] for t, c in hope.items() if trust[way, t]}, max(price(*way, x[1]), paid + more)))
+        while len(ways) < e.jobs:
+            gains = [(max((c / max(best[t], LEAST_COMPARED_COST) for t, c in hope.items()), default=0), i) for i, (way, _, hope, cost) in enumerate(hopes) if way not in ways and cost <= min(cap, rest)]
+            _, _, i = min(((given[hopes[i][0][1]], -gain, i) for gain, i in gains if gain > CLEARLY_MORE), default=(0, 0, None))
+            if i is None:
+                break
+            way, x, hope, cost = hopes[i]
+            ways[way], rest = (x, hope), rest - cost
+            given[way[1]] += cost
+            best |= collections.Counter({t: int(c) for t, c in hope.items()})
+        got = look([(*way, [x]) for way, (x, _) in ways.items()], money)
+        if not got and part == 1:
             break
-        done |= new
-    most = max((rise for some in ran.values() for *_, rise in some), default=0)
-    e.log(f"{len(texts)} programs known, {looked} times with a value of others in front, up to {most:.3g} times what was known, spent {e.spent - start:.3g} of {money:.3g}")
+        part = DENSE_SHARE if got else 1
+        dense += len(got)
+        for (*way, (x,)), ((_, _, (_, cost)),) in got:
+            left[tuple(way)].remove(x)
+            for t, c in ways[tuple(way)][1].items():
+                trust[tuple(way), t] *= min(1, cost.get(t, 0) / c)
+    most = max((c / max(first[t], LEAST_COMPARED_COST) for runs in ran.values() for l in runs.values() for *_, (_, cost) in l for t, c in cost.items()), default=0)
+    e.log(f"{len(programs)} programs known, {len(ran)} tried with values of others in front, {looked} times with a small one, then {dense} times with a more expensive one, up to {most:.3g} times what was known, spent {e.spent - start:.3g} of {money:.3g}")
+    for group in groups:
+        could, did = sum(g == group for _, g, _ in planned), sum(len(runs.get(group, ())) == len(small[group]) for runs in ran.values())
+        e.log(f"{len(groups[group])} values that work in {', '.join(sorted(group)) or 'no call alone'}: {did} programs, " + (f"{could - did} more were left out for lack of money" if did < could else f"the other {len(programs) - could} cost too much with them"))
 
 
 def carry_values(e, files, share=CARRY_SHARE, own=()):
@@ -410,7 +459,9 @@ def carry_values(e, files, share=CARRY_SHARE, own=()):
         for call in {way[0] for _, way, *_ in l}:
             judged[call].append(max((x for x in l if x[1][0] == call), key=lambda x: x[0]))
     e.log(f"{len(some)} values tried, {sum(map(len, judged.values()))} work in {', '.join(sorted(judged)) or 'no call'}; spent {paid:.3g} to make them and {e.spent - start - paid:.3g} to try them")
-    best = known_costs(own)
+    best, groups = known_costs(own), collections.defaultdict(list)
+    for x in some:
+        groups[frozenset(way[0] for l in rows for _, way, _, t, put in l if put == x[2] and not t.get("refused"))].append(x)
 
     def step(put, way, n):
         return next(z for other, _, z in uses(e.schema, put["c"], n) if other == way)
@@ -484,4 +535,6 @@ def carry_values(e, files, share=CARRY_SHARE, own=()):
                 break
         for i, large, now in sorted(grown, key=lambda x: -x[2]["ins"])[:1]:
             fill_up(call, i, large, now)
-    carry_into_finds(e, all_values, own, money / e.budget)
+    if len(groups) > 1 and (alone := groups.pop(frozenset(), None)):
+        e.log(f"{len(alone)} values that no call takes alone are left out of the known programs")
+    carry_into_finds(e, groups, own, money / e.budget)

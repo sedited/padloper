@@ -3,6 +3,7 @@ import math
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -166,6 +167,75 @@ class TransferTest(unittest.TestCase):
             e.folder = Path(d) / "outer"
             for known, kept in (({}, [0]), ({("send", False): [Find(8e9, 0, None)]}, []), ({("send", True): [Find(8e9, 0, None)]}, [0])):
                 self.assertEqual(transfer.states(e, [f], [], known)[1], kept)
+
+    def test_a_dense_value_gets_to_the_program_that_answers_to_it(self):
+        plain = lambda name, kind="person", args=(): (name, kind, [*args])
+        s = schema("outer", [plain("put", args=[{"name": "v", "kind": "list", "of": "int", "lo": 0, "hi": 9, "max_len": 9}]), plain("fill"), plain("do"), plain("undo")])
+        value = lambda maker, ins: (ins / 1e3, ins, {"c": "put", "a": {"v": {"made_by": maker, "program": {}, "at": ins}}})
+
+        class Engine:
+            budget, jobs, schema, spent, seen = 1e12, 1, s, 0, 0
+            log, finds, map = lambda self, line: None, lambda self: {}, lambda self, f, items: [f(x) for x in items]
+
+            def ask(self, program, cap):
+                each, done, calls, steps = 0, 0, {}, []
+                for i, z in enumerate(program["steps"]):
+                    n = z.get("n", 1)
+                    if z["c"] == "put":
+                        each = z["a"]["v"]["at"]
+                    cost = {"put": 0, "fill": n * (2e5 + each), "do": 1e6, "undo": done * each + 1}[z["c"]]
+                    done = n * (z["c"] == "do")
+                    calls[z["c"]] = {"max": min(cost / n, cap), "max_step": i, "max_at": 0}
+                    steps.append({"ins": cost, "sent": 1})
+                spent = min(cap, sum(z["ins"] for z in steps))
+                self.spent += spent
+                self.seen = max(self.seen, calls.get("undo", {"max": 0})["max"] if spent < cap else 0)
+                tries = [{"ok": True, "steps": [{"ins": 1, "sent": 1}], "spent": 1, "calls": {}} for _ in program.get("tries", ())]
+                return {"ok": True, "odd": 0, "spent": spent, "calls": calls, "steps": steps, "tries": tries}
+
+        find = lambda target, cost, *steps: {"what": "find", "target": target, "cost": cost, "program": {"steps": [{"c": c, "a": {}, "n": n} for c, n in steps]}}
+        known = [find("call:fill", 2e8 - i, ("fill", 30000 + i), ("do", 1)) for i in range(20)] + [find("call:undo", 3e6, ("do", 400), ("undo", 1))]
+        e = Engine()
+        with mock.patch.object(transfer, "made_values", lambda *_: [[value(maker, ins) for ins in (5 * 10 ** 7, 10 ** 6, 10 ** 4)] for maker in "abc"]):
+            transfer.carry_values(e, [], own=known)
+        self.assertEqual(e.seen, 2e10 + 1)
+        self.assertLess(e.spent, 1.2e11)
+
+    def test_a_value_that_only_one_call_takes_gets_its_turn_beside_one_that_all_take(self):
+        size = {"name": "size", "kind": "int", "lo": 1, "hi": 10 ** 6}
+        s = schema("outer", [("put", "person", [{"name": "v", "kind": "list", "of": "int", "lo": 0, "hi": 9, "max_len": 9}]), *((n, "person", [size]) for n in "abc"), ("undo", "person", [])])
+        value = lambda maker, dense, ins: (dense, ins, {"c": "put", "a": {"v": {"made_by": maker, "program": {}, "at": ins}}})
+        rows = [[value("wide", ins / 1e3, ins) for ins in (5 * 10 ** 7, 10 ** 6, 10 ** 5)], [value("special", ins / 1e4, ins) for ins in (4 * 10 ** 7, 10 ** 6, 10 ** 5)]]
+
+        class Engine:
+            budget, jobs, schema, spent, seen = 1e12, 1, s, 0, 0
+            log, finds, map = lambda self, line: None, lambda self: {}, lambda self, f, items: [f(x) for x in items]
+
+            def run(self, steps):
+                maker, each, last, calls, out = "", 0, 0, {}, []
+                for i, z in enumerate(steps):
+                    if z["c"] == "put":
+                        maker, each = z["a"]["v"]["made_by"], z["a"]["v"]["at"]
+                    takes = maker == "wide" or z["c"] == "c"
+                    n = z["a"].get("size", 0)
+                    cost = each * last * (maker == "special") if z["c"] == "undo" else n * each * takes
+                    last = n * (z["c"] == "c")
+                    calls[z["c"]] = {"max": cost, "max_step": i, "max_at": 0}
+                    out.append({"ins": cost, "sent": 1, "part": z["c"], **({} if takes or z["c"] in ("put", "undo") else {"refused": 1})})
+                spent = sum(z["ins"] for z in out) + 1
+                self.spent += spent
+                self.seen = max(self.seen, calls.get("undo", {"max": 0})["max"])
+                return {"ok": True, "odd": 0, "spent": spent, "calls": calls, "steps": out}
+
+            def ask(self, program, cap):
+                return {**self.run(program["steps"]), "tries": [self.run([*program["steps"], *t["steps"]]) for t in program.get("tries", ())]}
+
+        find = lambda target, cost, *steps: {"what": "find", "target": target, "cost": cost, "program": {"steps": [{"c": c, "a": a} for c, a in steps]}}
+        known = [find(f"call:{c}", 1e13, (c, {"size": 1})) for c in "abc"] + [find("call:undo", 3e6, ("c", {"size": 400}), ("undo", {}))]
+        e = Engine()
+        with mock.patch.object(transfer, "made_values", lambda *_: rows):
+            transfer.carry_values(e, [], own=known)
+        self.assertEqual(e.seen, 400 * 4 * 10 ** 7)
 
     def test_a_small_copy_shows_what_does_not_fill(self):
         send = lambda n, **a: {"c": "send", "a": a, "n": n}
