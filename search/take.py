@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import collections
 import fcntl
 import json
 import math
@@ -12,12 +13,15 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import loops
+import places as causes
 import replay
 from engine import CAUSE_COST, CLEARLY_MORE, COST_CLASS_FACTOR, HIGH_LEVEL_SHARE, LEAST_TIME_LEAD, PART_SEPARATOR, Schema, by_time, count, instructions, made_by, names
 from project import place
 
 REPLAY_CAP, LEAST_SAVED_COST, LONGEST_LINE, LONG_LINES = 2e11, 1e5, 20000, 1e7
 SMALL_CAUSE_SHARE = 0.1
+# chosen: twice the most that came together for one target when the jobs of a campaign of 14 hours were replayed
+CAUSES_BESIDE = 4
 SAVED_VALUE_SHARE, NEAR_BEST_SHARE = 0.98, 0.9
 BEGUN_ROUNDS, SAVED_ROUNDS, WHOLE_PROGRAMS = (0, 2), 4, 20
 LEAST_RATES = loops.LEAST_RATE, loops.INSTRUCTIONS_PER_SECOND / 2
@@ -230,6 +234,21 @@ def steady(d):
     return d["what"] == "loop" and "list" in d
 
 
+def alike(a, b):
+    return causes.common(a["places"], b["places"]) >= causes.SAME_CAUSE_SHARE
+
+
+def only_causes(lines):
+    known, apart = [d for d in lines if d["what"] == "find" and d.get("places") and not d.get("beside")], collections.Counter()
+    for d in sorted((d for d in lines if d.get("beside")), key=lambda d: -d["cost"]):
+        if apart[d["target"]] == CAUSES_BESIDE or any(alike(d, x) for x in known):
+            d["gone"] = True
+        else:
+            known.append(d)
+            apart[d["target"]] += 1
+    lines[:] = [d for d in lines if not d.get("gone")]
+
+
 class Memory:
     def __init__(self, folder, component):
         self.component, self.path = component, Path(folder) / f"{component}.jsonl"
@@ -277,7 +296,7 @@ class Memory:
         left = [] if left is None else left
 
         def f(lines):
-            least = least_saved(dearest([*lines, *new]))
+            least, least_apart = least_saved(dearest([*lines, *new])), least_cause(dearest([*lines, *new]))
             number, gains, places = max((d.get("n", 0) for d in lines), default=0), [], {}
             first = number
 
@@ -299,12 +318,19 @@ class Memory:
                     know(d)
             for d in lines:
                 places.setdefault(self.place(d), d)
+            beside = lambda d: [x for x in lines if x.get("beside") and self.place({**x, "beside": 0}) == self.place(d)]
             for d in new:
                 if d["what"] == "find" and d["cost"] < least:
                     left.append((d["cost"], False))
                     continue
                 old = None if d["what"] == "state" else places.get(self.place(d))
-                if len(json.dumps(d)) >= LONGEST_LINE and not ((d["what"] == "state" or d["what"] == "find" and d["cost"] > replay.SLOWER_FACTOR * known_for(d)) and sum(n for n in (len(json.dumps(x)) for x in [d, *lines] if x is not old) if n >= LONGEST_LINE) <= LONG_LINES):
+                size = lambda out: sum(n for n in (len(json.dumps(x)) for x in [d, *lines] if x is not out) if n >= LONGEST_LINE)
+                apart = d["what"] == "find" and old is not None and old.get("places") and min(d["cost"], old["cost"]) >= least_apart and not (d.get("places") and alike(d, old))
+                if apart and d.get("places") and not self.better(d, old):
+                    same = next((x for x in beside(d) if alike(d, x)), None)
+                    d, old = {**d, "beside": same["beside"] if same else number + 1}, same
+                apart = apart and (d.get("beside") or size(None) <= LONG_LINES)
+                if len(json.dumps(d)) >= LONGEST_LINE and not ((d["what"] == "state" or d["what"] == "find" and d["cost"] > replay.SLOWER_FACTOR * known_for(d)) and size(None if apart else old) <= LONG_LINES):
                     if d["what"] == "find" and (old is None or self.better(d, old)):
                         left.append((d["cost"], True))
                     elif d["what"] == "state":
@@ -318,7 +344,11 @@ class Memory:
                     continue
                 number += 1
                 line = {**d, "n": number}
-                if old is not None:
+                if old is not None and apart and not d.get("beside"):
+                    old["beside"] = number
+                    places[self.place(old)] = old
+                    lines.append(line)
+                elif old is not None:
                     lines[next(i for i, x in enumerate(lines) if x is old)] = line
                 else:
                     lines.append(line)
@@ -336,12 +366,13 @@ class Memory:
                 for d in l[1:]:
                     d["gone"] = True
             lines[:] = [d for d in lines if not d.get("gone")]
-            return gains
+            only_causes(lines)
+            return [g for g in gains if g[-1]["what"] != "find" or not g[-1].get("gone")]
         return self.change(f)
 
     @staticmethod
     def place(d):
-        own = ["settings"] * bool(d.get("settings"))
+        own = ["settings"] * bool(d.get("settings")) + ([d["beside"]] if d.get("beside") else [])
         if steady(d):
             return json.dumps(["loop", d["list"], d["who"], d["call"], *own])
         return {"find": lambda: json.dumps([d["target"], d.get("a", ""), d.get("operator", False), *own]), "form": lambda: json.dumps([d["form"]["call"], d["form"]["name"]]),

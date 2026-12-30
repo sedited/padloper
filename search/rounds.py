@@ -197,7 +197,8 @@ class Component:
         return new
 
     def causes(self, gains, known):
-        rows = [line for what, _, before, now, line in gains if what == "find" and now >= self.least and (line.get("places") or self.least > (before or 0))]
+        apart = {d["target"] for d in self.memory.of("find") if d.get("beside")}
+        rows = [line for what, _, before, now, line in gains if what == "find" and now >= self.least and (line.get("places") or self.least > (before or 0) or line["target"] in apart)]
         programs, exe = collections.defaultdict(list), self.folder / "worker_full"
         for d in rows if exe.exists() else ():
             if not d.get("places"):
@@ -211,7 +212,7 @@ class Component:
             return [(d["n"], places.shares(x, str(exe))) for (d, *_), x in zip(at, b.get("places", ())) if x]
         with ThreadPoolExecutor(max(1, self.jobs // 4)) as pool:
             found = dict(x for l in pool.map(one, programs) for x in l)
-        self.memory.change(lambda lines: [d.update(places=found[d["n"]]) for d in lines if d.get("n") in found])
+        self.memory.change(lambda lines: ([d.update(places=found[d["n"]]) for d in lines if d.get("n") in found], take.only_causes(lines)))
         found |= {d["n"]: d["places"] for d in rows if d.get("places")}
         new = [c[0] for c in places.causes([(d["cost"], found[d["n"]], d) for d in rows if d["n"] in found])]
         return [(d, where) for _, where, d in new if all(places.common(where, x) < places.SAME_CAUSE_SHARE for x in known)]
