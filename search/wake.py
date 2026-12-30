@@ -17,7 +17,7 @@ from engine import COST_FIELDS, DEFAULT_BUDGET, TRY_SLACK, Budget, Engine, calle
 from project import place
 from steps import bound, bounds, default_step, finished, flat, is_object, maker_shapes, names, nodes, text, wait_steps
 
-WAKE_FIELDS = [*COST_FIELDS, "refused"]
+WAKE_FIELDS = [*COST_FIELDS, "refused", "with"]
 WAKE_TRY_CAP, WAKE_PER_ASK = 1e9, 16
 LONGEST_FORM, WRITTEN_OUT_STEPS = 40, 24
 STARTING_REPEATS, STARTING_FORMS = 4, 4
@@ -95,7 +95,7 @@ def run_tries(engine, budget, step_lists, fields, max_try_cap, group, each=1):
 class Waker:
     def __init__(self, engine, budget):
         self.e, self.s, self.budget = engine, engine.schema, budget
-        self.finish_names, self.reached, self.unreached = {s["c"] for s in self.s.finish}, set(), set()
+        self.finish_names, self.reached, self.unreached, self.booked = {s["c"] for s in self.s.finish}, set(), set(), set()
         self.calls = sorted(n for n, c in self.s.calls.items() if n not in self.s.outside and n not in self.s.build and n not in self.s.settings and not c.get("auto") and n not in self.finish_names)
         self.maker = {self.s.calls[b]["args"][0]["of"]: b for b in reversed(self.s.build)}
         self.base_maker = {b: args for b, args in reversed(maker_shapes(self.s))}
@@ -150,11 +150,13 @@ class Waker:
                             pre += self._build_obj(of, num, made)
         return [*pre, *form]
 
-    def _score(self, a, total_len, call):
+    def _score(self, a, full, call):
         if not a or not a.get("ok") or a.get("stopped") or a.get("odd"):
             return 0, False
         steps = a.get("steps") or ()
-        if len(steps) < total_len or not ran_well(self.s, steps[:total_len]):
+        inside = {n for fn in self.finish_names for part in a.get("whole", {}).get(fn, {}).values() for n in part.get("with", ())}
+        self.booked |= inside & {n for z in full for n in names(z)}
+        if len(steps) < len(full) or not ran_well(self.s, steps[:len(full)]) or call in self.booked and call not in inside:
             return 0, False
         call_cost = a.get("calls", {}).get(call, {}).get("max", 0)
         if call_cost:
@@ -169,7 +171,7 @@ class Waker:
             return [(0, False)] * len(forms)
         prepared = [(finished(self.s, self.with_makers(f)), calls if isinstance(calls, str) else calls[i] if calls is not None else f[-1]["c"]) for i, f in enumerate(forms)]
         answers = run_tries(self.e, self.budget, [full for full, _ in prepared], WAKE_FIELDS, WAKE_TRY_CAP, WAKE_PER_ASK)
-        return [self._score(t, len(full), target) for (full, target), t in zip(prepared, answers)]
+        return [self._score(t, full, target) for (full, target), t in zip(prepared, answers)]
 
     def numbers(self, step):
         return [a for a in self.s.calls[step["c"]]["args"] if a["kind"] == "int" and not a.get("options")]
