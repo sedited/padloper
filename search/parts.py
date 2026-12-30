@@ -21,8 +21,8 @@ MATCHED_STEPS, MATCHED_FORMS, WAKING_GAIN = 2, 12, 10
 WAKING_TIME_SHARE, FIRST_LOOK_SHARE, FRONT_TIME_SHARE, ENDING_TIME_SHARE = 0.35, 0.7, 0.15, 0.4
 DROPPED_STEPS, PAIRWISE_FORM_LENGTH, WRITTEN_OUT_STEPS, NUMBER_REACH = 3, 14, 24, 3
 RAISERS_PER_METER, MIXED_PARTS = 3, 3
-START_REPEATS, GROUP_REPEATS, GROUP_TRY_CAP, GROUP_TIME_SHARE = ((2, 4),), ((16, 64), (4, 16)), 1e9, 0.7
-LEAST_START_COST, START_GAIN, SECOND_FALL, GROUPS_COMPARED, MOST_WAYS = 3000, 2, 2, 48, 32
+GROUP_REPEATS, GROUP_TRY_CAP, GROUP_TIME_SHARE = ((16, 64), (4, 16)), 1e9, 0.7
+SETUPS_DRAWN, OBJECTS_DRAWN, STARTS_PER_CALL, MOST_STARTS, GROUPS_COMPARED, MOST_WAYS = 128, 3, 3, 64, 48, 32
 FRONT_HEIGHTS, USUAL_FRONT_HEIGHT = (0.5, 0.75, 0.9, 0.97, 0.995), 0.97
 
 
@@ -461,23 +461,39 @@ class Parts:
         ran = lambda a: (a.get("ok") and not any(s["skipped"] for s in a["steps"][:-1]),)
         return [f for f, (ok, *_) in zip(forms, self.values(forms, GROUP_TRY_CAP, front=front, read=ran)) if ok]
 
-    def starts(self, one):
-        own = [ins for ins, _ in self.growth([([], [x]) for x in one], START_REPEATS)]
+    def drawn(self, r, call):
+        out = {}
+        for a in self.s.calls[call]["args"]:
+            if a.get("options") and a["kind"] != "list":
+                out[a["name"]] = r.randrange(len(a["options"]))
+            elif a["kind"] == "id":
+                out[a["name"]] = min(a["hi"], a["lo"] + r.randrange(OBJECTS_DRAWN))
+            elif a["kind"] == "int":
+                out[a["name"]] = r.choice((a["lo"], a["hi"], a["lo"] + int(math.exp(r.uniform(0, math.log(a["hi"] - a["lo"] + 1)))) - 1, *a.get("learned", ())))
+        return {"c": call, "a": out, "n": 1}
 
-        def behind(i):
-            got = self.growth([([], [one[i], *[x] * n]) for n in (1, 2) for x in one], START_REPEATS) if own[i] else ()
-            return [(a - own[i], one[i], x) for x, alone, (a, _), (b, _) in zip(one, own, got, got[len(one):]) if a and b and a - own[i] >= max(LEAST_START_COST, START_GAIN * alone, SECOND_FALL * (b - a))]
-        best = {}
-        for _, setup, x in sorted((t for l in self.e.map(behind, range(len(one))) for t in l), key=lambda t: -t[0]):
-            best.setdefault(x["c"], (setup, x))
-        return list(best.values())
+    def starts(self, r):
+        calls = [c for c in self.calls if not self.s.calls[c].get("auto")]
+
+        def behind(t):
+            setup, *some = t
+            (own, size), *got = self.values([[setup], *([setup, x] for x in some)], GROUP_TRY_CAP, read=self.work)
+            return [((ins - own) / max(1, sent - size), setup, x) for x, (ins, sent) in zip(some, got) if own and ins > own]
+        tries = [[self.drawn(r, r.choice(calls)), *(self.drawn(r, c) for c in calls)] for _ in range(SETUPS_DRAWN)] if calls else []
+        out, often = [], collections.Counter()
+        for _, setup, x in sorted((t for l in self.e.map(behind, tries) for t in l), key=lambda t: -t[0]):
+            if often[x["c"]] < STARTS_PER_CALL and len(out) < MOST_STARTS:
+                often[x["c"]] += 1
+                out.append((setup, x))
+        return out
 
     def groups(self, most, until, found, seed=0):
         start, one = time.time(), self.every()
         self.until = start + GROUP_TIME_SHARE * until
-        starts = self.starts(one)
-        jobs = [(setup, *f) for setup, x in starts for f in ([x], *self.possible([setup], [[z, x] for z in one]))]
-        random.Random(seed).shuffle(jobs)
+        r = random.Random(seed)
+        starts = self.starts(r)
+        turns = [[[setup, x], *([setup, *f] for f in r.sample(l, len(l)))] for setup, x in starts for l in [self.possible([setup], [[z, x] for z in one])]]
+        jobs = [job for turn in itertools.zip_longest(*turns) for job in turn if job]
 
         def around(job):
             setup, *form = job
@@ -487,7 +503,7 @@ class Parts:
         rows, kinds = self.e.map(around, jobs), {}
         for v, setup, f in sorted((t for _, l in rows for t in l), key=lambda t: -t[0]):
             kinds.setdefault(tuple(z["c"] for z in f), (v, setup, f))
-        self.e.log(f"groups: {len(one)} calls with options, {len(starts)} expensive ones used up by themselves, {sum(whole for whole, _ in rows)} of {len(jobs)} pairs of them with a call in front were tried with every call behind in {time.time() - start:.0f}s; best for each unit sent: " + (", ".join(f"{v:,.0f}" for v, *_ in list(kinds.values())[:STARTING_FORMS]) or "none"))
+        self.e.log(f"groups: {len(one)} calls with options, {len(starts)} expensive ones behind a setup, {sum(whole for whole, _ in rows)} of {len(jobs)} pairs of them with a call in front were tried with every call behind in {time.time() - start:.0f}s; best for each unit sent: " + (", ".join(f"{v:,.0f}" for v, *_ in list(kinds.values())[:STARTING_FORMS]) or "none"))
         self.until, best = start + until, list(kinds.values())[:GROUPS_COMPARED]
         whole = self.e.map(lambda t: self.lasting([t[1]], t[2]), best)
         live = [[float("inf"), [(v, n, f)], set(), [(v, n, f)], [setup], REPEAT_COUNTS] for (v, n), (_, setup, f) in sorted(zip(whole, best), key=lambda t: -t[0][0])[:STARTING_FORMS] if v]
