@@ -189,15 +189,16 @@ class Parts:
         for m in most:
             if self.budget.exhausted():
                 break
-            up = sorted(((d[m] / sum(v for v in d.values() if v > 0), i) for i, d in enumerate(moves) if d and d[m] > 0 and d[m] / most[m] >= max(v / most[k] for k, v in d.items())), reverse=True)[:RAISERS_PER_METER]
-            for z, full in self.e.map(lambda t: (self.near[t[1]], self.reach(self.near[t[1]], most[m] / moves[t[1]][m])), up):
+            up = sorted(((d[m] / sum(v for v in d.values() if v > 0), bool(self.waker.numbers(self.near[i])), i) for i, d in enumerate(moves) if d and d[m] > 0 and d[m] / most[m] >= max(v / most[k] for k, v in d.items())), reverse=True)
+            up = in_turns(up, lambda t: self.near[t[-1]]["c"])[:RAISERS_PER_METER]
+            for z, full in self.e.map(lambda t: (self.near[t[-1]], self.reach(self.near[t[-1]], most[m] / moves[t[-1]][m])), up):
                 if self.budget.exhausted():
                     break
                 half = [{**z, "n": max(1, full // 2)}]
                 back = [(x, d) for x, d in zip(self.near, self.e.map(lambda x: self.shift(half, x), self.near)) if d]
                 if any(d[m] < 0 for _, d in back):
                     out.append((m, z, full, back))
-        return list({text([m, full, [[x, d] for x, d in back]]): (m, z, full, back) for m, z, full, back in reversed(out)}.values())[::-1]
+        return list({text([m, full, self.waker.numbers(z) and z["c"], [[x, d] for x, d in back]]): (m, z, full, back) for m, z, full, back in reversed(out)}.values())[::-1]
 
     def level(self, back, m):
         whole = [(z, round(d[m])) for z, d in back if d[m] == round(d[m]) and d[m]]
