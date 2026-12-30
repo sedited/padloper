@@ -228,7 +228,7 @@ class Component:
         return round(time.time() - self.begun, 1)
 
     def states(self, lines):
-        known, heads = {json.dumps(d["program"]["steps"]) for d in self.memory.of("state")}, {}
+        known, heads, least = {json.dumps(d["program"]["steps"]) for d in self.memory.of("state")}, {}, take.least_saved(self.memory.dearest())
         for d in lines:
             steps, cut = d["program"]["steps"], d.get("cut")
             for k in {cut[0], *([cut[1]] if self.a.grow else [])} if cut else {1, len(steps) - 1}:
@@ -241,7 +241,7 @@ class Component:
             if not a.get("ok") or a.get("stopped") or a.get("odd") or not a.get("meters"):
                 return None
             light = {f.name: int(pairs.LIGHT_CALL_COST) if t.get("stopped") else sum(z["ins"] for z in t["steps"]) for f, t in zip(calls, a["tries"]) if t.get("ok")}
-            return {"what": "state", "program": {"steps": steps}, "meters": a["meters"], "spent": a["setup"], "light": {name: cost for name, cost in light.items() if cost >= take.LEAST_SAVED_COST}}
+            return {"what": "state", "program": {"steps": steps}, "meters": a["meters"], "spent": a["setup"], "light": {name: cost for name, cost in light.items() if cost >= least}}
         with ThreadPoolExecutor(max(1, self.jobs // 4)) as pool:
             return [d for d in pool.map(one, [s for t, s in heads.items() if t not in known]) if d]
 

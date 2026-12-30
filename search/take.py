@@ -194,23 +194,23 @@ def states_by_high_levels(states):
     return out
 
 
-def calls_that_differ(a, b):
+def calls_that_differ(a, b, least=LEAST_SAVED_COST):
     if "light" not in a or "light" not in b:
         return 0
-    costs = [sorted(max(LEAST_SAVED_COST, d["light"].get(n, 0)) for d in (a, b)) for n in {*a["light"], *b["light"]}]
+    costs = [sorted(max(least, d["light"].get(n, 0)) for d in (a, b)) for n in {*a["light"], *b["light"]}]
     return sum(high >= COST_CLASS_FACTOR * low for low, high in costs)
 
 
-def built_differently(states):
+def built_differently(states, least=LEAST_SAVED_COST):
     groups = [states[:1]]
     while len(groups) < STATES_OF_THE_SAME_LEVELS:
-        other = max(states, key=lambda d: min(calls_that_differ(d, g[0]) for g in groups))
-        if not min(calls_that_differ(other, g[0]) for g in groups):
+        other = max(states, key=lambda d: min(calls_that_differ(d, g[0], least) for g in groups))
+        if not min(calls_that_differ(other, g[0], least) for g in groups):
             break
         groups.append([other])
     for d in states:
         if not any(d is g[0] for g in groups):
-            min(groups, key=lambda g: calls_that_differ(d, g[0])).append(d)
+            min(groups, key=lambda g: calls_that_differ(d, g[0], least)).append(d)
     return groups
 
 
@@ -325,7 +325,7 @@ class Memory:
                     gains.append((d["what"], self.place(d), known_for(d) if d["what"] == "find" or steady(d) else 0, d.get("cost", 0), line))
                 if d["what"] == "find" or steady(d):
                     know(d)
-            for kind, l in [(kind, l) for kind, alike in states_by_high_levels([d for d in lines if d["what"] == "state"]).items() for l in built_differently(alike)]:
+            for kind, l in [(kind, l) for kind, alike in states_by_high_levels([d for d in lines if d["what"] == "state"]).items() for l in built_differently(alike, least)]:
                 had = any(d["n"] <= first or "crossed" in d for d in l)
                 for mark in {d["crossed"] for d in l if "crossed" in d}:
                     l[0]["crossed"] = mark
