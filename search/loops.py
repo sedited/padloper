@@ -1282,7 +1282,10 @@ class Loops:
         now = self.budget.clock()
         self.seconds = max(0.0, min(self.seconds - (now - self.start), (now - self.start) * (1 / GROUPS_END - 1)))
         self.start = now
-        return self.search_on() if self.pool else self.results()
+        if self.pool:
+            return self.search_on()
+        self.write()
+        return self.results()
 
     def mix(self, programs, waker, woken=()):
         emitted = []

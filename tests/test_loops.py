@@ -1244,6 +1244,17 @@ class LoopsTest(unittest.TestCase):
             p.groups(1e9, float("inf"), lambda _, forms: found.extend(forms), 1)
         self.assertIn({"Dear", "Wake", "Rest"}, [{z["c"] for z in form[-1]["s"]} for form in found])
 
+    def test_groups_that_find_nothing_leave_an_empty_result(self):
+        import types
+        sc = Schema({"component": "none", "meters": [], "limits": {}, "prices": [], "calls": [{"name": "Work", "trigger": ["person"], "args": []}]})
+        j = Journal()
+        self.addCleanup(j.file.close)
+        e = types.SimpleNamespace(schema=sc, budget=engine.UNLIMITED_BUDGET, jobs=1, spent=0, until=None, budget_ctl=None, journal=j, sums={"written": 0}, log=lambda *_: None)
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / "found.json"
+            self.assertEqual(loops.Loops(e, 1e8, 300.0, out, 1, timed=False).groups(), [])
+            self.assertEqual(json.loads(out.read_text()), [])
+
     def test_groups_allocates_real_climb_window_and_preserves_best_first_judge_order(self):
         import types
         sc = Schema({"component": "grp", "meters": [], "limits": {}, "prices": [], "calls": [
