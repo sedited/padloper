@@ -1123,6 +1123,7 @@ def combine(engine, c, initial_finds=(), leave=(), least=-math.inf):
             engine.note(call, f)
     engine.journal.read()
     money = min(COMBINE_SHARE * engine.budget, max(least * engine.budget, engine.budget - engine.spent - closing(engine, most=CLOSING_SHARE * engine.budget)))
+    c.limited = least > 0
     if money <= 0:
         refused(engine)
     if "combine" not in leave:

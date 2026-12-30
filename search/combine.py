@@ -65,6 +65,8 @@ def first(v):
 
 
 class Combine:
+    limited = False
+
     def __init__(self, engine, seed):
         self.e, self.s, self.seed = engine, engine.schema, seed
         self.sums, self.moves, self.tried = Shared({"turn": 0, "paid": 0, "tries": 0, "better": 0, "open": 0, "making": 0, "groups": 0, "gained by group": 0, "gained by visit": 0}), {}, set()
@@ -594,7 +596,7 @@ class Combine:
         self.sums.add("better", sum(g > 0.02 for _, g in gains))
         self.sums.add("gained by visit", 0 if maker else max(g for _, g in gains))
         self.e.journal.read()
-        least_cost = EXPENSIVE_PART_SHARE * max((l[0].cost for l in self.within(self.e.finds(), money).values()), default=0)
+        least_cost = EXPENSIVE_PART_SHARE * max(self.within(best, money).values(), default=0)
         if any(l[0].cost > SLIGHTLY_MORE * max(least_cost, best.get(n, 0)) for n, l in self.e.finds().items()):
             with self.sums.lock:
                 self.sums["open"] = max(self.sums["open"], self.sums["paid"] + money * OPEN_MONEY_SHARE)
@@ -676,8 +678,8 @@ class Combine:
             self.sums["groups"] += held * fits
             return fits
 
-    def within(self, finds, money):
-        return {t: l for t, l in finds.items() if l[0].cost <= money - self.sums["paid"]}
+    def within(self, costs, money):
+        return {t: cost for t, cost in costs.items() if not self.limited or cost <= money - self.sums["paid"]}
 
     def often(self, kind, share):
         spent = self.sums["groups"] if kind == "group" else self.sums["paid"] - self.sums["groups"]
@@ -692,7 +694,8 @@ class Combine:
                 turn = int(self.sums["turn"])
             r = random.Random(f"combine/{self.seed}/{turn}")
             self.e.journal.read()
-            finds = self.within(self.e.finds(), money)
+            finds = self.e.finds()
+            finds = {t: finds[t] for t in self.within({t: l[0].cost for t, l in finds.items()}, money)}
             least = min(NEGLIGIBLE_COST, SMALL_COST_SHARE * max((l[0].cost for l in finds.values()), default=0))
             found = {t: l for t, l in finds.items() if l[0].cost > least and l[0].at}
             if not found:

@@ -519,8 +519,9 @@ class FindTest(unittest.TestCase):
             find.combine(e, types.SimpleNamespace(work=given.append, sums=collections.Counter()), least=least)
         self.assertLess(given[0], 0)
         self.assertEqual(given[1], find.COMBINE_SHARE * 1e12)
-        c = types.SimpleNamespace(sums={"paid": 1e9})
-        self.assertEqual({*combine.Combine.within(c, finds, given[1])}, {"Look"})
+        for limited, drawn in ((True, {"Look"}), (False, {"Add", "Look"})):
+            c = types.SimpleNamespace(sums={"paid": 1e9}, limited=limited)
+            self.assertEqual({*combine.Combine.within(c, {t: l[0].cost for t, l in finds.items()}, given[1])}, drawn)
 
     def test_cheap_finds_of_expensive_programs_do_not_tie_up_the_money(self):
         item = lambda n, cost, spent: [Find(cost, spent, {"steps": [{"c": "Make", "n": n, "a": {}}], "digest": "none"})]
