@@ -52,6 +52,14 @@ def Schema(raw):
 
 
 class FindTest(unittest.TestCase):
+    def test_a_longer_run_that_is_lost_does_not_end_the_search(self):
+        add = {"c": "Add", "a": {}, "n": 1}
+        f = Find(5000, 10, {"steps": [add], "digest": "none"}, rest=json.dumps({**add, "n": 100}))
+        lost = {"ok": True, "spent": 20, "tries": [{"ok": False, "spent": 10}]}
+        e = types.SimpleNamespace(budget=1e9, spent=0, finds=lambda: {("call:Add", False): [f]}, ask=lambda *_: lost, map=lambda g, xs: [g(x) for x in xs], journal=types.SimpleNamespace(read=lambda: None), log=lambda *_: None, note=self.fail)
+        with mock.patch.object(find, "closing", lambda _: 0):
+            find.Finish.longer(types.SimpleNamespace(e=e, end=1e9))
+
     def test_walk_is_valid(self):
         s = Schema(RAW)
         for seed in range(50):

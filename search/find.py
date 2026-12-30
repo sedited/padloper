@@ -1228,7 +1228,7 @@ class Finish:
                 return 0
             steps = [*steps[:-1], json.loads(f.rest)]
             a = self.e.ask({"steps": steps[:f.skip], "digest": "none", "only": COST_FIELDS, "tries": [{"steps": steps[f.skip:], "digest": "none", "max_ins": int(left)}]}, share, self.end / self.e.budget)
-            c = most_expensive(a["tries"][0]).get(target, NO_COST) if a and a.get("tries") and not a["tries"][0].get("odd") else NO_COST
+            c = most_expensive(a["tries"][0]).get(target, NO_COST) if a and a.get("tries") and a["tries"][0].get("ok") and not a["tries"][0].get("odd") else NO_COST
             if c["max"] <= f.cost:
                 return 0
             self.e.note((target, False), Find(c["max"], a["spent"] - 1, until({"steps": steps, "digest": "none"}, {**c, "max_step": f.skip + c["max_step"]}), f.skip, f.setup, at=(f.skip + c["max_step"], c["max_at"]), other=c.get("other")))
