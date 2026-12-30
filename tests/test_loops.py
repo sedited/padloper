@@ -791,6 +791,18 @@ class LoopsTest(unittest.TestCase):
         search.done = {(r["who"], r["call"], i): SimpleNamespace(rows=[r, r]) for r in rows for i in (0, 1)}
         self.assertEqual(search.results(), [rows[4], rows[2], rows[0], rows[1], rows[1], rows[4], rows[2], rows[0]])
 
+    def test_refused_rounds_stand_apart_and_behind(self):
+        search, x = fresh(Formula(lambda used, turn: 1))
+        answer = lambda refused: {"loop": {"calls": {"Give": 1}, "ins": [9] * 4, "sent": [1] * 4, "paid": {}, **refused}}
+        whos = [engine.loop_key(search.s, x.tail, answer(refused))[0] for refused in ({}, {"refused": [0, 0, 0, 1]}, {"refused": [1, 0, 0, 0]})]
+        self.assertEqual((whos[0], whos.pop()), ("person", "person"))
+        self.assertNotEqual(*whos)
+        self.assertEqual([len(loops.ran(answer({"refused": [0, 0, 0, 1]}), known)["ins"]) for known in (False, True)], [3, 4])
+        row = lambda who, call, value: {"who": who, "call": call, "per_byte": value, "per_second": value, "visits": 0}
+        rows = [row(whos[0], "a", 5), row(whos[1], "a", 9), row(whos[0], "b", 7), row(whos[1], "b", 6)]
+        search.done = {(r["who"], r["call"], i): SimpleNamespace(rows=[r, r]) for r in rows for i in (0, 1)}
+        self.assertEqual(search.results(), 2 * [rows[2], rows[0], rows[1]])
+
     def test_search_finds_the_cheaper_refill(self):
         give = {"n": 2, "s": [{"c": "Give", "a": {"t": {"k": [0, 1]}, "p": {"k": [1, 0]}}, "n": 20}]}
         search = loops.Loops(Toy(), 4e4, 4)

@@ -26,7 +26,7 @@ from pathlib import Path
 from steps import bounds, count, ended, is_object, last_call, names, until, wrapped_leaves
 
 
-ANSWER_FIELDS = ["steps", "calls", "skipped", "ins", "max", "max_step", "max_at", "odd", "whole", "cut", "meters", "shape", "digest", "sent", "loop", "waited", "pass", "looks", "paid", "room"]
+ANSWER_FIELDS = ["steps", "calls", "skipped", "ins", "max", "max_step", "max_at", "odd", "whole", "cut", "meters", "shape", "digest", "sent", "loop", "waited", "pass", "looks", "paid", "room", "refused"]
 TIME_FIELDS = ["kins", "l2", "max_kins", "max_l2"]
 COST_FIELDS = [*ANSWER_FIELDS[:10], *TIME_FIELDS]
 PRICE = json.loads((Path(__file__).parent / "price.json").read_text())
@@ -54,6 +54,7 @@ LEARNED_PER_ARGUMENT, LIST_LENGTHS = 4, 3
 LOOP_ROUNDS, LONG_LOOP_ROUNDS = 30, 3840
 STEADY_SHARE, LEAST_RATE = 0.8, 10
 LOOP_TOTALS = "ins", "sent", "waited"
+REFUSED = ", refused"
 INSTRUCTIONS_PER_SECOND, MICROSECONDS_PER_SECOND = 3e9, 1e6
 
 
@@ -276,6 +277,15 @@ def loop_span(schema, steps):
     return max((sum(count(l) for l in calls if n in names(l)) * apart for n, apart in rare.items()), default=0)
 
 
+def ran_well(schema, steps):
+    return not any(s.get("skipped", 0) or s.get("calls", 1) <= s.get("skipped", 0) or schema.finish and s.get("refused", 0) for s in steps)
+
+
+def later_refused(l, n=None):
+    some = l.get("refused", ())[:n]
+    return any(some[len(some) // 2:])
+
+
 def loop_payer(schema, who, paid):
     often = [t for t, apart in schema.triggers.items() if not apart]
     return next((p["payer"] for p in schema.prices if p.get("payer") and paid.get(p["name"], 0) > 0), who) if who in often else who
@@ -286,7 +296,7 @@ def loop_key(schema, tail, a):
     often = [t for t, apart in schema.triggers.items() if not apart]
     slow = max(set().union(*map(names, tail)) & {*rare}, key=lambda n: (rare[n], n), default=None)
     who = min({*schema.triggers} & set(schema.calls[slow]["trigger"]), key=schema.triggers.get) if slow else (often[0] if often else min(schema.triggers, key=schema.triggers.get))
-    return loop_payer(schema, who, {k: sum(v[len(v) // 2:]) for k, v in a["loop"]["paid"].items()}), max(a["loop"]["calls"], key=a["loop"]["calls"].get)
+    return loop_payer(schema, who, {k: sum(v[len(v) // 2:]) for k, v in a["loop"]["paid"].items()}) + REFUSED * later_refused(a["loop"]), max(a["loop"]["calls"], key=a["loop"]["calls"].get)
 
 
 def estimated_time(ins, kernel_ins, misses):

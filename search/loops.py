@@ -24,8 +24,8 @@ import take
 import wake
 from engine import (
     CLEARLY_MORE, CONFIRM_SEEDS, COST_FIELDS, INSTRUCTIONS_PER_SECOND, LEAST_RATE, LONG_LOOP_ROUNDS, LOOP_ROUNDS,
-    LOOP_TOTALS, MICROSECONDS_PER_SECOND, STEADY_SHARE, UNLIMITED_BUDGET, Budget, Engine, Schema, Shared, caller,
-    is_plain_list, long_lists, loop_columns, loop_drifts, loop_key, loop_left, loop_payer, loop_period, loop_rare,
+    LOOP_TOTALS, MICROSECONDS_PER_SECOND, REFUSED, STEADY_SHARE, UNLIMITED_BUDGET, Budget, Engine, Schema, Shared, caller,
+    is_plain_list, later_refused, long_lists, loop_columns, loop_drifts, loop_key, loop_left, loop_payer, loop_period, loop_rare,
     loop_rates, loop_seconds, loop_settled, loop_span, most_expensive,
 )
 from project import place
@@ -205,10 +205,16 @@ def looped(before, tail, rounds, digest="none", life=None):
     return {"steps": before + tail, "loop": loop if life is None else {**loop, "pass": life}, "digest": digest}
 
 
-def ran(a):
-    if not a.get("stopped"):
-        return a["loop"]
-    return {**{k: v[:-1] if k in (*LOOP_TOTALS, "pass", "meters") else v for k, v in a["loop"].items()}, "paid": {k: v[:-1] for k, v in a["loop"]["paid"].items()}}
+def ran(a, refused=False):
+    l, whole = a["loop"], len(a["loop"]["ins"])
+    n = whole - bool(a.get("stopped"))
+    while not refused and later_refused(l, n):
+        n = next(i for i in range(n // 2, n) if l["refused"][i])
+    return l if n == whole else {**{k: v[:n] if k in (*LOOP_TOTALS, "pass", "meters") else v for k, v in l.items()}, "paid": {k: v[:n] for k, v in l["paid"].items()}}
+
+
+def is_refused(who):
+    return who.endswith(REFUSED)
 
 
 def turns(tail):
@@ -1021,7 +1027,7 @@ class Loops:
         found, n = None, 2 * LOOP_ROUNDS if turns(x.tail) == 1 else x.long
         while True:
             a = self.e.ask({**fair(x.before, x.tail, n, "end", pace)}, self.money() // (2 if found else 1))
-            l = a and ran(a)
+            l = a and ran(a, is_refused(x.key[0]))
             if a and a.get("odd"):
                 return None
             seen = len(l["ins"]) if a else 0
@@ -1044,7 +1050,7 @@ class Loops:
     def checked(self, x, pace):
         def run(tail, seed):
             a = self.e.ask({**fair(x.before, tail, x.many(2 * LOOP_ROUNDS), "end", pace), "seed": seed}, self.money())
-            l = a and not a["odd"] and ran(a)
+            l = a and not a["odd"] and ran(a, is_refused(x.key[0]))
             return l if l and len(l["ins"]) >= x.many(LOOP_ROUNDS) and min(l["sent"]) > 0 else None
         return self.e.aside(lambda t: run(*t), zip((x.tail, later(self.s, x.tail)), CONFIRM_SEEDS))
 
@@ -1219,9 +1225,9 @@ class Loops:
 
     def results(self):
         rows = {key: x.rows[key[2]] for key, x in self.done.items()}
-        often = lambda key: max((row[self.rates[key[2]]] for k, row in rows.items() if k[0] in self.often and k[1:3] == key[1:3]), default=0)
+        often = lambda key: max((row[self.rates[key[2]]] for k, row in rows.items() if (k[0] in self.often or is_refused(key[0]) and k[0] == key[0].removesuffix(REFUSED)) and k[1:3] == key[1:3]), default=0)
         late = lambda row: any(row[p["name"]] > 0 for p in self.s.prices if p.get("assumed"))
-        return [row for i, name in enumerate(self.rates) for key, row in sorted(rows.items(), key=lambda t: (not i and late(t[1]), -t[1][name])) if key[2] == i and (key[0] in self.often or row[name] > often(key))]
+        return [row for i, name in enumerate(self.rates) for key, row in sorted(rows.items(), key=lambda t: (is_refused(t[0][0]), not i and late(t[1]), -t[1][name])) if key[2] == i and (key[0] in self.often or row[name] > often(key))]
 
     def dense(self, origin, programs):
         for i, steps in enumerate(self.densest(programs)):

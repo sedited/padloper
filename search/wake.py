@@ -13,10 +13,11 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import take
-from engine import COST_FIELDS, DEFAULT_BUDGET, TRY_SLACK, Budget, Engine, caller, in_turns
+from engine import COST_FIELDS, DEFAULT_BUDGET, TRY_SLACK, Budget, Engine, caller, in_turns, ran_well
 from project import place
 from steps import bound, bounds, default_step, finished, flat, is_object, maker_shapes, names, nodes, text, wait_steps
 
+WAKE_FIELDS = [*COST_FIELDS, "refused"]
 WAKE_TRY_CAP, WAKE_PER_ASK = 1e9, 16
 LONGEST_FORM, WRITTEN_OUT_STEPS = 40, 24
 STARTING_REPEATS, STARTING_FORMS = 4, 4
@@ -94,7 +95,7 @@ def run_tries(engine, budget, step_lists, fields, max_try_cap, group, each=1):
 class Waker:
     def __init__(self, engine, budget):
         self.e, self.s, self.budget = engine, engine.schema, budget
-        self.finish_names = {s["c"] for s in self.s.finish}
+        self.finish_names, self.reached, self.unreached = {s["c"] for s in self.s.finish}, set(), set()
         self.calls = sorted(n for n, c in self.s.calls.items() if n not in self.s.outside and n not in self.s.build and n not in self.s.settings and not c.get("auto") and n not in self.finish_names)
         self.maker = {self.s.calls[b]["args"][0]["of"]: b for b in reversed(self.s.build)}
         self.base_maker = {b: args for b, args in reversed(maker_shapes(self.s))}
@@ -153,9 +154,13 @@ class Waker:
         if not a or not a.get("ok") or a.get("stopped") or a.get("odd"):
             return 0, False
         steps = a.get("steps") or ()
-        if len(steps) < total_len or any(s.get("skipped", 0) or s.get("calls", 1) <= s.get("skipped", 0) for s in steps[:total_len]):
+        if len(steps) < total_len or not ran_well(self.s, steps[:total_len]):
             return 0, False
         call_cost = a.get("calls", {}).get(call, {}).get("max", 0)
+        if call_cost:
+            self.reached.add(call)
+        elif call in self.unreached:
+            return 0, False
         fin_cost = max((a.get("calls", {}).get(fn, {}).get("max", 0) for fn in self.finish_names), default=0) if self.finish_names else 0
         return max(call_cost, fin_cost), True
 
@@ -163,7 +168,7 @@ class Waker:
         if not forms or self.budget.exhausted():
             return [(0, False)] * len(forms)
         prepared = [(finished(self.s, self.with_makers(f)), calls if isinstance(calls, str) else calls[i] if calls is not None else f[-1]["c"]) for i, f in enumerate(forms)]
-        answers = run_tries(self.e, self.budget, [full for full, _ in prepared], COST_FIELDS, WAKE_TRY_CAP, WAKE_PER_ASK)
+        answers = run_tries(self.e, self.budget, [full for full, _ in prepared], WAKE_FIELDS, WAKE_TRY_CAP, WAKE_PER_ASK)
         return [self._score(t, len(full), target) for (full, target), t in zip(prepared, answers)]
 
     def numbers(self, step):
@@ -381,6 +386,7 @@ class Waker:
         dormant = [c for c in self.calls if c not in awake_calls and c not in already]
         if not dormant or self.budget.exhausted():
             return []
+        self.unreached = set(dormant) if self.finish_names and self.reached & probed_awake else set()
         seeded = self._seed_forms(programs, dormant)
         never = [c for c in dormant if c not in seeded]
         starters = self._starters(never, awake_calls, known_covered)

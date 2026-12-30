@@ -224,6 +224,36 @@ class WakeTest(unittest.TestCase):
             with ctl.phase("wake", ins=1e9):
                 self.assertEqual(wake.wake(e, ctl, known=cached), [])
 
+    def test_a_call_whose_programs_are_refused_is_asleep_until_a_given_one_prepares_it(self):
+        sc = Schema({"component": "refusing", "meters": [], "limits": {}, "calls": [
+            {"name": "Put", "trigger": ["person"], "args": [{"name": "v", "kind": "int", "lo": 0, "hi": 1000}]},
+            {"name": "Stop", "trigger": ["person"], "args": []},
+            {"name": "Use", "trigger": ["person"], "args": []},
+            {"name": "End", "trigger": ["person"], "finish": True, "args": []},
+        ]})
+
+        def run(steps):
+            calls, out, have = {}, [], []
+            for i, s in enumerate(steps):
+                stopped = any(z["c"] == "Stop" for z in steps[:i])
+                refused = s["c"] == "End" and not stopped and any(z["c"] == "Use" and have[:j].count(371) < 2 for j, z in enumerate(steps[:i]))
+                have.append(s.get("a", {}).get("v"))
+                ins = 0 if s["c"] == "Use" else 5000 if s["c"] == "End" and not refused and not stopped and "Use" in calls else 10
+                if ins == 5000:
+                    calls["Use"]["max"] = 20
+                calls[s["c"]] = {"max": ins, "max_step": i, "max_at": 0}
+                out.append({"calls": 1, "skipped": 0, "ins": ins, "sent": 1, **({"refused": 1} if refused else {})})
+            return {"ok": True, "odd": 0, "spent": 100, "calls": calls, "steps": out}
+
+        def woken(programs):
+            e = real_engine(sc, run, test=self)
+            ctl = engine.Budget(e, max_ins=None, phases=("wake",))
+            with ctl.phase("wake", ins=1e7):
+                return {(w["call"], w["cost"]) for w in wake.wake(e, ctl, programs)}
+        put = {"c": "Put", "a": {"v": 371}, "n": 1}
+        self.assertEqual(woken([]), set())
+        self.assertEqual(woken([[put, put, {"c": "Use", "a": {}, "n": 1}]]), {("Use", 5000)})
+
     def test_dag_non_zero_lo_and_multi_id_calls_avoid_self_cycles(self):
         sc = Schema({"component": "dag", "meters": [], "limits": {}, "calls": [
             {"name": "Add", "trigger": ["person"], "args": [

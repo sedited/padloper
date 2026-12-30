@@ -49,7 +49,9 @@ most work per byte
 ```
 There are two lists, one by work for each unit sent, one by work in a second. For a call each has the best loop, and a second one if a
 saved loop (`from a saved loop or program`) and one from this run are both good.
-- First comes who can keep the loop going: a trigger of the schema, or the word of a price if the rounds pay it.
+- First comes who can keep the loop going: a trigger of the schema, or the word of a price if the rounds pay it. With `, refused` behind it the component
+  refuses rounds of the loop: it costs so much only as long as somebody hands in what is refused. Such loops come last, and only if they are
+  better than the best of the same call that is not refused.
 - `per round` is what one round costs and what has to be sent for it. `setup` is what is sent once, before the first round.
 - `busy` is the share of the time that the component works. A round takes the time that goes by in it, plus what is sent at the `speed` of
   the schema, plus its instructions at 3,000 million a second, but at least the time that lies between two calls of a rare trigger. These
@@ -65,7 +67,7 @@ One run is a start. The best loops come from giving results to further runs, als
 With `--budget INSTRUCTIONS` a run ends its phases by what all processes have spent, so that it finds about the same on a busy machine, and `--seconds` is only the most time that it may take. The seconds in its log are then what this work takes at an ordinary speed.
 
 ## wake.py
-Looks for short prefixes and coupled arguments that make dormant calls run when they are skipped alone: `wake.py COMPONENT [RESULTS...] --out FILE`.
+Looks for short prefixes and coupled arguments that make dormant calls run when they are skipped alone, or when the call that ends a program is refused with them: `wake.py COMPONENT [RESULTS...] --out FILE`.
 Calls already covered by earlier results or memory at or above `--from-cost` are skipped without probing. Its `--out` file holds `woken`
 entries (each with `call`, `cost`, `program`, and any coupled `moving` arguments) that `find.py --from`, `loops.py` and `rounds.py` read directly.
 

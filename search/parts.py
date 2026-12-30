@@ -7,10 +7,10 @@ import math
 import random
 
 import wake
-from engine import COST_FIELDS, in_turns
+from engine import in_turns, ran_well
 from steps import bounds, deeper, default_step, finished, names, text
 
-PART_FIELDS = [*COST_FIELDS, "sent"]
+PART_FIELDS = [*wake.WAKE_FIELDS, "sent"]
 REPEAT_COUNTS, ROUGH_REPEATS, MIDDLE_REPEATS, RATE_REPEATS = (1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 128, 256), 64, 1024, 3
 PART_TRY_CAP, PARTS_PER_ASK = 3e9, 24
 LOOKING_BUDGET, BEAM_WIDTH, FORMS_LOOKED_AT = 2e11, 4, 240
@@ -36,7 +36,7 @@ class Parts:
         if not a or not a.get("ok") or a.get("stopped") or a.get("odd"):
             return 0, 0
         steps = a.get("steps") or ()
-        if not steps or any(s.get("skipped", 0) or s.get("calls", 1) <= s.get("skipped", 0) for s in steps):
+        if not steps or not ran_well(self.s, steps):
             return 0, 0
         return sum(s.get("ins", 0) for s in steps), sum(s.get("sent", 0) for s in steps)
 
@@ -170,7 +170,7 @@ class Parts:
         if not a or not a.get("ok") or a.get("stopped") or a.get("odd"):
             return None
         steps = a.get("steps") or ()
-        if len(steps) < len(full) or any(s.get("skipped", 0) or s.get("calls", 1) <= s.get("skipped", 0) for s in steps):
+        if len(steps) < len(full) or not ran_well(self.s, steps):
             return None
         idx = len(seq) - 1
         after, before = steps[idx].get("meters", {}), steps[idx - 1].get("meters", {}) if idx > 0 else {}
@@ -394,7 +394,7 @@ class Parts:
         return out
 
     def possible(self, front, forms):
-        ran = lambda a: (bool(a and a.get("ok") and not any(s.get("skipped") for s in (a.get("steps") or ())[:-1])),)
+        ran = lambda a: (bool(a and a.get("ok") and not any(s.get("skipped") for s in (a.get("steps") or ())[:-1]) and not any(s.get("refused") for s in a.get("steps") or ())),)
         return [f for f, (ok, *_) in zip(forms, self.values(forms, GROUP_TRY_CAP, front=front, read=ran)) if ok]
 
     def drawn(self, r, call):
