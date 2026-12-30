@@ -102,9 +102,11 @@ class Component:
 
     def carry(self, given, out):
         files = [Path(f"{out}.from") / f"{name}.jsonl" for name in given]
+        if self.schema.taken:
+            files.append(Path(f"{out}.from") / f"{self.name}.jsonl")
         for file in files:
             file.parent.mkdir(exist_ok=True)
-            file.write_text("".join(json.dumps(d) + "\n" for d in given[file.stem]))
+            file.write_text("".join(json.dumps(d) + "\n" for d in given.get(file.stem) or self.memory.of("find")))
         try:
             return take.lines_of_result(self.call("find", "--seed", self.a.seed, "--budget", self.a.budget, "--pairs", 0, "--leave", "begin", "alone", "changes", "levels", "--from", *files, out=out), f"finds of {', '.join(given)}")
         finally:

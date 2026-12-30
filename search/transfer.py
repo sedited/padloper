@@ -8,7 +8,7 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from engine import LARGE_STATE_CALLS, LARGEST_BATCH_DIVISOR, MAKE_CAP, TRY_SLACK, Schema, bounds, count, finished, in_turns, instructions, is_object, made, most_expensive, named, names, whole
+from engine import LARGE_STATE_CALLS, LARGEST_BATCH_DIVISOR, MAKE_CAP, PART_SEPARATOR, TRY_SLACK, Schema, bounds, count, finished, in_turns, instructions, is_object, made, most_expensive, named, names, target_name, whole
 from fill import FULLER_FACTOR, ROW_ORDER, probes
 
 CARRY_SHARE, CARRY_ALONE_SHARE, CARRIED_STATE_SHARE, CARRIED_STATES_KEPT = 0.1, 0.3, 0.04, 2
@@ -16,6 +16,7 @@ CARRIED_COST_FACTOR, LEAST_COMPARED_COST = 1.5, 1e7
 CARRIED_COPY_DIVISOR, LEVEL_LOSS_FACTOR = 32, 4
 TOP_NUMBER_SHARE, LEAST_LEVEL_SHARE = 0.9, 0.1
 MAKING_PROGRAMS, MAKING_ROUNDS, DENSEST_VALUES, SMALL_USE_COST, LARGE_USE_SHARES = 10, 2, 3, 1e9, (1, 0.9, 0.5, 0.2)
+VALUE_STEP_FACTOR, FIRST_LOOK_SHARE = 4, 0.5
 
 
 def said(a):
@@ -295,7 +296,7 @@ def makers(schema):
     return {component for _, a in schema.taken for component in a["made_by"]}
 
 
-def values(e, files):
+def made_values(e, files):
     out = []
     for call, a in e.schema.taken:
         of = collections.defaultdict(list)
@@ -312,9 +313,7 @@ def values(e, files):
                 for at, x in enumerate(some):
                     if len(x["value"]) <= a["max_len"]:
                         rows[component].setdefault(str(x["value"]), (x["ins"] / x["sent"], x["ins"], {"c": call, "a": {a["name"]: {"made_by": component, "program": json.loads(text), "at": at}}}))
-        for some in rows.values():
-            some = sorted(some.values(), key=lambda x: -x[0])
-            out += [*some[:DENSEST_VALUES], *(x for x in [max(some, key=lambda x: x[1])] if x not in some[:DENSEST_VALUES])]
+        out += [sorted(some.values(), key=lambda x: -x[0]) for some in rows.values()]
         if jobs:
             e.log(f"{len(jobs)} programs of {', '.join(sorted({c for c, _ in jobs}))} made {sum(map(len, rows.values()))} values for {call}")
     return out
@@ -332,8 +331,60 @@ def uses(schema, taker, n):
                 yield (call, a["name"]), size, {"c": call, "a": {**base, a["name"]: size if a["kind"] == "int" else {**base[a["name"]], "n": size}}}
 
 
-def carry_values(e, files, share=CARRY_SHARE):
-    start, money, some, judged = e.spent, share * e.budget, sorted(values(e, files), key=lambda x: x[1]), collections.defaultdict(list)
+def values(rows):
+    return [x for some in rows for x in [*some[:DENSEST_VALUES], *(x for x in [max(some, key=lambda x: x[1])] if x not in some[:DENSEST_VALUES])]]
+
+
+def larger_values(some):
+    out = []
+    for x in some:
+        if all(max(x[1], y[1]) >= VALUE_STEP_FACTOR * min(x[1], y[1]) for y in out):
+            out.append(x)
+    return sorted(out, key=lambda x: x[1])
+
+
+def without(steps, call):
+    out = [{**s, "s": without(s["s"], call)} if "s" in s else s for s in steps if s.get("c") != call]
+    return [s for s in out if s.get("s", True)]
+
+
+def known_costs(finds):
+    return {d["target"]: d["cost"] for d in sorted(finds, key=lambda d: d.get("cost", 0)) if d["what"] == "find" and not d.get("old")}
+
+
+def carry_into_finds(e, rows, finds, share=CARRY_SHARE):
+    start, money, cap, known, programs = e.spent, share * e.budget, e.budget / LARGEST_BATCH_DIVISOR, known_costs(finds), {}
+    for d in sorted((d for d in finds if d["what"] == "find" and not d.get("old")), key=lambda d: -d["cost"]):
+        if not d.get("settings") and '"made_by"' not in json.dumps(d["program"]):
+            programs.setdefault(json.dumps(d["program"]["steps"]), d)
+    texts, ladders = [text for text, _ in in_turns(programs.items(), lambda t: t[1]["target"])], [larger_values(some) for some in rows]
+    if not texts or not ladders:
+        return
+
+    def look(ways, limit):
+        def one(way):
+            if e.spent - start >= limit:
+                return None
+            text, ladder, at = way
+            put = ladder[at][2]
+            a = e.ask({"steps": [put, *without(json.loads(text), put["c"])], "digest": "none"}, cap)
+            return a and (max((c["max"] / max(known.get(target_name(t), 0), LEAST_COMPARED_COST) for t, c in most_expensive(a).items()), default=0), a["spent"])
+        return [(way, *got) for way, got in zip(ways, e.map(one, ways)) if got]
+
+    seen = look([(texts[k - i], ladder, 0) for k in range(len(texts) + len(ladders) - 1) for i, ladder in enumerate(ladders) if 0 <= k - i < len(texts)], FIRST_LOOK_SHARE * money)
+    looked, most = len(seen), 0
+    while seen and e.spent - start < money:
+        most = max(most, *(rise for _, rise, _ in seen))
+        seen = [x for x in sorted(seen, key=lambda x: -x[1]) if x[0][2] + 1 < len(x[0][1]) and x[2] * x[0][1][x[0][2] + 1][1] <= cap * x[0][1][x[0][2]][1]]
+        seen = seen[e.jobs:] + look([(text, ladder, at + 1) for (text, ladder, at), *_ in seen[:e.jobs]], money)
+    most = max([most, *(rise for _, rise, _ in seen)])
+    e.log(f"{len(texts)} programs known, {looked} times with a value of others in front, up to {most:.3g} times what was known, spent {e.spent - start:.3g}")
+
+
+def carry_values(e, files, share=CARRY_SHARE, own=()):
+    start, money, judged = e.spent, share * e.budget, collections.defaultdict(list)
+    all_values = made_values(e, files)
+    some = sorted(values(all_values), key=lambda x: x[1])
     paid = e.spent - start
     if not some:
         return
@@ -356,12 +407,14 @@ def carry_values(e, files, share=CARRY_SHARE):
         for call in {way[0] for _, way, *_ in l}:
             judged[call].append(max((x for x in l if x[1][0] == call), key=lambda x: x[0]))
     e.log(f"{len(some)} values tried, {sum(map(len, judged.values()))} work in {', '.join(sorted(judged)) or 'no call'}; spent {paid:.3g} to make them and {e.spent - start - paid:.3g} to try them")
+    best = known_costs(own)
     for call, rows in judged.items():
         for _, way, size, t, put in sorted(rows, key=lambda x: -x[0])[:DENSEST_VALUES]:
             cap, most = min(e.budget / LARGEST_BATCH_DIVISOR, start + paid + money - e.spent), 0
             less = use(put, [z for other, _, z in uses(e.schema, put["c"], size // 2) if other == way], cap)[0].get("room", {})
             room = min(((of - floor) / (top - floor) for limit, (_, floor, of, top) in t.get("room", {}).items() if top > max(floor, less.get(limit, (floor,))[-1])), default=math.inf)
-            for share in LARGE_USE_SHARES if cap > 2 * t["spent"] and room > 1 else ():
+            likely = t["ins"] * room > max(best.get(target_name(call + PART_SEPARATOR + t["part"]), 0), best.get("call:" + t["part"], 0))
+            for share in LARGE_USE_SHARES if cap > 2 * t["spent"] and room > 1 and likely else ():
                 large, z = next((n, z) for other, n, z in uses(e.schema, put["c"], size * share * min(cap / t["spent"], room)) if other == way)
                 now = use(put, [z], cap)[0]
                 if now.get("ins", 0) > t["ins"]:
@@ -370,3 +423,4 @@ def carry_values(e, files, share=CARRY_SHARE):
                     break
             if most and room * t["spent"] > cap:
                 break
+    carry_into_finds(e, all_values, own, money / e.budget)

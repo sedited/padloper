@@ -286,6 +286,11 @@ def instructions(find):
     return find.get("instructions", find["cost"])
 
 
+def target_name(t):
+    n = caller(t)
+    return t if by_time(t) else "call:" + t if PART_SEPARATOR not in t else "step:" + (n if t in (n + PART_SEPARATOR, n + PART_SEPARATOR + n) else t)
+
+
 def same_execution(target):
     n = untimed(target)
     return {n, n + PART_SEPARATOR + n} if PART_SEPARATOR not in n else {n}

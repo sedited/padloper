@@ -29,7 +29,7 @@ from engine import (
     CAP_MARGIN, CAUSE_COST, CLEARLY_MORE, CONFIRM_SEEDS, COST_FIELDS, COST_GUESS_MARGIN, COST_MARGIN, DEFAULT_BUDGET, HIGH_LEVEL_SHARE,
     LARGEST_BATCH_DIVISOR, LARGEST_RUN_DIVISOR, LEAST_FIND_COST, LEAST_TIME_LEAD, LOOSE_CAP_MARGIN, NEGLIGIBLE_COST, ODD_COST_WEIGHT, PART_SEPARATOR,
     SHARED_SLOTS, SLIGHTLY_MORE, STATE_SLACK, TRY_SLACK, USUAL_COST, Engine, Find, Schema, Shared, bounds, by_time, caller, causes, count, finished,
-    is_number_list, is_object, least_time, long_lists, most_expensive, named, names, shown, until, untimed, weighed, whole,
+    is_number_list, is_object, least_time, long_lists, most_expensive, named, names, shown, target_name, until, untimed, weighed, whole,
 )
 from project import place
 from recipes import Recipes, copied, objects, rename
@@ -322,8 +322,10 @@ class Search:
 
     def carry(self, given, aside):
         share = CARRY_ALONE_SHARE if "levels" in self.leave else CARRY_SHARE
+        own = [f for f in given if Path(f).suffix == ".jsonl" and Path(f).stem == self.s.raw["component"]]
+        given = [f for f in given if f not in own]
         if given and self.s.taken:
-            carry_values(self.e, given, share)
+            carry_values(self.e, given, share, [json.loads(line) for f in own for line in Path(f).read_text().splitlines()])
         new, more = carried_states(self.e, given, self.fills, aside, share) if given else ((), ())
         self.fills += new
         for i in more:
@@ -1511,11 +1513,6 @@ class Finish:
             elif not cheaper:
                 break
         return Find(cost, spent, {"steps": steps, "digest": "none"})
-
-
-def target_name(t):
-    n = caller(t)
-    return t if by_time(t) else "call:" + t if PART_SEPARATOR not in t else "step:" + (n if t in (n + PART_SEPARATOR, n + PART_SEPARATOR + n) else t)
 
 
 def most_expensive_steps(out):
