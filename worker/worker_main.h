@@ -482,6 +482,7 @@ struct Component {
     // The program goes on with another call than the one before.
     virtual void other_call() {}
     int last_call{-1};
+    bool refused{false}; // the component refused as a whole what this call handed in; the call was made all the same, exec() returns true
     // Run call number `call` (schema order). Return false if it is not valid now (skipped). Use m.run() around the call that is measured.
     virtual bool exec(int call, const Values& a, Meter& m, i64& ret) = 0;
     virtual void meters(std::vector<i64>& out) = 0;              // schema order
@@ -727,12 +728,13 @@ struct Record {
     std::array<u64, CALLS> sum; std::array<u64, PARTS> most; std::array<uint8_t, PARTS> part; // of the step that runs, and of each top-level step
     std::array<Whole, WHOLES> wholes;
     std::array<Uses, PARTS> uses;
+    std::array<u64, CALLS> refused; std::array<u64, PARTS> refused_in; // calls that the component refused, by call and by top-level step
     void use(size_t step)
     {
         if (step >= PARTS) return;
         for (size_t i = 0; i < g_use.n; ++i) { const Use& u = g_use.all[i]; if (Use* s = uses[step].find(u.limit)) *s = {u.limit, s->used + u.used, u.floor, u.of, std::max(s->most, u.used)}; else uses[step].add(u); }
     }
-    void clear(size_t steps) { for (size_t i = 0; i < std::min(steps, PARTS); ++i) uses[i].n = 0; fair.fill({}); more.fill(false); for (auto& x : at) x.fill(0); n = 0; sum.fill(0); std::fill_n(most.begin(), std::min(steps, PARTS), 0); }
+    void clear(size_t steps) { for (size_t i = 0; i < std::min(steps, PARTS); ++i) uses[i].n = 0; fair.fill({}); more.fill(false); for (auto& x : at) x.fill(0); n = 0; sum.fill(0); refused.fill(0); std::fill_n(most.begin(), std::min(steps, PARTS), 0); std::fill_n(refused_in.begin(), std::min(steps, PARTS), 0); }
 };
 inline Record g_record;
 inline std::string named(const std::string& s) { return '"' + s + '"'; }
@@ -757,7 +759,7 @@ struct Runner {
     const Schema& sc; const Program& p; Component& c; Meter& m; Memory& mem;
     std::vector<CallStat> cs; std::vector<StepStat> ss;
     std::vector<i64> idx; i64 round{0}; int top{0}, current{-1}; bool stopped{false}, full{false}; i64 cut{-1}, heap{0}, looked{0}; u64 looks{0}; // which call of step `top` was not run to its end
-    u64 start{0}; Values vals; uint32_t length{0}; bool odd{false}; u64 passed{0}; i64 gone{0}; // the pass's instructions and time in this round
+    u64 start{0}; Values vals; uint32_t length{0}; bool odd{false}; u64 refused{0}, passed{0}; i64 gone{0}; // the pass's instructions and time in this round
    
     Runner(const Schema& s, const Program& pr, Component& co, Meter& me, Memory& mm) : sc(s), p(pr), c(co), m(me), mem(mm), cs(s.calls.size()), ss(pr.steps.size()) { if (cs.size() > CALLS) abort(); g_record.clear(ss.size()); }
 
@@ -776,7 +778,7 @@ struct Runner {
             } else { vals.v[i] = eval(v, idx, round); ok = fits(vals.v[i]); }
         }
         i64 ret = 0; m.begin(); current = s.call; const u64 seen = m.now;
-        c.sent = c.waited = 0; c.paid = {}; g_use.n = 0; const i64 before = c.odd;
+        c.sent = c.waited = 0; c.paid = {}; c.refused = false; g_use.n = 0; const i64 before = c.odd;
         if (s.call != c.last_call) { c.other_call(); c.last_call = s.call; }
 #ifdef PADLOPER_FULL
         for (const Places::Want& w : p.places) if (w.step == top && w.at == st.at) Places::begin(w, w.part == s.call ? -1 : w.part);
@@ -796,6 +798,7 @@ struct Runner {
         }
         whole(s.call, ok ? m.last.ins : 0, at);
         if (!ok) { ++st.skipped; ++q.skipped; if (p.trace) st.trace.push_back(0); for (const auto& [call, k] : m.follow) book(call, k, at, 0); return; }
+        if (c.refused) { ++refused; ++g_record.refused[s.call]; if (size_t(top) < PARTS) ++g_record.refused_in[top]; }
         st.ret = ret; if (p.trace) st.trace.push_back(m.last.ins);
         book(s.call, m.last, at, ret);
         for (const auto& [call, k] : m.follow) book(call, k, at, 0);
@@ -931,18 +934,18 @@ struct Runner {
         start = m.now = m.ins.read();
         const int n = p.steps.size(); const int from = p.rounds ? p.from : n;
         until(from);
-        std::vector<u64> li, lk, ll, la, lsk, lse, lwa, lpa, ld, lsh; std::vector<Amounts> lpr; std::vector<std::vector<i64>> lme; std::vector<u64> before(cs.size()); bool stable = false; u64 cost = 0;
+        std::vector<u64> li, lk, ll, la, lsk, lre, lse, lwa, lpa, ld, lsh; std::vector<Amounts> lpr; std::vector<std::vector<i64>> lme; std::vector<u64> before(cs.size()); bool stable = false; u64 cost = 0;
         if (p.rounds) {
             for (i64 r = 0; r < p.rounds && !stopped; ++r) {
                 Amounts pr{}; const auto count = [&](i64 sign) { for (int i = p.from; i <= p.to; ++i) for (size_t k = 0; k < pr.size(); ++k) pr[k] += sign * ss[i].paid[k]; }; count(-1);
 #ifdef PADLOPER_FULL
                 turn = {}; held = 0;
 #endif
-                round = r; before.clear(); for (const CallStat& q : cs) before.push_back(q.ins);
+                refused = 0; round = r; before.clear(); for (const CallStat& q : cs) before.push_back(q.ins);
                 Cost t0; u64 sk0 = 0, se = 0, wa = 0; for (int i = p.from; i <= p.to; ++i) { t0.ins += ss[i].sum.ins; t0.kins += ss[i].sum.kins; t0.l2 += ss[i].sum.l2; t0.allocs += ss[i].sum.allocs; sk0 += ss[i].skipped; se -= ss[i].sent; wa -= ss[i].waited; }
                 for (int i = p.from; i <= p.to && !stopped; ++i) run_top(i, r + 1 == p.rounds);
                 Cost t1; u64 sk1 = 0; for (int i = p.from; i <= p.to; ++i) { t1.ins += ss[i].sum.ins; t1.kins += ss[i].sum.kins; t1.l2 += ss[i].sum.l2; t1.allocs += ss[i].sum.allocs; sk1 += ss[i].skipped; se += ss[i].sent; wa += ss[i].waited; }
-                li.push_back(t1.ins - t0.ins); lk.push_back(t1.kins - t0.kins); ll.push_back(t1.l2 - t0.l2); la.push_back(t1.allocs - t0.allocs); lsk.push_back(sk1 - sk0); lse.push_back(se); lwa.push_back(wa);
+                li.push_back(t1.ins - t0.ins); lk.push_back(t1.kins - t0.kins); ll.push_back(t1.l2 - t0.l2); la.push_back(t1.allocs - t0.allocs); lsk.push_back(sk1 - sk0); if (refused || !lre.empty()) { lre.resize(r); lre.push_back(refused); } lse.push_back(se); lwa.push_back(wa);
                 count(1); lpr.push_back(pr);
 #ifdef PADLOPER_FULL
                 rounds.push_back(turn);
@@ -966,7 +969,7 @@ struct Runner {
         if (want("steps")) o += "\"steps\":[";
         for (int i = 0; i < n && want("steps"); ++i) {
             StepStat& s = ss[i]; if (i) o += ',';
-            o += '{'; field(o, "calls", s.calls); field(o, "skipped", s.skipped); field(o, "ins", s.sum.ins); field(o, "kins", s.sum.kins); field(o, "l2", s.sum.l2); field(o, "allocs", s.sum.allocs); field(o, "peak", s.sum.peak); ifield(o, "sent", s.sent); if (s.paid != Amounts{} && want("paid")) { o += "\"paid\":{"; for (size_t k = 0; k < sc.prices.size(); ++k) if (s.paid[k]) put(o, sc.prices[k].name, s.paid[k]); close(o); o += ','; } ifield(o, "ret", s.ret); if (s.odd) ifield(o, "odd", s.odd); if (size_t(i) < PARTS && g_record.most[i] && want("whole")) o += "\"part\":" + named(sc.calls[g_record.part[i]].name) + ",";
+            o += '{'; field(o, "calls", s.calls); field(o, "skipped", s.skipped); if (size_t(i) < PARTS && g_record.refused_in[i]) field(o, "refused", g_record.refused_in[i]); field(o, "ins", s.sum.ins); field(o, "kins", s.sum.kins); field(o, "l2", s.sum.l2); field(o, "allocs", s.sum.allocs); field(o, "peak", s.sum.peak); ifield(o, "sent", s.sent); if (s.paid != Amounts{} && want("paid")) { o += "\"paid\":{"; for (size_t k = 0; k < sc.prices.size(); ++k) if (s.paid[k]) put(o, sc.prices[k].name, s.paid[k]); close(o); o += ','; } ifield(o, "ret", s.ret); if (s.odd) ifield(o, "odd", s.odd); if (size_t(i) < PARTS && g_record.most[i] && want("whole")) o += "\"part\":" + named(sc.calls[g_record.part[i]].name) + ",";
             if (size_t(i) < PARTS && g_record.uses[i].n && want("room")) {
                 o += "\"room\":{";
                 for (size_t k = 0; k < g_record.uses[i].n; ++k) { const Use& u = g_record.uses[i].all[k]; o += named(u.limit) + ":[" + std::to_string(u.used) + "," + std::to_string(u.floor) + "," + std::to_string(u.of) + "," + std::to_string(u.most) + "],"; }
@@ -985,7 +988,7 @@ struct Runner {
         if (want("calls")) o += "\"calls\":{";
         for (size_t i = 0; i < cs.size() && want("calls"); ++i) {
             const CallStat& q = cs[i]; if (!q.calls && !q.skipped) continue;
-            o += '"' + sc.calls[i].name + "\":{"; field(o, "calls", q.calls); field(o, "skipped", q.skipped); field(o, "ins", q.ins); field(o, "max", q.max.ins); ifield(o, "max_step", q.step); ifield(o, "max_at", q.at);
+            o += '"' + sc.calls[i].name + "\":{"; field(o, "calls", q.calls); field(o, "skipped", q.skipped); if (g_record.refused[i]) field(o, "refused", g_record.refused[i]); field(o, "ins", q.ins); field(o, "max", q.max.ins); ifield(o, "max_step", q.step); ifield(o, "max_at", q.at);
             field(o, "max_kins", q.max.kins); field(o, "max_l2", q.max.l2); field(o, "max_allocs", q.max.allocs); field(o, "max_peak", q.max.peak); ifield(o, "max_ret", q.ret);
 #ifdef PADLOPER_FULL
             more(o, "max_", q.max);
@@ -1014,7 +1017,7 @@ struct Runner {
         }
         if (want("whole")) { close(o); o += ','; }
         if (p.rounds && want("loop")) {
-            o += "\"loop\":{"; arr(o, "ins", li); arr(o, "kins", lk); arr(o, "l2", ll); arr(o, "allocs", la); arr(o, "skipped", lsk); arr(o, "sent", lse); arr(o, "waited", lwa); if (want("paid")) { o += "\"paid\":{"; for (size_t k = 0; k < sc.prices.size(); ++k) { std::vector<i64> one; for (const auto& x : lpr) one.push_back(x[k]); arr(o, sc.prices[k].name.c_str(), one, true); } close(o); o += ','; } if (p.pass >= 0) arr(o, "pass", lpa); o += "\"calls\":{"; for (size_t i = 0; i < cs.size(); ++i) if (before[i]) put(o, sc.calls[i].name, before[i]); close(o); o += ",\"meters\":["; for (size_t r = 0; r < lme.size(); ++r) { o += r ? ",[" : "["; for (size_t i = 0; i < lme[r].size(); ++i) o += (i ? "," : "") + std::to_string(lme[r][i]); o += ']'; } o += "],"; if (!p.looks.empty()) arr(o, "looks", p.looks); hexarr(o, "digest", ld); hexarr(o, "shape", lsh);
+            o += "\"loop\":{"; arr(o, "ins", li); arr(o, "kins", lk); arr(o, "l2", ll); arr(o, "allocs", la); arr(o, "skipped", lsk); if (!lre.empty()) arr(o, "refused", lre); arr(o, "sent", lse); arr(o, "waited", lwa); if (want("paid")) { o += "\"paid\":{"; for (size_t k = 0; k < sc.prices.size(); ++k) { std::vector<i64> one; for (const auto& x : lpr) one.push_back(x[k]); arr(o, sc.prices[k].name.c_str(), one, true); } close(o); o += ','; } if (p.pass >= 0) arr(o, "pass", lpa); o += "\"calls\":{"; for (size_t i = 0; i < cs.size(); ++i) if (before[i]) put(o, sc.calls[i].name, before[i]); close(o); o += ",\"meters\":["; for (size_t r = 0; r < lme.size(); ++r) { o += r ? ",[" : "["; for (size_t i = 0; i < lme[r].size(); ++i) o += (i ? "," : "") + std::to_string(lme[r][i]); o += ']'; } o += "],"; if (!p.looks.empty()) arr(o, "looks", p.looks); hexarr(o, "digest", ld); hexarr(o, "shape", lsh);
             o += std::string("\"stable\":") + (stable ? "true," : "false,"); field(o, "cost", cost); close(o); o += ',';
         }
         // A call that was cut off leaves the component half changed: even walking its containers may never end.

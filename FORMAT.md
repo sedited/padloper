@@ -80,14 +80,16 @@ The value of a list that others make is `{"made_by":"NAME","program":{...},"at":
 
 Numbers of objects may be above `hi`, so that loops can always use new ones. Any other value outside its range, and a call that is not valid in the state it meets, makes the call **skipped**: it does not run, costs nothing and is counted. That is no error.
 
+A call that ran, but whose component would not take what it was handed, as a whole, is **refused**: `"refused":N` says how many of them a step, an entry of `calls` or each round of a loop had. They count in `calls` and in every cost. The field is left out where there is none.
+
 ## Answer
 ```
 {"id":7,"ok":true,
- "steps":[{"calls":..,"skipped":..,"ins":..,"kins":..,"l2":..,"allocs":..,"peak":..,"sent":..,"paid":{"NAME":..},"ret":..,"odd":..,"part":"NAME",
+ "steps":[{"calls":..,"skipped":..,"refused":..,"ins":..,"kins":..,"l2":..,"allocs":..,"peak":..,"sent":..,"paid":{"NAME":..},"ret":..,"odd":..,"part":"NAME",
            "room":{"LIMIT":[used,floor,of,most]},"meters":{"NAME":..},"digest":"16 hex digits","shape":"16 hex digits","trace":[..],"cov":[[edge,count],..]},...],
- "calls":{"Add":{"calls":..,"skipped":..,"ins":..,"max":..,"max_step":..,"max_at":..,"max_kins":..,"max_l2":..,"max_allocs":..,"max_peak":..,"max_ret":..},...},
+ "calls":{"Add":{"calls":..,"skipped":..,"refused":..,"ins":..,"max":..,"max_step":..,"max_at":..,"max_kins":..,"max_l2":..,"max_allocs":..,"max_peak":..,"max_ret":..},...},
  "whole":{"Add":{"PART":{"max":..,"max_step":..,"max_at":..,"with":{"NAME":..}},...},...},
- "loop":{"ins":[one for each round],"kins":[..],"l2":[..],"allocs":[..],"skipped":[..],"sent":[..],"waited":[..],"paid":{"NAME":[..]},"pass":[..],
+ "loop":{"ins":[one for each round],"kins":[..],"l2":[..],"allocs":[..],"skipped":[..],"refused":[..],"sent":[..],"waited":[..],"paid":{"NAME":[..]},"pass":[..],
          "calls":{"Add":..},"meters":[[..],..],"looks":[..],"digest":[..],"shape":[..],"stable":true,"cost":..},
  "meters":{..},"digest":"..","shape":"..","odd":..,"stopped":true,"full":true,"cut":[step,at],"heap":..,"setup":..,"tries":[ANSWER,...],
  "spent":..}
