@@ -20,7 +20,7 @@ sys.path.insert(0, str(HERE))
 import measure
 import parts
 import replay
-from engine import CLEARLY_MORE, CONFIRM_SEEDS, COST_FIELDS, UNLIMITED_BUDGET, Engine, Schema, Shared, bounds, caller, count, instructions, is_object, most_expensive, names, settings
+from engine import CLEARLY_MORE, CONFIRM_SEEDS, COST_FIELDS, UNLIMITED_BUDGET, Engine, Schema, Shared, bounds, caller, count, instructions, is_object, is_plain_list, long_lists, most_expensive, names, settings
 from project import place
 
 FIRST_ROUNDS, LOOP_ROUNDS, LATER_ROUNDS, LONG_LOOP_ROUNDS = 5, 30, 1000, 3840
@@ -745,6 +745,9 @@ class Loops:
         a = r.choice([None, *self.s.calls[at["c"]]["args"]] if "c" in at else [None])
         if not a:
             at["n"] = self.number(r, at.get("n", 1))
+        elif is_plain_list(a) and r.random() < 0.5:
+            old = at["a"].get(a["name"])
+            at["a"][a["name"]] = {**old, "n": min(a["max_len"], max(1, round(old.get("n", 1) * 2 ** r.uniform(-1, 1))))} if isinstance(old, dict) and r.random() < 0.5 else self.s.long_list(r, a, old)
         elif a["kind"] == "list" and a.get("options"):
             at["a"][a["name"]] = [r.randrange(len(a["options"]))]
         elif is_object(a) or a["kind"] == "list":
@@ -795,6 +798,9 @@ class Loops:
             for a in self.s.calls[call]["args"]:
                 if a["kind"] == "int" and args == self.options(call)[0]:
                     for v in {min(a["hi"], a["lo"] + 1), a["hi"], *a.get("learned", ())} - {a["lo"]}:
+                        yield {**base, "a": {**base["a"], a["name"]: v}}
+                elif is_plain_list(a) and args == self.options(call)[0]:
+                    for v in long_lists(a):
                         yield {**base, "a": {**base["a"], a["name"]: v}}
 
     def again(self, body, j, call):
