@@ -8,7 +8,7 @@ import math
 import random
 import types
 
-from engine import COST_GUESS_MARGIN, LOOSE_CAP_MARGIN, NEGLIGIBLE_COST, SHORT_RUN_CAP, STATE_SLACK, TRY_SLACK, bounds, is_object, named, whole
+from engine import COST_GUESS_MARGIN, LOOSE_CAP_MARGIN, NEGLIGIBLE_COST, SHORT_RUN_CAP, STATE_SLACK, TRY_SLACK, bounds, is_plain_list, is_object, long_lists, named, whole
 
 ROW_ORDER = ((1, 0, 0), (0, 1, 0), 0)
 COLUMN_ORDER = ((1, 0, 0), (0, 1, 0), 1)
@@ -68,11 +68,15 @@ def reach(e, phase, n, used):
             v = args.get(a["name"])
             if is_object(a) and v is not None and n:
                 last = v["n"] - 1 if a["kind"] == "list" else 0
-                if isinstance(v, dict):
+                if numbering(v):
                     by = strides(v, phase["inner"])
                     last += used.get(a["of"], 0) * v["new"] + by[0] * (n - 1) + by[1] * (phase["inner"] - 1) * level
                 out[a["of"]] = max(out.get(a["of"], 0), last + 1)
     return out
+
+
+def numbering(v):
+    return isinstance(v, dict) and "how" in v
 
 
 def strides(v, inner):
@@ -96,7 +100,7 @@ def stretch(e, phase, start, n, used, swap=False, seed=0, turns=None):
         out = {}
         for a in e.schema.calls[call]["args"]:
             v = args.get(a["name"])
-            if isinstance(v, dict):
+            if numbering(v):
                 by = strides(v, inner)
                 if is_object(a):
                     x = {"b": used.get(a["of"], 0) * v["new"] + by[0] * start + by[1] * first * level, "k": list(by)}
@@ -121,13 +125,13 @@ def written(steps, seed):
     call, = row["s"]
     for i in range(rows["n"]):
         for j in range(row["n"]):
-            out.append({"c": call["c"], "a": {k: v if not isinstance(v, dict) else {**v, "b": v["b"] + v["k"][0] * i + v["k"][1] * j, "k": [0]} for k, v in call["a"].items()}})
+            out.append({"c": call["c"], "a": {k: v if not isinstance(v, dict) or "k" not in v else {**v, "b": v["b"] + v["k"][0] * i + v["k"][1] * j, "k": [0]} for k, v in call["a"].items()}})
     random.Random(seed).shuffle(out)
     return [{"n": 1, "s": out}]
 
 
 def crossed(schema, phase):
-    return any({"outer", "inner"} <= {args[a]["how"] for a, *_ in schema.objects[call] if isinstance(args.get(a), dict)} for _, call, args in phase["parts"])
+    return any({"outer", "inner"} <= {args[a]["how"] for a, *_ in schema.objects[call] if numbering(args.get(a))} for _, call, args in phase["parts"])
 
 
 class Way:
@@ -142,7 +146,7 @@ class Way:
             self.corners.append((even, even))
 
     def most(self, phase, how):
-        return min(a["hi"] + 1 for _, call, args in phase["parts"] for a in self.e.schema.calls[call]["args"] if is_object(a) and isinstance(args.get(a["name"]), dict) and args[a["name"]]["how"] == how)
+        return min(a["hi"] + 1 for _, call, args in phase["parts"] for a in self.e.schema.calls[call]["args"] if is_object(a) and numbering(args.get(a["name"])) and args[a["name"]]["how"] == how)
 
     def sized(self, n):
         part = n[0] * n[1] / math.prod(self.corners[0])
@@ -173,7 +177,7 @@ class Way:
 
     def adder(self, n):
         p = max(self.phases, key=lambda p: len(reach(self.e, p, 1, {})))
-        out = [{"c": c, "a": {k: ([0] if "n" in v else 0) if isinstance(v, dict) and is_object(a) else a["lo"] if isinstance(v, dict) else v for a in self.e.schema.calls[c]["args"] for k, v in args.items() if k == a["name"]}} for _, c, args in p["parts"]]
+        out = [{"c": c, "a": {k: ([0] if "n" in v else 0) if numbering(v) and is_object(a) else a["lo"] if numbering(v) else v for a in self.e.schema.calls[c]["args"] for k, v in args.items() if k == a["name"]}} for _, c, args in p["parts"]]
         for z in defined(self.e, p, {}, reach(self.e, {**p, "inner": 1}, 1, {})):
             name = self.e.schema.calls[z["c"]]["args"][0]["name"]
             out.insert(0, {"c": z["c"], "a": {**{q: {**v, "k": [0, *v["k"]]} if isinstance(v, dict) else v for q, v in z["a"].items()}, name: 0}})
@@ -203,7 +207,7 @@ class Climb:
             return {"how": r.choice(NUMBERING_WAYS), "by": by, "new": int(r.random() < 0.7), **n} if n or r.random() < 0.75 else 0
         lo, hi = bounds(a)
         if a["kind"] == "list":
-            return None
+            return self.s.long_list(r, a) if is_plain_list(a) else None
         if a["kind"] == "int" and r.random() < 0.2:
             return {"how": r.choice(NUMBERING_WAYS), "by": 1}
         return r.randint(lo, hi) if a.get("options") else r.choice([lo, hi, self.s.limit(r, a, hi, self.numbers)])
@@ -229,26 +233,26 @@ class Climb:
             part[0] *= looped
             for a in self.s.calls[part[1]]["args"]:
                 v = part[2].get(a["name"])
-                if isinstance(v, dict):
+                if numbering(v):
                     v["how"] = v["how"] if part[0] else "outer" if v["how"] != "inner" else None
                     v |= {"new": 1} if is_object(a) and not self.used.get(a["of"]) else {}
                     if not v["how"]:
                         part[2][a["name"]] = bounds(a)[0] if a["kind"] != "list" else {**v, "how": "outer"}
-        most = [min([a["hi"] + 1 for a in self.s.calls[call]["args"] if is_object(a) and isinstance(args.get(a["name"]), dict) and args[a["name"]]["how"] == "inner"], default=phase["inner"]) for level, call, args in phase["parts"] if level]
+        most = [min([a["hi"] + 1 for a in self.s.calls[call]["args"] if is_object(a) and numbering(args.get(a["name"])) and args[a["name"]]["how"] == "inner"], default=phase["inner"]) for level, call, args in phase["parts"] if level]
         phase = {**phase, "inner": min(phase["inner"], max(most)) if looped else 1}
-        hows = {v["how"] for level, _, args in phase["parts"] for v in args.values() if isinstance(v, dict)}
+        hows = {v["how"] for level, _, args in phase["parts"] for v in args.values() if numbering(v)}
         if looped and all(level for level, *_ in phase["parts"]) and len(hows) < 2 and "outer" not in hows:
-            return self.plain({**phase, "inner": 1, "rounds": phase.get("rounds", 1) * phase["inner"], "parts": [[0, call, {k: {**v, "how": "outer"} if isinstance(v, dict) else v for k, v in args.items()}] for _, call, args in phase["parts"]]})
+            return self.plain({**phase, "inner": 1, "rounds": phase.get("rounds", 1) * phase["inner"], "parts": [[0, call, {k: {**v, "how": "outer"} if numbering(v) else v for k, v in args.items()}] for _, call, args in phase["parts"]]})
         return phase
 
     def wrap(self, phase):
         for part in phase["parts"]:
             part[0] = 1
             for v in part[2].values():
-                if isinstance(v, dict):
+                if numbering(v):
                     v["how"] = self.r.choice(NUMBERING_WAYS[1:])
         phase["inner"] = phase["rounds"]
-        still = [(args, a["name"]) for _, call, args in phase["parts"] for a in self.s.calls[call]["args"] if a["kind"] == "id" and not isinstance(args.get(a["name"]), dict)]
+        still = [(args, a["name"]) for _, call, args in phase["parts"] for a in self.s.calls[call]["args"] if a["kind"] == "id" and not numbering(args.get(a["name"]))]
         if still and self.r.random() < 0.6:
             args, a = self.r.choice(still)
             args[a] = {"how": "outer", "by": 1, "new": 1}
@@ -268,7 +272,7 @@ class Climb:
                     args[a["name"]] = v
                 if a["kind"] == "int" and isinstance(v, int) and v > 1 and r.random() < 0.5:
                     for q in args.values():
-                        if isinstance(q, dict):
+                        if numbering(q):
                             q["by"] = v
             elif x < 0.65 and phase["inner"] == 1 and phase.get("rounds", 1) > 1:
                 self.wrap(phase)
@@ -285,7 +289,7 @@ class Climb:
         return self.plain(phase)
 
     def key(self, phase):
-        return json.dumps([[(level, call, {k: v["how"] for k, v in args.items() if isinstance(v, dict)}) for level, call, args in phase["parts"]], phase["shape"]])
+        return json.dumps([[(level, call, {k: v["how"] for k, v in args.items() if numbering(v)}) for level, call, args in phase["parts"]], phase["shape"]])
 
     def run(self, job):
         phases, cap = job
@@ -332,7 +336,7 @@ class Climb:
         return sum(self.weight[m] * x for m, x in v.items()) / sum(self.weight.values())
 
     def meets(self, phase):
-        moving = [(a["of"], v) for _, call, args in phase["parts"] for a in self.s.calls[call]["args"] for v in [args.get(a["name"])] if isinstance(v, dict) for a in [a if is_object(a) else {"of": None}]]
+        moving = [(a["of"], v) for _, call, args in phase["parts"] for a in self.s.calls[call]["args"] for v in [args.get(a["name"])] if numbering(v) for a in [a if is_object(a) else {"of": None}]]
         if any(of is None or v["new"] for of, v in moving):
             return math.inf
         return max([1, *(self.used.get(of, 0) / v["by"] / (phase["inner"] if v["how"] == "both" else 1) for of, v in moving if v["how"] != "inner")])
@@ -417,6 +421,7 @@ class Climb:
         base = {a["name"]: {"how": "outer", "by": 1, "new": 1} if a["kind"] == "id" else bounds(a)[0] for a in args}
         others = [{**base, a["name"]: v} for a in args if a["kind"] != "id" for v in (range(1, len(a["options"])) if a.get("options") else [a["hi"]])]
         crossed = [(a["hi"] + 1, {**base, a["name"]: {"how": "inner", "by": 1, "new": 1}}) for a in args if a["kind"] == "id" and any(b["kind"] == "id" and b["of"] != a["of"] for b in args)]
+        others += [{**base, a["name"]: v} for a in self.s.calls[call]["args"] if is_plain_list(a) for v in long_lists(a)]
         return [{"parts": [[int(n > 1), call, x]], "inner": n} for n, x in [(1, base), *((1, x) for x in others), *crossed]]
 
     def climb(self, money, seeds=(), stages=CAP_STAGES, turns=0):
@@ -880,7 +885,7 @@ def arrivals(e, phases):
         choices = [a for a in c["args"] if a["kind"] == "choice"]
         if not c.get("auto") and call not in named and call not in s.build and call not in s.outside and choices and [a["kind"] for a in ids] == ["id"] and held.get(ids[0]["of"], 0) > 1:
             of = ids[0]["of"]
-            came = [[level, n, {k: {**v, "new": 0} if isinstance(v, dict) and any(a["name"] == k and is_object(a) and a["of"] == of for a in s.calls[n]["args"]) else v for k, v in args.items()}] for level, n, args in first["parts"]]
+            came = [[level, n, {k: {**v, "new": 0} if numbering(v) and any(a["name"] == k and is_object(a) and a["of"] == of for a in s.calls[n]["args"]) else v for k, v in args.items()}] for level, n, args in first["parts"]]
             for a in choices:
                 for v in range(1, len(a["options"])):
                     args = {**{b["name"]: bounds(b)[0] for b in c["args"] if b["kind"] != "list"}, ids[0]["name"]: {"how": "outer", "by": 1, "new": 1}, a["name"]: v}
@@ -930,12 +935,12 @@ def small(way):
 def dealt(e, way):
     first, *more = way.phases
     ids = [a for _, call, _ in first["parts"] for a in e.schema.calls[call]["args"] if a["kind"] == "id"]
-    moves = lambda args, a: isinstance(args.get(a["name"]), dict) and (args[a["name"]]["how"] != "outer" or first["rounds"] <= a["hi"] + 1)
+    moves = lambda args, a: numbering(args.get(a["name"])) and (args[a["name"]]["how"] != "outer" or first["rounds"] <= a["hi"] + 1)
     still = [a for a in ids if not any(moves(args, a) for _, call, args in first["parts"] if a in e.schema.calls[call]["args"]) and a["of"] not in e.schema.owned]
     inner = min([a["hi"] + 1 for a in still], default=1)
     if first["inner"] > 1 or not 1 < inner < first["rounds"]:
         return []
-    turn = lambda a, v: {"how": "inner", "by": 1, "new": 1} if a in still else {**v, "how": "both"} if isinstance(v, dict) else v
+    turn = lambda a, v: {"how": "inner", "by": 1, "new": 1} if a in still else {**v, "how": "both"} if numbering(v) else v
     parts = [[1, call, {**args, **{a["name"]: turn(a, args[a["name"]]) for a in e.schema.calls[call]["args"] if a["name"] in args}}] for _, call, args in first["parts"]]
     return [Way(e, [{**first, "parts": parts, "inner": inner, "rounds": math.ceil(first["rounds"] / inner)}, *more], way.cost)]
 
@@ -1099,7 +1104,7 @@ def solve(e, seed=0):
     owned = {}
     for p in climb.best(48):
         for part in p["parts"] if all_shapes else ():
-            q = climb.plain({**p, "parts": [[0, part[1], {k: {**v, "by": 1} if isinstance(v, dict) else v for k, v in part[2].items()}]], "inner": 1})
+            q = climb.plain({**p, "parts": [[0, part[1], {k: {**v, "by": 1} if numbering(v) else v for k, v in part[2].items()}]], "inner": 1})
             if any(n > 1 for k, n in reach(e, q, 2, {}).items() if k in e.schema.owned):
                 owned.setdefault(climb.key(q), (q, p))
     runs = e.map(lambda x: whole(e.ask(single(e, x[0], all_shapes[0], 4), SHORT_RUN_CAP)), owned.values())
