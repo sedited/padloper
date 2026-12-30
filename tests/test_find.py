@@ -511,6 +511,17 @@ class FindTest(unittest.TestCase):
         self.assertEqual(fill.room(e, full, 200), (25, 250))
         self.assertEqual(fill.room(e, lambda n: None, 200), (0, 0))
 
+    def test_an_expensive_find_leaves_money_and_turns_to_the_others(self):
+        item = lambda n, cost: [Find(cost, cost, {"steps": [{"c": "Make", "n": n, "a": {}}], "digest": "none"}, at=(0, 0))]
+        finds, given = {"Add": item(1, 4e11), "Look": item(2, 1e8)}, []
+        e = types.SimpleNamespace(budget=1e12, spent=3e11, jobs=1, finds=lambda odd=False: {} if odd else finds, journal=types.SimpleNamespace(read=lambda: None), forget=lambda: None, log=lambda line: None, map=lambda f, items: [f(x) for x in items])
+        for least in (-math.inf, find.COMBINE_SHARE):
+            find.combine(e, types.SimpleNamespace(work=given.append, sums=collections.Counter()), least=least)
+        self.assertLess(given[0], 0)
+        self.assertEqual(given[1], find.COMBINE_SHARE * 1e12)
+        c = types.SimpleNamespace(sums={"paid": 1e9})
+        self.assertEqual({*combine.Combine.within(c, finds, given[1])}, {"Look"})
+
     def test_cheap_finds_of_expensive_programs_do_not_tie_up_the_money(self):
         item = lambda n, cost, spent: [Find(cost, spent, {"steps": [{"c": "Make", "n": n, "a": {}}], "digest": "none"})]
         finds = {"Add": item(1, 1e9, 1e10)}

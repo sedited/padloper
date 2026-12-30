@@ -1116,13 +1116,13 @@ def closing(engine, repair=0, most=math.inf):
     return 2.1 * together(expensive, first + most / 2.1)[1] + (repair + PROOF_FACTOR * odd.spent if odd else 0)
 
 
-def combine(engine, c, initial_finds=(), leave=()):
+def combine(engine, c, initial_finds=(), leave=(), least=-math.inf):
     engine.forget()
     for call, finds in (initial_finds.items() if isinstance(initial_finds, dict) else initial_finds):
         for f in finds:
             engine.note(call, f)
     engine.journal.read()
-    money = min(COMBINE_SHARE * engine.budget, engine.budget - engine.spent - closing(engine, most=CLOSING_SHARE * engine.budget))
+    money = min(COMBINE_SHARE * engine.budget, max(least * engine.budget, engine.budget - engine.spent - closing(engine, most=CLOSING_SHARE * engine.budget)))
     if money <= 0:
         refused(engine)
     if "combine" not in leave:
@@ -1503,7 +1503,7 @@ def search(folder, seed, budget, jobs, log, groups=False, save=lambda best: None
             def run_combine():
                 if "combine" not in leave:
                     with ctl.phase("combine"):
-                        combine(e, near, initial_finds, leave)
+                        combine(e, near, initial_finds, leave, COMBINE_SHARE if given and e.schema.taken else -math.inf)
                 else:
                     combine(e, near, initial_finds, leave)
 

@@ -594,7 +594,7 @@ class Combine:
         self.sums.add("better", sum(g > 0.02 for _, g in gains))
         self.sums.add("gained by visit", 0 if maker else max(g for _, g in gains))
         self.e.journal.read()
-        least_cost = EXPENSIVE_PART_SHARE * max(best.values())
+        least_cost = EXPENSIVE_PART_SHARE * max((l[0].cost for l in self.within(self.e.finds(), money).values()), default=0)
         if any(l[0].cost > SLIGHTLY_MORE * max(least_cost, best.get(n, 0)) for n, l in self.e.finds().items()):
             with self.sums.lock:
                 self.sums["open"] = max(self.sums["open"], self.sums["paid"] + money * OPEN_MONEY_SHARE)
@@ -676,6 +676,9 @@ class Combine:
             self.sums["groups"] += held * fits
             return fits
 
+    def within(self, finds, money):
+        return {t: l for t, l in finds.items() if l[0].cost <= money - self.sums["paid"]}
+
     def often(self, kind, share):
         spent = self.sums["groups"] if kind == "group" else self.sums["paid"] - self.sums["groups"]
         return (VISIT_PRIORS[kind] + self.sums["gained by " + kind]) / (1 + max(0, spent) / share)
@@ -689,7 +692,7 @@ class Combine:
                 turn = int(self.sums["turn"])
             r = random.Random(f"combine/{self.seed}/{turn}")
             self.e.journal.read()
-            finds = self.e.finds()
+            finds = self.within(self.e.finds(), money)
             least = min(NEGLIGIBLE_COST, SMALL_COST_SHARE * max((l[0].cost for l in finds.values()), default=0))
             found = {t: l for t, l in finds.items() if l[0].cost > least and l[0].at}
             if not found:
