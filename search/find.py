@@ -1237,8 +1237,24 @@ def shared_first(finds):
     return out
 
 
+def known_costs(own):
+    return {target: cost for target, settings, cost in json.loads(os.environ.get("PADLOPER_KNOWN", "[]")) if settings == own}
+
+
+def is_new(engine, target, f):
+    return f.cost > (LEAST_TIME_LEAD if by_time(target) else replay.SLOWER_FACTOR) * getattr(engine, "known", {}).get(target_name(target), 0)
+
+
+def new_ones(engine):
+    finds = engine.finds()
+    if not getattr(engine, "known", None):
+        return finds
+    new = {(f.text, f.cost) for t, f in by_step({t: l[0] for t, l in finds.items()}).items() if is_new(engine, t, f)}
+    return {t: l for t, l in finds.items() if (l[0].text, l[0].cost) in new}
+
+
 def closing(engine, repair=0, most=math.inf):
-    expensive = sorted((l[0] for l in shared_first(engine.finds()).values()), key=lambda f: -f.cost)
+    expensive = sorted((l[0] for l in shared_first(new_ones(engine)).values()), key=lambda f: -f.cost)
     odd = max((l[0] for l in unrepaired(engine).values()), key=lambda f: f.cost, default=None) if repair else None
     first = together(expensive[:1])[1]
     # two runs with other seeds confirm a find, and a little more
@@ -1362,14 +1378,16 @@ class Finish:
 
     def confirm(self):
         self.end = max(self.end, min(self.e.spent + closing(self.e), (1 + LATE_SHARE) * self.e.budget))
-        claims, self.once = self.held(self.e.finds())
+        new = new_ones(self.e)
+        self.known = {t: l[0] for t, l in self.e.finds().items() if t not in new}
+        claims, self.once = self.held(new)
         self.lucky(dict(claims))
         return claims
 
     def slowest(self, out, money):
         self.end = self.e.spent + money
         slow = self.e.slowest(out)
-        return self.held({t: l for t, (l, _) in slow.items()}, {t: least for t, (_, least) in slow.items()})[0]
+        return self.held({t: l for t, (l, _) in slow.items() if is_new(self.e, t, l[0])}, {t: least for t, (_, least) in slow.items()})[0]
 
     def held(self, finds, least={}):
         left, seen, claims, rest, once = shared_first(finds), {}, [], {}, {}
@@ -1581,7 +1599,7 @@ def find(folder, seed, budget, jobs, log, groups=False, save=lambda best: None, 
     more = search(folder, seed, SETTING_SHARE * budget, jobs, log, groups, label=label, leave=leave, crossing=crossing, timed=timed, compared=compared, setting=setting)
     if compared:
         out["learned"] += [row for row in more["learned"] if row not in out["learned"]]
-    for r in list(more_expensive(more["results"], out["results"])):
+    for r in list(more_expensive(more["results"], [*out["results"], *out.get("unconfirmed", ())])):
         if state := (r.get("measured") or {}).get("state"):
             state["steps"] += len(setting)
         out["results"].append({**r, "program": {**r["program"], "steps": [*setting, *r["program"]["steps"]]}, "settings": sorted(set().union(*map(names, setting)))})
@@ -1590,6 +1608,7 @@ def find(folder, seed, budget, jobs, log, groups=False, save=lambda best: None, 
 
 def search(folder, seed, budget, jobs, log, groups=False, save=lambda best: None, given=(), label=False, leave=(), crossing=PAIRS_SHARE, timed=True, compared=False, setting=()):
     e = Engine(folder, budget, jobs, log, setting)
+    e.known = known_costs(bool(setting))
     try:
         e.check_seeds()
         near = Combine(e, seed)
@@ -1624,7 +1643,11 @@ def search(folder, seed, budget, jobs, log, groups=False, save=lambda best: None
                         if c["max"] > max(out[t].cost, HOLDING_SHARE * new.cost * (t == target)):
                             out[t] = new._replace(cost=c["max"], inner=c.get("with"), seeds=[new.cost if t == target else c["max"], *c["seeds"]], at=c.get("at", ()), other=c.get("other"))
                 done.append(out[target].text)
-        listed, out = out, by_step(out)
+        listed = {**f.known, **out}
+        out = by_step(listed)
+        known, out = {t: x for t, x in out.items() if not x.seeds}, {t: x for t, x in out.items() if x.seeds}
+        if f.known:
+            log(f"{len(f.known)} finds aren't clearly more expensive than what is known, not confirmed")
         spent = e.spent
         log(f"{len(out)} calls, {e.runs} programs, spent {spent:.3g}")
         slow = f.slowest(listed, max(measure.LEAST_MEASURE_BUDGET, SLOWEST_SHARE * budget))
@@ -1646,9 +1669,11 @@ def search(folder, seed, budget, jobs, log, groups=False, save=lambda best: None
         log(f"{wait} of {len(late)} expensive finds wait, {len(slowly)} of them ran again with the wait in small steps, spent {e.spent - spent:.3g} more")
         results = [{"target": target_name(t), **({"a": before} if before else {}), "claim": x.ins, "estimate": min(x.time, measure.estimate(x.ins, m)) if m else x.time, "seeds": x.seeds, "program": x.program, **({"with": x.inner} if x.inner else {}), **({"places": where[t, x.text]} if (t, x.text) in where else {}), **({"measured": m} if m else {}), **({"in_small_steps": slowly[i]} if i in slowly else {})}
                    for i, (t, before, x) in enumerate(rows) for m in [more.get(i)]]
+        as_known = [{"target": target_name(t), "claim": x.ins, "estimate": x.time, "known": e.known.get(target_name(t), 0), "program": x.program} for t, x in known.items()]
         return {"component": e.schema.raw["component"], "seed": seed, "budget_ins": int(budget), "spent": int(spent), "odd": f.odd, "held_once": f.once, **({"learned": s.source.learned()} if compared else {}), **({"on": on} if (on := e.on) else {}),
                 "variants": [{"target": ("step:" if PART_SEPARATOR in t else "call:") + t, "claim": cost, "program": p} for t, cost, p in near.alternatives()],
-                "results": slower_ones(results)}
+                **({"unconfirmed": as_known} if as_known else {}),
+                "results": [r for r in slower_ones([*as_known, *results]) if "known" not in r]}
     finally:
         e.close()
 
@@ -1701,6 +1726,8 @@ def main():
             print(" " * 8 + "; ".join([spread, *(["with the setting " + ", ".join(r["settings"])] if "settings" in r else []), *([measure.told(r["measured"])] if "measured" in r else [])]))
         if r["claim"] >= NEGLIGIBLE_COST and "in_small_steps" in r:
             print(" " * 8 + waiting.shown(r["in_small_steps"]))
+    for r in res.get("unconfirmed", ()):
+        print(f"{r['target'][5:]:32} {r['claim']:>15,}  known {r['known']:>15,.0f}  not confirmed")
     if a.places:
         print(*places.listed(res["results"]), sep="\n")
     for t, x in res["held_once"].items():
