@@ -5,6 +5,7 @@
 #include <ucontext.h>
 
 extern "C" char __executable_start, etext;
+extern "C" __attribute__((visibility("hidden"))) char __start_padloper_whole, __stop_padloper_whole; // from the linker
 
 namespace padloper {
 template <typename T> T* common(size_t n) { void* p = mmap(nullptr, n * sizeof(T), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0); if (p == MAP_FAILED) abort(); return static_cast<T*>(p); }
@@ -34,7 +35,8 @@ struct Watch {
         const u64 count = m.ins.read();
         const u64 own = m.beside + (m.begun ? 0 : count - m.now);
         before = std::max(before, own - std::min(own, count - std::min(count, end))); // at least so much was done at the limit
-        if (at < uintptr_t(&__executable_start) || at >= uintptr_t(&etext)) return period(SOON); // not inside the allocator
+        const auto within = [&](const char& from, const char& to) { return at >= uintptr_t(&from) && at < uintptr_t(&to); };
+        if (!within(__executable_start, etext) || within(__start_padloper_whole, __stop_padloper_whole)) return period(SOON); // not inside the allocator, nor in the worker's own
         if (own - before <= most) {
             if (!m.begun || !known) return period(m.begun ? std::max(most / 8, SOON) : SOON);
             const u64 now = m.so_far(count); u64& seen = known[(m.part >= 0 ? m.part : m.doing < 0 ? *call : m.doing) + calls * (*odd > 0)];

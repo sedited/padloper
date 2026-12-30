@@ -58,6 +58,10 @@ inline void note_alloc(i64 size) { g_got += size; ++g_allocs; g_live += size; if
 inline void note_alloc(i64 size) { ++g_allocs; g_live += size; if (g_live > g_peak) g_peak = g_live; }
 #endif
 
+// What changes the list of large pieces lies in a section of its own: a run that is over its limit does not end in the middle of it (watch.h).
+// Told apart by address, because one instruction more here would be part of every measured cost.
+#define PADLOPER_WHOLE __attribute__((noinline, section("padloper_whole")))
+
 // Large pieces come from memory that all programs of a worker share, one after the other. Fresh pages for every program
 // would cost more than most programs, and workers queue for them in the kernel.
 struct Large {
@@ -73,7 +77,7 @@ struct Large {
     {
         if (mmap(base(), SIZE, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0) != base()) abort();
     }
-    __attribute__((noinline)) void* take(size_t size)
+    PADLOPER_WHOLE void* take(size_t size)
     {
         if (!open || size > SIZE || n == 64) return nullptr;
         size = (size + PAGE - 1) & ~(PAGE - 1);
@@ -87,9 +91,9 @@ struct Large {
     }
     int find(const void* p) const { int i = 0; while (base() + used[i].at != p) if (++i == n) abort(); return i; }
     size_t size(const void* p) const { const Piece& b = used[find(p)]; return b.end - b.at; }
-    __attribute__((noinline)) void give(const void* p) { for (int i = find(p); i + 1 < n; ++i) used[i] = used[i + 1]; --n; }
+    PADLOPER_WHOLE void give(const void* p) { for (int i = find(p); i + 1 < n; ++i) used[i] = used[i + 1]; --n; }
     // Before the process is copied its pieces become its own, at the same addresses.
-    void keep()
+    PADLOPER_WHOLE void keep()
     {
         if (!open || !shared) return;
         shared = false;
@@ -1312,12 +1316,12 @@ int padloper_part() { return padloper::g_meter->part; }
 extern "C" {
 void* __real_malloc(size_t); void __real_free(void*); void* __real_calloc(size_t, size_t); void* __real_realloc(void*, size_t);
 __attribute__((visibility("hidden"))) constinit inline uintptr_t padloper_large = padloper::Large::BASE; // not const: read from memory it takes no instruction of its own
-__attribute__((noinline)) inline void* padloper_take(size_t n)
+PADLOPER_WHOLE inline void* padloper_take(size_t n)
 {
     if (void* p = padloper::g_large.take(n)) { padloper::note_alloc(padloper::g_large.size(p)); return p; }
     void* p = __real_malloc(n); padloper::note_alloc(malloc_usable_size(p)); return p;
 }
-__attribute__((noinline)) inline void padloper_give(void* p) { padloper::g_live -= padloper::g_large.size(p); padloper::g_large.give(p); }
+PADLOPER_WHOLE inline void padloper_give(void* p) { padloper::g_live -= padloper::g_large.size(p); padloper::g_large.give(p); }
 void* __wrap_malloc(size_t n) { PADLOPER_INSIDE(__wrap_malloc(n)); if (n >= padloper::Large::LEAST) [[unlikely]] return padloper_take(n); void* p = __real_malloc(n); padloper::note_alloc(malloc_usable_size(p)); return p; }
 void* __wrap_calloc(size_t a, size_t b) { PADLOPER_INSIDE(__wrap_calloc(a, b)); void* p = __real_calloc(a, b); padloper::note_alloc(malloc_usable_size(p)); return p; }
 void __wrap_free(void* p) { PADLOPER_INSIDE(__wrap_free(p)); if (uintptr_t(p) >= padloper_large) [[unlikely]] return padloper_give(p); padloper::g_live -= malloc_usable_size(p); __real_free(p); }
