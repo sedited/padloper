@@ -215,7 +215,7 @@ class Component:
             at = [(d, c, name) for d in lines for c, name in [execution_of(a, d["target"])] if c and "max_step" in c] if a.get("ok") and not a.get("stopped") else []
             b = replay.run(exe, {"steps": steps, "digest": "none", "only": ["places"], "places": [places.wanted(name, (c["max_step"], c["max_at"]), c["max"]) for _, c, name in at], "max_ins": int(LABEL_CAP)}) if at else {}
             return [(d["n"], places.shares(x, str(exe))) for (d, *_), x in zip(at, b.get("places", ())) if x]
-        with ThreadPoolExecutor(max(1, self.jobs // 4)) as pool:
+        with ThreadPoolExecutor(max(1, self.jobs // 2)) as pool:
             found = dict(x for l in pool.map(one, programs) for x in l)
         self.memory.change(lambda lines: ([d.update(places=found[d["n"]]) for d in lines if d.get("n") in found], take.only_causes(lines)))
         found |= {d["n"]: d["places"] for d in rows if d.get("places")}
