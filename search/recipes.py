@@ -107,6 +107,11 @@ def wanted(before, after, by):
     return list(out)
 
 
+def finished_steps(a):
+    n = a["cut"][0] if "cut" in a else sum(bool(z["calls"] or z["skipped"]) for z in a["steps"])
+    return {**a, "steps": a["steps"][:n]} if a.get("stopped") else a
+
+
 class Recipes:
     def __init__(self, engine, seed, compared=False):
         self.compared, self.e, self.seed, self.table, self.journal = compared, engine, seed, engine.places, engine.journal
@@ -142,14 +147,14 @@ class Recipes:
     def need(self, call, edge):
         return max(1, self.table[self.at(call, edge) + CELL_NEED])
 
-    def trace(self, programs, group, exe="worker_cov"):
-        programs = [{"digest": "none", "only": ["steps", "calls", "skipped", "ins", *["meters"] * bool(self.meters)], **p} for p in programs]
+    def trace(self, programs, group, exe="worker_cov", stopped=False):
+        programs = [{"digest": "none", "only": ["steps", "calls", "skipped", "ins", "cut", *["meters"] * bool(self.meters)], **p} for p in programs]
         if group and len(programs) > 1:
             a = self.e.ask({"group": [{**p, "max_ins": COVERAGE_RUN_CAP} for p in programs]}, COVERAGE_RUN_CAP * len(programs), exe=exe)
             answers = a["group"] if a else [None] * len(programs)
         else:
             answers = [self.e.ask(p, COVERAGE_RUN_CAP, exe=exe) for p in programs]
-        return [whole(a) if a and a["ok"] else None for a in answers]
+        return [(finished_steps(a) if stopped else whole(a)) if a and a["ok"] else None for a in answers]
 
     def places(self, steps, i):
         now, old = (steps[k].get("meters", {}) if k >= 0 else {} for k in (i, i - 1))
@@ -157,8 +162,8 @@ class Recipes:
 
     def alike(self):
         programs = [{"steps": self.random(turn), "cov": "each"} for turn in self.turns(PROGRAMS_PER_GROUP)]
-        one, other = ([a and [[z["calls"], z["skipped"], sorted(z.get("cov", ()))] for z in a["steps"]] for a in self.trace(programs, group)] for group in (False, True))
-        return one == other
+        one, other = ([a and [[z["calls"], z["skipped"], sorted(z.get("cov", ()))] for z in a["steps"]] for a in self.trace(programs, group, stopped=True)] for group in (False, True))
+        return all(bool(a) == bool(b) and all(x == y for x, y in zip(a or (), b or ())) for a, b in zip(one, other))
 
     def grouped(self):
         if self.together is None:
@@ -228,14 +233,15 @@ class Recipes:
     def walk(self, turns):
         group = [p for turn in turns for p in self.fitted(turn)] if self.compared else [self.random(turn) for turn in turns]
         parts = [group[i:i + PROGRAMS_PER_GROUP] for i in range(0, len(group), PROGRAMS_PER_GROUP)]
-        for p, a in ((p, a) for part in parts for p, a in zip(part, self.trace([{"steps": p, "cov": "new"} for p in part], self.grouped()))):
-            if not a:
+        for p, a in ((p, a) for part in parts for p, a in zip(part, self.trace([{"steps": p, "cov": "new"} for p in part], self.grouped(), stopped=True))):
+            if not a or a.get("stopped"):
                 if self.compared and (text := json.dumps(p)) not in self.known:
                     self.known.add(text)
                     self.e.ask({"steps": p, "digest": "none"}, min(FITTED_RUN_CAP, self.e.budget / LARGEST_RUN_DIVISOR))
+            if not a:
                 continue
             self.sums.add("ins", sum(z["ins"] for z in a["steps"]))
-            self.sums.add("steps", len(p))
+            self.sums.add("steps", len(a["steps"]))
             for s, z in zip(p, a["steps"]):
                 self.sums.add(("ins", s["c"]), z["ins"])
                 self.sums.add(("steps", s["c"]), 1)
