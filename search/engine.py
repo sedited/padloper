@@ -117,7 +117,8 @@ class Schema:
     def long_list(self, r, a, old=None):
         lo, hi = bounds(a)
         if isinstance(old, dict) and r.random() < 0.5:
-            return r.choice([*nearby_lists(a, old), {**old, "b": r.randint(lo, hi - old.get("m", 1) + old.get("e", 1))}])
+            _, n, size, step = read_pattern(old)
+            return r.choice([*nearby_lists(a, old), pattern(r.randint(lo, max(lo, hi - (size - 1) * step)), n, size, step)])
         size = min(hi - lo + 1, r.choice([1, 1, 2, 3, hi - lo + 1]))
         if a.get("options") and size == 2:
             step = r.randint(1, hi - lo)
@@ -188,11 +189,15 @@ def long_lists(a):
     return [v for n in list_lengths(a) for v in (*(pattern(o, n) for o in (range(lo, hi + 1) if a.get("options") else (hi,))), *([pattern(lo, n, hi - lo + 1)] if hi > lo else ()))]
 
 
+def read_pattern(old):
+    step = max(1, old.get("e", 1))
+    return old.get("b", 0), max(1, old.get("n", 1)), max(1, old.get("m", step) // step), step
+
+
 def nearby_lists(a, old):
-    n, step = old["n"], old.get("e", 1)
-    size = old.get("m", step) // step
+    b, n, size, step = read_pattern(old)
     half = (size + 1) // 2
-    return [pattern(old["b"] + first * step, n, half, step) for first in ({0, size - half} if size > 1 else ())] + [pattern(old["b"], longer, size, step) for longer in {min(a["max_len"], 4 * n), a["max_len"]} - {n}]
+    return [pattern(b + first * step, n, half, step) for first in ({0, size - half} if size > 1 else ())] + [pattern(b, longer, size, step) for longer in {min(a["max_len"], 4 * n), a["max_len"]} - {n}]
 
 
 def names(step):

@@ -314,7 +314,7 @@ class Recipes:
                 elif isinstance(v, list) and len(v) > 1:
                     simpler = [v[:1]]
                 elif isinstance(v, dict):
-                    simpler = [[v["b"]]]
+                    simpler = [[v.get("b", 0)]]
                 for w in simpler:
                     n = copied(steps)
                     n[i]["a"][a["name"]] = w
