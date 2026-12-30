@@ -273,28 +273,42 @@ def makers(schema):
     return {component for _, a in schema.taken for component in a["made_by"]}
 
 
-def made_values(e, files):
-    known, by = [*take.read_component_programs(files)], collections.defaultdict(list)
+def affordable(programs, money):
+    out, dear = [], 0
+    for x in programs:
+        if len(out) == MAKING_PROGRAMS:
+            break
+        fits = x[0] <= min(money - sum(y[0] for y in out), MAKE_CAP)
+        out, dear = out + [x] * fits, dear + (not fits)
+    return out, dear
+
+
+def made_values(e, files, money=math.inf):
+    known, by, left = [*take.read_component_programs(files)], collections.defaultdict(list), money
     for call, a in e.schema.taken:
         of = collections.defaultdict(list)
         for component, programs in known:
             of[component] += programs if component in a["made_by"] else ()
-        jobs = {}
-        for component, programs in of.items():
+        jobs, dear = {}, 0
+        for i, (component, programs) in enumerate(of.items()):
             schema_path = e.folder.parent / component / "schema.json"
             maker = Schema(json.loads(schema_path.read_text())) if schema_path.exists() else None
-            some = {json.dumps({"steps": p["steps"] if "loop" in p or not maker else finished(maker, p["steps"]), **({"loop": {**p["loop"], "rounds": min(p["loop"]["rounds"], MAKING_ROUNDS)}} if "loop" in p else {})}): None for _, p, _ in in_turns(programs, lambda x: "loop" in x[1])}
-            jobs |= {(component, text): None for text in [*some][:MAKING_PROGRAMS]}
+            some = {}
+            for cost, p, _ in in_turns(programs, lambda x: "loop" in x[1]):
+                some.setdefault(json.dumps({"steps": p["steps"] if "loop" in p or not maker else finished(maker, p["steps"]), **({"loop": {**p["loop"], "rounds": min(p["loop"]["rounds"], MAKING_ROUNDS)}} if "loop" in p else {})}), 0 if "loop" in p else cost)
+            taken, more = affordable([(cost, text) for text, cost in some.items()], left / (len(of) - i))
+            left, dear = left - sum(cost for cost, _ in taken), dear + more
+            jobs |= {(component, text): None for _, text in taken}
         rows = collections.defaultdict(dict)
         with ThreadPoolExecutor(e.jobs) as pool:
-            for (component, text), (some, spent) in zip(jobs, pool.map(lambda job: made(e.folder.parent / job[0], job[1], MAKE_CAP), jobs)):
+            for (component, text), (some, spent) in zip(jobs, pool.map(lambda job: made(e.folder.parent / job[0], job[1], min(money, MAKE_CAP)), jobs)):
                 e.sums.add("spent", spent)
                 for at, x in enumerate(some):
                     if len(x["value"]) <= a["max_len"]:
                         rows[component].setdefault(str(x["value"]), (x["ins"] / x["sent"], x["ins"], {"c": call, "a": {a["name"]: {"made_by": component, "program": json.loads(text), "at": at}}}))
         by[call].append([sorted(some.values(), key=lambda x: -x[0]) for some in rows.values()])
-        if jobs:
-            e.log(f"{len(jobs)} programs of {', '.join(sorted({c for c, _ in jobs}))} made {sum(map(len, rows.values()))} values for {call}")
+        if jobs or dear:
+            e.log(f"{len(jobs)} programs of {', '.join(sorted({c for c, _ in jobs} or of))} made {sum(map(len, rows.values()))} values for {call}" + (f", {dear} cost too much for this job" if dear else ""))
     return [[(max(x[0] for x in xs), sum(x[1] for x in xs), {"c": call, "a": {k: v for *_, put in xs for k, v in put["a"].items()}}) for xs in zip(*some)] for call, args in by.items() for some in itertools.product(*args)]
 
 
@@ -435,7 +449,7 @@ def carry_into_finds(e, groups, finds, share=CARRY_SHARE):
 
 def carry_values(e, files, share=CARRY_SHARE, own=()):
     start, money, judged = e.spent, share * e.budget, collections.defaultdict(list)
-    all_values = made_values(e, files)
+    all_values = made_values(e, files, LOOK_SHARE * money)
     some = sorted(values(all_values), key=lambda x: x[1])
     paid = e.spent - start
     if not some:

@@ -237,6 +237,30 @@ class TransferTest(unittest.TestCase):
             transfer.carry_values(e, [], own=known)
         self.assertEqual(e.seen, 400 * 4 * 10 ** 7)
 
+    def test_programs_that_cost_more_than_the_job_has_make_no_values(self):
+        s = schema("outer", [("put", "person", [{"name": "v", "kind": "list", "of": "int", "lo": 0, "hi": 9, "max_len": 9, "made_by": ["maker"]}])])
+        ran, lines = [], []
+
+        class Engine:
+            budget, jobs, schema, spent, sums = 1e10, 1, s, 0, mock.Mock()
+            finds, map = lambda self: {}, lambda self, f, items: [f(x) for x in items]
+            log = lambda self, line: lines.append(line)
+            ask = lambda self, program, cap: None
+
+        def made(folder, text, cap):
+            ran.append(json.loads(text)["steps"][0]["n"])
+            return [{"value": ran[-1:], "ins": 1e3, "sent": 1}], 1e3
+
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "finds.json"
+            f.write_text(json.dumps({"component": "maker", "results": [{"claim": claim, "program": {"steps": [{"c": "go", "a": {}, "n": i}]}} for i, claim in enumerate([2e11, 3e10, *[1e6] * 12])]}))
+            e = Engine()
+            e.folder = Path(d) / "outer"
+            with mock.patch.object(transfer, "made", made):
+                transfer.carry_values(e, [f])
+        self.assertEqual(ran, [*range(2, 12)])
+        self.assertIn("2 cost too much for this job", lines[0])
+
     def test_a_small_copy_shows_what_does_not_fill(self):
         send = lambda n, **a: {"c": "send", "a": a, "n": n}
         got = transfer.smaller([{"n": 640, "s": [send(1, thing={"k": [8, 1]}), send(300, thing={"k": [8, 1]})]}, {"n": 1, "s": [send(3200)]}, send(1, parents={"b": 1, "n": 320, "e": 1}), send(9, parents=[*range(320)])])
