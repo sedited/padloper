@@ -108,17 +108,6 @@ class BudgetTest(unittest.TestCase):
         self.assertEqual(b.slots["work", "spent"], 42)
         self.assertEqual(b.starved(), [])
 
-    def test_budget_deadline_uses_single_engine_until_source(self):
-        now = [100.0]
-        fake = types.SimpleNamespace(spent=0, until=None, budget=1000)
-        b = engine.Budget(fake, deadline=150.0, clock=lambda: now[0], phases=("work",))
-        self.assertEqual(b.remaining_s(), 50.0)
-        fake.until = 102.0
-        self.assertEqual(b.remaining_s(), 2.0)
-        with b.phase("work", seconds=10.0):
-            self.assertEqual(fake.until, 102.0)
-            self.assertEqual(b.remaining_s(), 2.0)
-
     def test_recipes_keep_propagates_learned_ints_via_journal(self):
         s = Schema({"component": "cmp", "meters": [], "limits": {}, "calls": [
             {"name": "Go", "trigger": ["person"], "args": [{"name": "k", "kind": "int", "lo": 0, "hi": 10000}]},

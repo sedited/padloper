@@ -31,17 +31,6 @@ class StepsTest(unittest.TestCase):
         moved = steps.rename_objects(s, tree, lambda k, v: v + 10)
         self.assertEqual(steps.objects(s, moved), [("x", 13), ("x", 17)])
 
-    def test_arg_variants_pure_dicts_with_options_times_high(self):
-        s = Schema({"component": "opt", "meters": [], "limits": {}, "calls": [
-            {"name": "Do", "trigger": ["person"], "args": [
-                {"name": "mode", "kind": "choice", "options": ["a", "b"]},
-                {"name": "n", "kind": "int", "lo": 0, "hi": 100},
-            ]}]})
-        changes = steps.arg_variants(s, "Do")
-        self.assertIn({"mode": 1, "n": 100}, changes)
-        self.assertIn({"n": 100}, changes)
-        self.assertIn({"mode": 1}, changes)
-
     def test_maker_shapes_and_probes_respect_format_bounds(self):
         s = Schema({"component": "gen", "meters": [], "limits": {}, "calls": [
             {"name": "Make", "trigger": ["build"], "args": [

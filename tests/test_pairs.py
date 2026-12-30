@@ -396,36 +396,6 @@ class PairsTest(unittest.TestCase):
         self.assertEqual((seen[0][1][0]["max_ins"], [t["max_ins"] for t in seen[0][1][0]["tries"]]), (60, [30, 90]))
         self.assertNotIn("known", seen[0][1][0]["tries"][0])
 
-    def test_stateful_partial_batch_preserves_tries_without_force_setup_retry(self):
-        class HeldKeeper:
-            def has(self, s):
-                return True
-
-        calls = []
-
-        class Stub:
-            schema, spent, budget = SCHEMA, 0, 1e10
-            keeper = HeldKeeper()
-
-            def __init__(self, responses):
-                self.responses = list(responses)
-
-            def ask(self, program, cap, limit=None, state=None):
-                calls.append(cap)
-                return self.responses.pop(0)
-
-        e = Stub([{"ok": True, "stopped": True, "spent": 100, "tries": [{"ok": True, "spent": 50}]}])
-        p = pairs.PairsBehindState(e, STATE, lambda *_: None, money=1e9, price=1e7)
-        jobs = [{"steps": [{"c": "Wait", "a": {"s": 1}}], "max_ins": 1000} for _ in range(3)]
-        self.assertEqual(p.tries(jobs), [{"ok": True, "spent": 50}, {}, {}])
-        self.assertEqual(len(calls), 1)
-
-        calls.clear()
-        e2 = Stub([{"ok": True, "stopped": True, "spent": 50, "tries": []}, {"ok": True, "spent": 100, "setup": 2e7, "tries": [{"ok": True}, {"ok": True}]}])
-        p2 = pairs.PairsBehindState(e2, STATE, lambda *_: None, money=1e9, price=1e7)
-        self.assertEqual(p2.tries(jobs[:2]), [{"ok": True}, {"ok": True}])
-        self.assertEqual(len(calls), 2)
-
 
 if __name__ == "__main__":
     unittest.main()

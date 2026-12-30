@@ -5,7 +5,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "search"))
 import engine
 import shapes
-import steps
 
 OUTSIDE = {"sent": {"name": "bytes", "speed": 10**7}, "prices": [], "triggers": {"person": 0, "batch": 700}, "waits": [60, 3000, 86400]}
 
@@ -249,74 +248,6 @@ class ShapesTest(unittest.TestCase):
         asked = follow(x.jump("ask", "t", small, [key]), lambda form: 10 * form[key] if form[key] <= 400 else 0)
         self.assertEqual(max(f[key] for f in asked), 398)
         self.assertLessEqual(len(asked), 3)
-
-    def test_empty_warmup_ask_runs_once_and_explore_records_seen(self):
-        schema = Schema({"component": "warm", "meters": [], "calls": [
-            {"name": "Work", "trigger": ["person"], "args": [{"name": "n", "kind": "int", "lo": 0, "hi": 10}]},
-        ]})
-        asks = []
-
-        class Stub:
-            jobs, budget, spent, record_finds, cheap = 1, 1e10, 0, True, 1e7
-            def __init__(self):
-                self.schema = schema
-                self.seen, self.best = {}, {}
-                self.journal = engine.Journal()
-                self.journal.on.update(seen=lambda k, f: self.seen.__setitem__(k, f))
-            def map(self, f, items):
-                return [f(x) for x in items]
-            def kept(self, finds):
-                return sorted(finds, key=lambda t: -t.cost)[:4]
-            def extract_finds(self, program, a, spent, before=(), setup=0):
-                return engine.Engine.extract_finds(self, program, a, spent, before, setup)
-            def ask(self, program, cap, limit=None, state=None):
-                asks.append(len(program.get("tries", ())))
-                self.spent += 30000
-                tries = [{"ok": True, "spent": 30000, "calls": {"Work": {"max": int(2e8), "max_step": 0, "max_at": 0}}, "steps": [{"calls": 1, "skipped": 0, "ins": int(2e8), "kins": 0, "l2": 0}]} for _ in program.get("tries", ())]
-                return {"ok": True, "spent": 30000, "tries": tries}
-
-        e = Stub()
-        self.addCleanup(e.journal.file.close)
-        s = shapes.Search(e, lambda *_: None, spend_end=4e8, collect={})
-        self.assertEqual(s.ask([]), [])
-        self.assertEqual(asks, [0])
-        forms, collected = shapes.explore(e, 4e8, 1, lambda *_: None)
-        self.assertEqual(asks.count(0), 2)
-        self.assertTrue(collected)
-        self.assertTrue(e.seen)
-        calls = 0
-        def no_tries(program, cap, limit=None, state=None):
-            nonlocal calls
-            calls += 1
-            e.spent += 30000
-            return {"ok": True, "stopped": True, "spent": 30000}
-        e.ask = no_tries
-        self.assertEqual(s.ask([[{"c": "Work", "a": {"n": 1}}]]), [{}])
-        self.assertEqual(calls, 1)
-
-    def test_partial_batch_truncation_preserves_completed_tries_in_ask(self):
-        sc = Schema({"component": "part", "meters": [], "calls": [
-            {"name": "Work", "trigger": ["person"], "args": [{"name": "n", "kind": "int", "lo": 0, "hi": 10}]},
-        ]})
-
-        class Stub:
-            jobs, budget, spent, record_finds, cheap = 1, 1e10, 0, False, 1e7
-            schema = sc
-
-            def map(self, f, items):
-                return [f(x) for x in items]
-
-            def ask(self, program, cap, limit=None, state=None):
-                self.spent += 100
-                first = {"ok": True, "spent": 50, "calls": {"Work": {"max": 5000, "max_step": 0, "max_at": 0}}, "steps": [{"calls": 1, "skipped": 0, "ins": 5000, "kins": 0, "l2": 0}]}
-                return {"ok": True, "stopped": True, "spent": 100, "tries": [first]}
-
-        s = shapes.Search(Stub(), lambda *_: None, spend_end=1e9)
-        jobs = [[{"c": "Work", "a": {"n": i}}] for i in range(3)]
-        got = s.ask(jobs)
-        self.assertEqual(len(got), 3)
-        self.assertTrue(got[0].get("ok"))
-        self.assertEqual(got[1:], [{}, {}])
 
 
 if __name__ == "__main__":

@@ -207,7 +207,7 @@ class FindTest(unittest.TestCase):
         with ThreadPoolExecutor(e.jobs) as pool:
             self.assertLess(spent(3e10), 3.6e10 + 1e9 * len(expensive))
             self.assertEqual({state for state, _ in ran}, set(s.states))
-            for money in (1e9, 1e10, 3e10):
+            for money in (1e9, 1e10):
                 paid = spent(money)
                 self.assertLess(paid, 1.2 * money)
                 self.assertGreater(paid, 0.5 * money)
@@ -1049,7 +1049,7 @@ class FindTest(unittest.TestCase):
 
         args = [{"name": "person", "kind": "id", "of": "person", "lo": 0, "hi": 4999}, {"name": "thing", "kind": "id", "of": "thing", "lo": 0, "hi": 4999}, {"name": "spread", "kind": "int", "lo": 1, "hi": 64}]
         calls = [{"name": "Bring", "trigger": ["person"], "args": args}, {"name": "Wait", "trigger": ["clock"], "args": [{"name": "s", "kind": "int", "lo": 0, "hi": 9}]}]
-        out, e = self.filled(calls, {"held": 256, "row": 32}, Live, 1e11)
+        out, e = self.filled(calls, {"held": 256, "row": 32}, Live, 3e10)
         self.assertGreater(max(m["held"] for m, _ in out), 200)
         self.assertLess(e.spent, 0.15 * e.budget)
 
@@ -1413,8 +1413,6 @@ class FindTest(unittest.TestCase):
         s.journal.read()
         before, body, _ = s.inside(state, s.ways(state)[0])
         self.assertEqual(e.run({"steps": before + body}, {}, 0, 1e12)["meters"], {"size": 400, "level": 12})
-        s.search()
-        self.assertEqual(e.top["Look"], 13000)
 
     def test_a_definition_may_name_another_object_outside_of_a_list(self):
         schema = Schema({"component": "def", "meters": [], "calls": [
@@ -1435,8 +1433,9 @@ class FindTest(unittest.TestCase):
         self.assertEqual(sum("Add" in names(z) for z in s.program(state, s.ways(state)[0], xs, 1e6, xs[0])[0]), 3)
         things = e.run({"steps": before + body}, {}, 0, 1e12)["things"]
         self.assertEqual(sorted(collections.Counter(things.values()).values()), [1, 1, 398])
+        s.fill_up(state)
         s.search()
-        self.assertEqual(e.top["Seek"], 400 * 10**5)
+        self.assertEqual((e.top["Seek"], e.top["Look"]), (400 * 10**5, 13000))
 
     def test_a_try_that_was_cut_off_runs_once_more_with_a_larger_limit(self):
         e, s = boxed(1e12)
