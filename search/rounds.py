@@ -83,7 +83,7 @@ class Component:
 
     def call(self, program, *more, out):
         command = [sys.executable, "-B", str(HERE / f"{program}.py"), self.name, *map(str, more), *["--places"] * (program == "find"), "--adapter", str(self.folder), "--jobs", str(self.jobs), "--out", f"{out}.json"]
-        with open(f"{out}.log", "w") as log, subprocess.Popen(command, stdout=log, stderr=log, env={**os.environ, "PADLOPER_JOB_ROOM": str(int(self.room * 1e9) >> 20), "PADLOPER_LEARNED": json.dumps(self.memory.learned()), **({"PADLOPER_KNOWN": json.dumps(self.known_costs())} if program == "find" else {})}) as self.process:
+        with open(f"{out}.log", "w") as log, subprocess.Popen(command, stdout=log, stderr=log, env={**os.environ, "PADLOPER_JOB_ROOM": str(int(self.room * 1e9) >> 20), "PADLOPER_LEARNED": json.dumps(self.memory.learned()), **({"PADLOPER_KNOWN": json.dumps(self.known_finds())} if program == "find" else {})}) as self.process:
             try:
                 self.process.wait(JOB_LIMIT_S)
             finally:
@@ -92,8 +92,8 @@ class Component:
             raise RuntimeError(next((line for line in reversed(Path(f"{out}.log").read_text().splitlines()) if line.strip()), f"{program}.py ended with {self.process.returncode}"))
         return json.loads(Path(f"{out}.json").read_text())
 
-    def known_costs(self):
-        return [[d["target"], bool(d.get("settings")), d["cost"], named(d["program"]["steps"])] for d in self.memory.of("find") if not (d.get("a") or d.get("operator") or d.get("old"))]
+    def known_finds(self):
+        return [{"what": "find", "target": d["target"], "cost": d["cost"], "settings": bool(d.get("settings")), "program": named(d["program"]["steps"])} for d in self.memory.of("find") if not (d.get("a") or d.get("operator") or d.get("old"))]
 
     def forms(self, _, out):
         d = self.call("shapes", out=out)

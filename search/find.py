@@ -33,7 +33,7 @@ from engine import (
 )
 from project import place
 from recipes import Recipes, copied, objects, rename
-from transfer import CARRY_ALONE_SHARE, CARRY_SHARE, carry_values, states as carried_states
+from transfer import CARRY_ALONE_SHARE, CARRY_SHARE, carry_values, known_costs, states as carried_states
 
 REPEATING_WAYS = ("each", "group", "many")
 SEARCH_PHASES = "begin", "alone", "changes", "levels", "combine"
@@ -1237,25 +1237,37 @@ def shared_first(finds):
     return out
 
 
-def known_costs(own):
-    return {target: cost for target, settings, cost, _ in sorted(json.loads(os.environ.get("PADLOPER_KNOWN", "[]")), key=lambda row: row[2]) if settings == own}
+def known_finds(own):
+    return [d for d in json.loads(os.environ.get("PADLOPER_KNOWN", "[]")) if d["settings"] == own]
 
 
 def is_new(engine, target, f):
     return f.cost > (LEAST_TIME_LEAD if by_time(target) else replay.SLOWER_FACTOR) * getattr(engine, "known", {}).get(target_name(target), 0)
 
 
+def would_be_new(engine, finds):
+    return {(f.text, f.cost) for t, f in by_step(finds).items() if is_new(engine, t, f)}
+
+
 def new_ones(engine):
     finds = engine.finds()
     if not getattr(engine, "known", None):
         return finds
-    new = {(f.text, f.cost) for t, f in by_step({t: l[0] for t, l in finds.items()}).items() if is_new(engine, t, f)}
+    new = would_be_new(engine, {t: l[0] for t, l in finds.items()})
     return {t: l for t, l in finds.items() if (l[0].text, l[0].cost) in new}
+
+
+def worth_repairing(engine):
+    odd = unrepaired(engine)
+    if not getattr(engine, "known", None):
+        return odd
+    fine = {t: l[0] for t, l in engine.finds().items()}
+    return {t: l for t, l in odd.items() if (l[0].text, l[0].cost) in would_be_new(engine, {**fine, t: l[0]})}
 
 
 def closing(engine, repair=0, most=math.inf):
     expensive = sorted((l[0] for l in shared_first(new_ones(engine)).values()), key=lambda f: -f.cost)
-    odd = max((l[0] for l in unrepaired(engine).values()), key=lambda f: f.cost, default=None) if repair else None
+    odd = max((l[0] for l in worth_repairing(engine).values()), key=lambda f: f.cost, default=None) if repair else None
     first = together(expensive[:1])[1]
     # two runs with other seeds confirm a find, and a little more
     return 2.1 * together(expensive, first + most / 2.1)[1] + (repair + PROOF_FACTOR * odd.spent if odd else 0)
@@ -1347,7 +1359,7 @@ class Finish:
 
     def repair(self):
         odd = self.e.finds(True)
-        jobs = [(n, f) for n, l in unrepaired(self.e).items() for f in {id(f): f for f in (l[0], min(l, key=lambda f: f.spent))}.values() if (PART_SEPARATOR in n or all(caller(u) != n or f.text != g.text for u, k in odd.items() if PART_SEPARATOR in u for g in k))]
+        jobs = [(n, f) for n, l in worth_repairing(self.e).items() for f in {id(f): f for f in (l[0], min(l, key=lambda f: f.spent))}.values() if (PART_SEPARATOR in n or all(caller(u) != n or f.text != g.text for u, k in odd.items() if PART_SEPARATOR in u for g in k))]
         done = self.spend(self.e.budget - self.e.spent - closing(self.e), self.mend, jobs)
         fixed = {text for text, now in done if not now}
         self.odd = {n: int(l[0].cost) for n, l in unrepaired(self.e).items() if l[0].text not in fixed and n != caller(n) + PART_SEPARATOR + caller(n)}
@@ -1608,7 +1620,7 @@ def find(folder, seed, budget, jobs, log, groups=False, save=lambda best: None, 
 
 def search(folder, seed, budget, jobs, log, groups=False, save=lambda best: None, given=(), label=False, leave=(), crossing=PAIRS_SHARE, timed=True, compared=False, setting=()):
     e = Engine(folder, budget, jobs, log, setting)
-    e.known = known_costs(bool(setting))
+    e.known = known_costs(known_finds(bool(setting)))
     try:
         e.check_seeds()
         near = Combine(e, seed)
@@ -1633,7 +1645,7 @@ def search(folder, seed, budget, jobs, log, groups=False, save=lambda best: None
         out, done = dict(claims), []
         f.shorter(out)
         every = {**f.known, **out}
-        programs = {row[3] for row in json.loads(os.environ.get("PADLOPER_KNOWN", "[]"))}
+        programs = {d["program"] for d in known_finds(bool(setting))}
         first = sorted((t for t in most_expensive_steps(every) if t in out or named(every[t].program["steps"]) not in programs), key=lambda t: t not in out)
         for i, target in enumerate(first):
             old, left = every[target], 0.98 * budget - e.spent
