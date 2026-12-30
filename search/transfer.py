@@ -15,7 +15,7 @@ CARRY_SHARE, CARRY_ALONE_SHARE, CARRIED_STATE_SHARE, CARRIED_STATES_KEPT = 0.1, 
 CARRIED_COST_FACTOR, LEAST_COMPARED_COST = 1.5, 1e7
 CARRIED_COPY_DIVISOR, LEVEL_LOSS_FACTOR = 32, 4
 TOP_NUMBER_SHARE, LEAST_LEVEL_SHARE = 0.9, 0.1
-MAKING_PROGRAMS, MAKING_ROUNDS, DENSEST_VALUES, SMALL_USE_COST, LARGE_USE_SHARES = 10, 2, 3, 1e9, (0.9, 0.5, 0.2)
+MAKING_PROGRAMS, MAKING_ROUNDS, DENSEST_VALUES, SMALL_USE_COST, LARGE_USE_SHARES = 10, 2, 3, 1e9, (1, 0.9, 0.5, 0.2)
 
 
 def said(a):
@@ -357,7 +357,8 @@ def carry_values(e, files, share=CARRY_SHARE):
     for call, rows in judged.items():
         for _, way, size, t, put in sorted(rows, key=lambda x: -x[0])[:DENSEST_VALUES]:
             cap, most = min(e.budget / LARGEST_BATCH_DIVISOR, start + paid + money - e.spent), 0
-            room = min(((of - floor) / (most - floor) for _, floor, of, most in t.get("room", {}).values() if most > floor), default=math.inf)
+            less = use(put, [z for other, _, z in uses(e.schema, put["c"], size // 2) if other == way], cap)[0].get("room", {})
+            room = min(((of - floor) / (top - floor) for limit, (_, floor, of, top) in t.get("room", {}).items() if top > max(floor, less.get(limit, (floor,))[-1])), default=math.inf)
             for share in LARGE_USE_SHARES if cap > 2 * t["spent"] and room > 1 else ():
                 large, z = next((n, z) for other, n, z in uses(e.schema, put["c"], size * share * min(cap / t["spent"], room)) if other == way)
                 now = use(put, [z], cap)[0]
