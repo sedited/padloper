@@ -210,7 +210,7 @@ def ran(a, refused=False):
     n = whole - bool(a.get("stopped"))
     while not refused and later_refused(l, n):
         n = next(i for i in range(n // 2, n) if l["refused"][i])
-    return l if n == whole else {**{k: v[:n] if k in (*LOOP_TOTALS, "pass", "meters") else v for k, v in l.items()}, "paid": {k: v[:n] for k, v in l["paid"].items()}}
+    return l if n == whole else {**{k: v[:n] if k in (*LOOP_TOTALS, "pass", "meters", "refused") else v for k, v in l.items()}, "paid": {k: v[:n] for k, v in l["paid"].items()}}
 
 
 def is_refused(who):

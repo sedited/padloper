@@ -440,7 +440,7 @@ class Parts:
         search_s = min(until, total_s) if total_s < math.inf else until
         r = random.Random(seed)
         group_s = GROUP_TIME_SHARE * search_s if search_s < math.inf else None
-        starts, turns, rows, kinds, at, width = [], [], [], {}, 0, 1
+        starts, turns, rows, kinds = [], [], [], {}
         with self.budget.phase("", seconds=group_s):
             starts = self.starts(r)
             turns = [[[setup, x], *([setup, *f] for f in r.sample(l, len(l)))] for setup, x in starts for l in [self.possible([setup], [[z, x] for z in one])]]
@@ -450,18 +450,12 @@ class Parts:
                 forms = [form, *([*form, z] for z in one)]
                 got = [(v, setup, f) for (_, v), f in zip(self.growth([([setup], f) for f in forms], GROUP_REPEATS), forms) if v > 0]
                 return not self.budget.exhausted(), sorted(got, key=lambda t: -t[0])[:BEAM_WIDTH]
-            live, reached = [*range(len(turns))], [0] * len(turns)
-            while live:
-                jobs = [(i, turns[i][k]) for k in range(at, at + width) for i in live if k < len(turns[i])]
-                for (i, _), row in zip(jobs, self.e.map(lambda t: around(t[1]), jobs)):
-                    rows.append(row)
-                    reached[i] = max([reached[i], *(v for v, *_ in row[1])])
-                at, width = at + width, 2 * width
-                live = [i for i in sorted(live, key=lambda i: -reached[i])[:len(live) // 2] if len(turns[i]) > at]
+            jobs = [t[k] for k in range(max(map(len, turns), default=0)) for t in turns if k < len(t)]
+            rows += self.e.map(around, jobs)
         share = min(1, (self.budget.clock() - start) / group_s) if group_s else 1
         for v, setup, f in sorted((t for _, l in rows for t in l), key=lambda t: -t[0]):
             kinds.setdefault(tuple(z["c"] for z in f), (v, setup, f))
-        self.e.log(f"groups: {len(one)} calls with options, {len(starts)} expensive ones behind a setup, {sum(whole for whole, _ in rows)} of {sum(map(len, turns))} pairs of them with a call in front were tried with every call behind in {self.budget.clock() - start:.0f}s, the better half of the setups again and again; best for each unit sent: " + (", ".join(f"{v:,.0f}" for v, *_ in list(kinds.values())[:wake.STARTING_FORMS]) or "none"))
+        self.e.log(f"groups: {len(one)} calls with options, {len(starts)} expensive ones behind a setup, {sum(whole for whole, _ in rows)} of {sum(map(len, turns))} pairs of them with a call in front were tried with every call behind in {self.budget.clock() - start:.0f}s; best for each unit sent: " + (", ".join(f"{v:,.0f}" for v, *_ in list(kinds.values())[:wake.STARTING_FORMS]) or "none"))
         best = list(kinds.values())[:GROUPS_COMPARED]
         climb_end = start + share * search_s
         initial, top = [], []
