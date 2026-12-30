@@ -38,7 +38,7 @@ COMB_SLICE_S = 2
 TIMED_WORK, LAST_PRIORITY, CYCLE_PRIORITY = ("mix", "saved", "unfold", "known", "carry", "judge", "cycles", "wind", "late", "comb", "climb"), 1e9, 1e8
 UNFOLD_CAP_SHARES = 0.1, 0.6
 START_END, MIX_END, SEARCH_END, PROVE_END, RESTART_END, POLISH_END, SHAKE_END = 0.25, 0.45, 0.55, 0.72, 0.8, 0.9, 0.96
-GIVEN_TIME_SHARE, MIX_TIME_SHARE, SHRINK_TIME_SHARE = 0.5, 0.3, 0.1
+GIVEN_TIME_SHARE, MIX_TIME_SHARE, SHRINK_TIME_SHARE, GROUPS_TIME_SHARE, GROUPS_END = 0.5, 0.3, 0.1, 0.5, 0.7
 # a loop is rated with and without time going by in a round, the better one counts
 PASS_S = 22, 0
 # the last one only if a loop does not last without time going by
@@ -1388,12 +1388,24 @@ class Loops:
         self.judge(origin, before, [tail], cap=KNOWN_LOOP_CAP_FACTOR * self.cap)
         self.soon(LAST_PRIORITY, origin, "known", (before, tail))
 
+    def found(self, path, forms):
+        self.e.map(lambda t: self.judge((self.first + 1, t[0]), [], [t[1] + self.s.finish]), enumerate(forms))
+
+    def groups(self):
+        self.first = 0
+        self.until(GROUPS_END)
+        if self.s.finish:
+            parts.Parts(self.e, self.s).groups(self.cap / (2 * FIRST_ROUNDS), GROUPS_TIME_SHARE * self.seconds, self.found, self.seed)
+        else:
+            self.e.log("groups: no call ends a program here, nothing was tried")
+        self.seconds -= time.time() - self.start
+        self.start = time.time()
+        return self.search_on() if self.pool else self.results()
+
     def mix(self, programs):
-        def found(path, forms):
-            self.e.map(lambda t: self.judge((self.first + 1, t[0]), [], [t[1] + self.s.finish]), enumerate(forms))
         self.until(MIX_END)
         begun = time.time()
-        parts.Parts(self.e, self.s).search([flat(p) for p in programs], self.cap / (2 * FIRST_ROUNDS), MIX_TIME_SHARE * self.seconds, found)
+        parts.Parts(self.e, self.s).search([flat(p) for p in programs], self.cap / (2 * FIRST_ROUNDS), MIX_TIME_SHARE * self.seconds, self.found)
         self.sums["mix"] = (time.time() - begun) * self.width
 
     def search(self, programs, loops=(), inner=(), hand=(), saved=((), ()), others=()):
@@ -1415,6 +1427,9 @@ class Loops:
         heapq.heapify(self.rest)
         if self.s.finish:
             self.mix([*(p for p, _ in programs), *(p["steps"] for p in loops), *(p for p, _ in saved[0]), *(p["steps"] for p in saved[1]), *others])
+        return self.search_on()
+
+    def search_on(self):
         self.until(SEARCH_END)
         self.e.map(self.work, range(self.e.jobs))
         queue, seen = [], set()
@@ -1499,6 +1514,7 @@ def main():
     ap.add_argument("--out", help="file for the results; a further run with the same file goes on from it")
     ap.add_argument("--forget", action="store_true", help="leave out saved programs and what the file of --out has")
     ap.add_argument("--untimed", action="store_true", help="instructions only, for development")
+    ap.add_argument("--groups", action="store_true", help="only look for repeated groups around expensive calls, nothing given is used")
     ap.add_argument("--seed", type=int, default=0, help="what is drawn at random")
     ap.add_argument("--given", type=float, default=GIVEN_TIME_SHARE, help="share of the time for the programs that are given, while there is anything else to do")
     a = ap.parse_args()
@@ -1512,7 +1528,7 @@ def main():
         e.check_seeds()
         l = Loops(e, a.cap, a.seconds, a.out, a.seed, a.given, not a.untimed)
         l.on = e.on
-        out = l.search(programs, loops, inner, hand, saved, [] if a.forget else [d["program"]["steps"] for _, d in replay.load([]) if d["component"] != a.component])
+        out = l.groups() if a.groups else l.search(programs, loops, inner, hand, saved, [] if a.forget else [d["program"]["steps"] for _, d in replay.load([]) if d["component"] != a.component])
     finally:
         e.close()
     print(f"{len(programs)} programs, {len(loops)} known loops, {len(saved[0])} saved programs, {len(saved[1])} saved loops, {l.sums['tried']:.0f} loops, {l.sums['steady']:.0f} steady, seed {l.seed}, {time.time() - l.start:.0f}s, spent {e.spent:.3g}")
