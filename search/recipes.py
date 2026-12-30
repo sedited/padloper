@@ -6,7 +6,8 @@ import json
 import math
 import random
 
-from engine import LARGEST_RUN_DIVISOR, LEARNED_PER_ARGUMENT, PLACES_PER_CALL, Shared, bounds, is_object, is_plain_list, whole
+from engine import LARGEST_RUN_DIVISOR, LEARNED_PER_ARGUMENT, PLACES_PER_CALL, Shared, is_plain_list, whole
+from steps import bounds, copied_all, is_object, objects, rename_objects
 
 WALK_STEPS, WALK_SHARE = 60, 0.35
 PROGRAMS_PER_GROUP, COVERAGE_RUN_CAP = 16, 30_000_000
@@ -66,35 +67,11 @@ def walk(schema, r, known=()):
 
 def varied(schema, r, steps, few, big):
     to = {}
-    steps = rename(schema, steps, lambda k, x: to.setdefault((k, x), r.randrange(few[k])))
+    steps = rename_objects(schema, steps, lambda k, x: to.setdefault((k, x), r.randrange(few[k])))
     for s in steps:
         for a in schema.calls[s["c"]]["args"]:
             if not is_object(a) and r.random() < 0.2:
                 s["a"][a["name"]] = value(schema, r, a, few, big, False)
-    return steps
-
-
-def objects(schema, steps):
-    out = {}
-    for s in steps:
-        for name, of, _ in schema.objects[s["c"]]:
-            v = s["a"].get(name)
-            for x in v if isinstance(v, list) else () if v is None else (v,):
-                out.setdefault((of, json.dumps(x, sort_keys=True) if isinstance(x, dict) else x), (of, x))
-    return list(out.values())
-
-
-def copied(steps):
-    return [{**s, "a": dict(s["a"])} for s in steps]
-
-
-def rename(schema, steps, f):
-    steps = copied(steps)
-    for s in steps:
-        for a in schema.calls[s["c"]]["args"]:
-            v = s["a"].get(a["name"])
-            if v is not None and is_object(a):
-                s["a"][a["name"]] = [f(a["of"], x) for x in v] if isinstance(v, list) else f(a["of"], v)
     return steps
 
 
@@ -120,6 +97,7 @@ class Recipes:
         self.sums = Shared({"ins": 0, "steps": 0, "turn": 0, "level": 0, "old": 0, "paid": 0, "money": engine.budget / 1000, "walks": 0, "walked": 0, "cuts": 0, "cut": 0, "apart": 0, **{(k, n): 0 for n in self.row for k in ("ins", "steps")}})
         self.jobs, self.own, self.together = engine.jobs, 0, None
         self.known, self.out, self.by, self.raising = set(), [], collections.defaultdict(list), {}
+        self.initial_learned = {(n, a["name"]): frozenset(a.get("learned", ())) for n, c in engine.schema.calls.items() for a in c["args"]}
         self.meters = {m: PLACES_PER_CALL - 1 - i for i, (m, top) in enumerate(engine.schema.maxima.items()) if top <= COUNTED_METER_TOP}
         self.journal.on.update(cells=self.open, recipe=self.keep)
         for n, c in engine.schema.calls.items():
@@ -134,6 +112,10 @@ class Recipes:
             self.known.add(key)
             self.out.append((call, steps))
             self.by[call].append(steps)
+            if self.compared:
+                found = [[s["c"], a["name"], v] for s in steps for a in self.e.schema.calls[s["c"]]["args"] if a["kind"] == "int" and not a.get("options") for v in [s["a"].get(a["name"])] if type(v) is int and v not in (*self.usual(a), *self.e.schema.limits, *a.get("learned", ()))]
+                if found:
+                    self.e.schema.learn(found)
 
     def open(self, steps, found):
         for call, edge, need, length in found:
@@ -187,7 +169,7 @@ class Recipes:
     def longer(self, r):
         schema, few = self.e.schema, {k: r.choice([2, 3, 4]) for k in sorted(self.e.schema.top)}
         calls = [c for c in schema.raw["calls"] if c["name"] not in schema.outside and not c.get("auto")]
-        steps = copied(r.choice(self.by[r.choice(sorted(self.by))]))
+        steps = copied_all(r.choice(self.by[r.choice(sorted(self.by))]))
         for _ in range(r.choice((0, 1, 1, 2))):
             c = r.choice([*calls, *(schema.calls[s["c"]] for s in steps)])
             steps.insert(r.randrange(len(steps)), {"c": c["name"], "a": {a["name"]: value(schema, r, a, few, False, False) for a in c["args"]}})
@@ -199,7 +181,7 @@ class Recipes:
     def learned(self):
         opened, out = collections.Counter(), collections.defaultdict(list)
         for _, steps in self.out:
-            opened.update({(s["c"], a["name"], v) for s in steps for a in self.e.schema.calls[s["c"]]["args"] if a["kind"] == "int" for v in [s["a"][a["name"]]] if v not in (*self.usual(a), *self.e.schema.limits, *a.get("learned", ()))})
+            opened.update({(s["c"], a["name"], v) for s in steps for a in self.e.schema.calls[s["c"]]["args"] if a["kind"] == "int" for v in [s["a"][a["name"]]] if v not in (*self.usual(a), *self.e.schema.limits, *self.initial_learned.get((s["c"], a["name"]), ()))})
         for (call, name, v), _ in opened.most_common():
             out[call, name].append([call, name, v])
         return [row for rows in out.values() for row in rows[:LEARNED_PER_ARGUMENT]]
@@ -214,7 +196,7 @@ class Recipes:
                 spots = r.sample(spots, min(len(spots), FITTED_VALUES))
 
                 def put(i, a, v):
-                    new = copied(steps)
+                    new = copied_all(steps)
                     new[i]["a"][a["name"]] = v
                     return new
                 tries = [steps, *(put(i, a, v + (1 if v < a["hi"] else -1)) for i, a, v in spots)]
@@ -302,7 +284,7 @@ class Recipes:
         steps = yield from drop(steps, max(1, (len(steps) - 1) // 2))
         for p, q in itertools.combinations(objects(schema, steps), 2):
             if p[0] == q[0]:
-                n = rename(schema, steps, lambda k, x: p[1] if (k, x) == q else x)
+                n = rename_objects(schema, steps, lambda k, x: p[1] if (k, x) == q else x)
                 if n != steps and (yield from ok(n)):
                     steps = n
         for i, s in enumerate(steps):
@@ -316,7 +298,7 @@ class Recipes:
                 elif isinstance(v, dict):
                     simpler = [[v.get("b", 0)]]
                 for w in simpler:
-                    n = copied(steps)
+                    n = copied_all(steps)
                     n[i]["a"][a["name"]] = w
                     if (yield from ok(n)):
                         steps = n
@@ -330,7 +312,7 @@ class Recipes:
                 count[k] += 1
             return num[k, x]
 
-        n = rename(schema, steps, first)
+        n = rename_objects(schema, steps, first)
         steps = n if (yield from ok(n)) else steps
         last = yield steps, "last"
         for x, n in last.items():

@@ -9,10 +9,11 @@ import multiprocessing
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 
-from engine import LARGE_STATE_CALLS, LARGEST_BATCH_DIVISOR, LARGEST_RUN_DIVISOR, MAKE_CAP, PART_SEPARATOR, TRY_SLACK, Schema, Shared, bounds, by_time, count, finished, in_turns, instructions, is_object, made, most_expensive, named, names, target_name, whole
-from fill import FULLER_FACTOR, ROW_ORDER, probes
+import take
+from engine import LARGE_STATE_CALLS, LARGEST_BATCH_DIVISOR, LARGEST_RUN_DIVISOR, MAKE_CAP, PART_SEPARATOR, TRY_SLACK, Schema, Shared, by_time, in_turns, made, most_expensive, named, target_name, whole
+from fill import FULLER_FACTOR, ROW_ORDER
+from steps import bounds, count, finished, is_object, names, probes, wait_steps
 
 CARRY_SHARE, CARRY_ALONE_SHARE, CARRIED_STATE_SHARE, CARRIED_STATES_KEPT = 0.1, 0.3, 0.04, 2
 CARRIED_COST_FACTOR, LEAST_COMPARED_COST = 1.5, 1e7
@@ -156,40 +157,6 @@ class Carried:
         return []
 
 
-def remembered(lines):
-    states, finds = [(json.dumps(d["program"]["steps"])[:-1] + ",", d) for d in lines if d["what"] == "state"], collections.defaultdict(list)
-    states, alone = sorted(states, key=lambda t: -len(t[0])), []
-    for d in lines:
-        if d["what"] == "find":
-            d, text = {**d, "cost": instructions(d)}, json.dumps(d["program"]["steps"])
-            state = next((s for head, s in states if text.startswith(head)), None)
-            finds[state["n"]].append(d) if state else alone.append((None, [d]))
-    return sorted([*((s, finds[s["n"]]) for _, s in states), *alone], key=lambda t: -max((d["cost"] for d in t[1]), default=0))
-
-
-def loops_in_turns(rows, value):
-    return [(value(r), r["program"], {}) for r in in_turns(sorted(rows, key=lambda r: -value(r)), lambda r: r.get("list"))]
-
-
-def found(files):
-    for f in files:
-        lines = [json.loads(line) for line in Path(f).read_text().splitlines()] if Path(f).suffix == ".jsonl" else []
-        if any("what" in d for d in lines):
-            rows = []
-            for state, finds in remembered(lines):
-                prior = {"steps": len(state["program"]["steps"]), "meters": state["meters"], "spent": state["spent"]} if state else {}
-                rows += [(d["cost"], d["program"], prior) for d in finds] or [(0, state["program"], prior)]
-            yield Path(f).stem, rows + loops_in_turns([d for d in lines if d["what"] in ("loop", "open")], lambda d: d["cost"])
-        elif lines:
-            yield Path(f).stem, [(max(d["costs"].values()), d["program"], {}) for d in lines]
-        else:
-            d = json.loads(Path(f).read_text())
-            if isinstance(d, dict):
-                yield d["component"], [(r["claim"], r["program"], (r.get("measured") or {}).get("state") or {}) for r in d["results"]]
-            for component in dict.fromkeys(r["component"] for r in d) if isinstance(d, list) else ():
-                yield component, loops_in_turns([r for r in d if r["component"] == component], lambda r: r.get(r.get("list"), 0))
-
-
 def kinds(levels):
     some = sorted(m for m, v in levels.items() if v)
     return {**{(m,): levels[m] for m in some}, **{(m, o): levels[m] * levels[o] for m, o in itertools.combinations(some, 2)}}
@@ -213,7 +180,7 @@ def wanted(rows, own):
 
 
 def tries(schema, held, expensive=()):
-    out, waits = list(expensive), [{"c": n, "a": {a["name"]: a["hi"] for a in c["args"]}} for n, c in schema.calls.items() if "clock" in c["trigger"] and c["args"] and all(a["kind"] == "int" for a in c["args"])]
+    out, waits = list(expensive), wait_steps(schema)
     for z in probes(schema, True):
         made, then = schema.calls[z["c"]]["args"][0], sender(schema, z["c"])
         new = {made["name"]: held.get(made["of"], (0, 1))[0]}
@@ -250,7 +217,9 @@ def fills_up(e, steps, meters, cap):
 
 def states(e, files, fills, aside={}, share=CARRY_SHARE):
     out, left, rows, cost_factor, each_call, gains, expensive, claims = [], share * e.budget, [], CARRIED_COST_FACTOR, 0, [], collections.defaultdict(list), collections.Counter()
-    for component, programs in found(files):
+    for component, programs in take.read_component_programs(files):
+        if component == e.schema.raw["component"]:
+            continue
         inner = Schema(json.loads((e.folder.parent / component / "schema.json").read_text()))
         ways = pairs(inner, e.schema)
         if not ways and component not in makers(e.schema):
@@ -303,14 +272,16 @@ def makers(schema):
 
 
 def made_values(e, files):
-    known, by = [*found(files)], collections.defaultdict(list)
+    known, by = [*take.read_component_programs(files)], collections.defaultdict(list)
     for call, a in e.schema.taken:
         of = collections.defaultdict(list)
         for component, programs in known:
             of[component] += programs if component in a["made_by"] else ()
         jobs = {}
         for component, programs in of.items():
-            some = {json.dumps({"steps": p["steps"], **({"loop": {**p["loop"], "rounds": min(p["loop"]["rounds"], MAKING_ROUNDS)}} if "loop" in p else {})}): None for _, p, _ in in_turns(programs, lambda x: "loop" in x[1])}
+            schema_path = e.folder.parent / component / "schema.json"
+            maker = Schema(json.loads(schema_path.read_text())) if schema_path.exists() else None
+            some = {json.dumps({"steps": p["steps"] if "loop" in p or not maker else finished(maker, p["steps"]), **({"loop": {**p["loop"], "rounds": min(p["loop"]["rounds"], MAKING_ROUNDS)}} if "loop" in p else {})}): None for _, p, _ in in_turns(programs, lambda x: "loop" in x[1])}
             jobs |= {(component, text): None for text in [*some][:MAKING_PROGRAMS]}
         rows = collections.defaultdict(dict)
         with ThreadPoolExecutor(e.jobs) as pool:

@@ -24,9 +24,13 @@ import combine
 import engine
 import find
 import measure
+import pairs
 import recipes
 import replay
-from engine import PLACE_BYTES, PLACES_PER_CALL, Engine, Find, Journal, names, until
+import shapes
+import steps
+from engine import PLACE_BYTES, PLACES_PER_CALL, Engine, Find, Journal
+from steps import count, finished, last_call, maker_shapes, names, objects, until
 
 OUTSIDE = {"sent": {"name": "bytes", "speed": 10**7}, "prices": [], "triggers": {"person": 0, "batch": 700}, "waits": [60, 3000, 86400]}
 
@@ -63,8 +67,8 @@ class FindTest(unittest.TestCase):
             before, after = x.render(full, {}, x.room(full, {}), {})
             self.assertTrue(after)
             for step in before + after:
-                self.assertGreaterEqual(find.count(step), 1)
-                self.assertLessEqual(find.count(step), 10**6)
+                self.assertGreaterEqual(count(step), 1)
+                self.assertLessEqual(count(step), 10**6)
 
     def test_instance_takes_any_number_of_sizes(self):
         s = Schema(RAW)
@@ -94,7 +98,7 @@ class FindTest(unittest.TestCase):
                 placed.update(g for how, g, _ in y.where.values() if how in ("each", "group", "many"))
                 self.assertTrue(all(isinstance(z["wide"], bool) for z in y.steps))
                 before, after = y.render(full, {}, y.room(full, {}), {})
-                self.assertTrue(all(find.count(z) >= 1 for z in before + after))
+                self.assertTrue(all(count(z) >= 1 for z in before + after))
         self.assertEqual((placed, changed), ({0, 1, 2}, {0, 1, 2}))
         self.assertEqual((x.size, [z["wide"] for z in x.steps]), ([2, 3, 5], [False, False, True, False]))
         self.assertNotIn("wide", steps[0])
@@ -245,7 +249,7 @@ class FindTest(unittest.TestCase):
         s = Toy(1).schema
         step = lambda t, p: {"c": "Add", "a": {"t": t, "p": p}}
         moving = {"b": 0, "k": [1]}
-        self.assertEqual([x for _, x in recipes.objects(s, [step(moving, 3), step(2, 3), step({"k": [1], "b": 0}, 4)])], [moving, 3, 2, 4])
+        self.assertEqual([x for _, x in objects(s, [step(moving, 3), step(2, 3), step({"k": [1], "b": 0}, 4)])], [moving, 3, 2, 4])
 
     def test_new_places_and_much_more_expensive_ones_become_recipes(self):
         def ask(program, cap, limit=1.0, exe="worker"):
@@ -286,7 +290,7 @@ class FindTest(unittest.TestCase):
         s = find.Search(e, 1)
         state, order, fills = (0,), find.fill.FILL_ORDERS[0], [{"c": "Add", "a": {}, "n": 5}]
         s.states, s.price = [None, state], {None: 0, state: 1e9}
-        s.inside = lambda state, order: ([], fills if order[:3] == find.fill.FILL_ORDERS[0] else [], {})
+        s.inside = lambda state, order: ([], fills if find.as_plan(order).order == find.fill.FILL_ORDERS[0] else [], {})
         packs = [[find.Instance([{"c": "Add", "a": {"t": 0, "p": 0}}], random.Random(i), s.s)] for i in range(3)]
         self.assertGreater(s.batch(state, order, 1e6, packs, 1e30, 1e9)[1], 1e9)
         self.assertEqual((s.reach(state, order), s.near(state), s.reach(state, find.fill.FILL_ORDERS[1])), (0, 0, 1e9))
@@ -299,9 +303,9 @@ class FindTest(unittest.TestCase):
         e = Toy(1e12)
         s = find.Search(e, 1)
         s.price = {None: 0, (0,): 1e9, (1,): 1e9, (2,): 1e3}
-        jobs = [("Add", "", (0, 0, (state, order, None), 0), 9, 1e6, "") for state in ((0,), (1,), (2,)) for order in find.fill.FILL_ORDERS[:2]]
+        jobs = [find.SurvivorJob("Add", "", find.Entry(0, 0, (state, find.Plan(order), None), 0, False), 9, 1e6, "") for state in ((0,), (1,), (2,)) for order in find.fill.FILL_ORDERS[:2]]
         s.inside = lambda state, order: ([], [state, order], {})
-        e.keeper.there = {s.named((1,), find.fill.FILL_ORDERS[1])}
+        e.keeper.there = {s.named((1,), find.Plan(find.fill.FILL_ORDERS[1]))}
         self.assertEqual([jobs.index(job) for job in s.queue(1, jobs)], [3, 4, 5, 0, 1, 2])
 
     def test_no_find_of_a_process_is_lost(self):
@@ -990,7 +994,7 @@ class FindTest(unittest.TestCase):
                 return {"ok": True, "setup": 1, "spent": 1, "tries": [{"calls": {"Bring": {"max": self.expensive if same else 2000}}}] * len(program["tries"])}
 
         e = Net()
-        way = fill.Way(e, [{"parts": [[0, "Bring", {"t": {"how": "outer", "by": 1, "new": 1}}]], "inner": 1, "rounds": 500, "shape": fill.shapes(e.schema)[0]}], 1e6)
+        way = fill.Way(e, [{"parts": [[0, "Bring", {"t": {"how": "outer", "by": 1, "new": 1}}]], "inner": 1, "rounds": 500, "shape": maker_shapes(e.schema)[0]}], 1e6)
         way.levels = {"held": 0.1}
         for e.expensive, many in ((9000, 1), (3000, 0)):
             self.assertEqual([w.phases[0]["shape"][1]["others"]["k"] for w in fill.shared(e, [way])], [[0]] * many)
@@ -1011,7 +1015,7 @@ class FindTest(unittest.TestCase):
                 return {"ok": True, "setup": made["n"] * (1000 * made["a"]["others"]["n"] + 1000), "spent": 1, "meters": {"held": 0}, "tries": [{"meters": {"held": 10 * made["n"]}}]}
 
         e = Net()
-        small, large = ([q for _, q in enumerate(fill.shapes(e.schema)) if (q[1]["others"]["n"] > 1) == many][0] for many in (False, True))
+        small, large = ([q for _, q in enumerate(maker_shapes(e.schema)) if (q[1]["others"]["n"] > 1) == many][0] for many in (False, True))
         moving = {n: {"how": how, "by": 1, "new": 1} for n, how in (("t", "outer"), ("p", "inner"))}
         full = fill.Way(e, [{"parts": [[1, "Bring", moving]], "inner": 10, "rounds": 500, "shape": small}], 1e6)
         full.levels = {"held": 1}
@@ -1019,115 +1023,41 @@ class FindTest(unittest.TestCase):
         (way,) = fill.heavier(e, [full], climb, [large])
         self.assertEqual((way.corners, way.phases[0]["shape"][1]["others"]["n"]), ([(19, 10)], 50))
 
-    def test_what_follows_a_wait_and_an_expensive_call_is_tried(self):
-        e = Toy(1e12)
-        e.schema = Schema({"component": "w", "limits": {}, "meters": [{"name": "m", "max": 9}], "calls": [
-            {"name": "Wait", "trigger": ["clock"], "args": [{"name": "s", "kind": "int", "lo": 0, "hi": 60}]},
-            *({"name": n, "trigger": ["person"], "args": [{"name": "p", "kind": "id", "of": "p", "lo": 0, "hi": 9}]} for n in ("Ask", "Leave"))]})
-        s, asked = find.Search(e, 1), []
-        s.fills, s.states, s.price = [], [None], {None: 0}
-        s.inside = lambda state, order: ([], [], {})
-
-        def ask(program, cap, limit=1.0, exe="worker", state=None):
-            asked.append(program["tries"])
-            inner = lambda t: [{"ok": True, "spent": 5, "calls": {"Leave": {"max": 5000 if u["max_ins"] > 1e6 else 9, "max_step": 0, "max_at": 0}}, "cut": [0, 0] if u["max_ins"] <= 1e6 else None} for u in t["tries"]]
-            return {"ok": True, "setup": 1, "spent": 10, "tries": [{"ok": True, "spent": 100 * len(t["steps"]), "tries": inner(t)} for t in program["tries"]]}
-
-        e.ask = ask
-        s.two_calls(None, find.fill.ROW_ORDER, ["Ask"], 1e7, 0)
-        first, *rest = asked
-        self.assertEqual([[z["c"] for z in t["steps"]] for t in first], [["Wait"], ["Wait", "Ask"]])
-        self.assertEqual([[z["c"] for z in t["steps"]] for t in rest[0]], [["Wait", "Ask"]])
-        self.assertEqual({u["max_ins"] for u in rest[0][0]["tries"]}, {10**7})
-
-    def waiting(self, calls):
-        e = Toy(1e12)
-        e.schema = Schema({"component": "w", "limits": {}, "meters": [{"name": "m", "max": 9}], "calls": [
-            {"name": "Wait", "trigger": ["clock"], "args": [{"name": "s", "kind": "int", "lo": 0, "hi": 60}]},
-            *({"name": n, "trigger": ["person"], "args": [{"name": "p", "kind": "id", "of": "p", "lo": 0, "hi": 9}, *more]} for n, more in calls)]})
-        s = find.Search(e, 1)
-        s.fills, s.states, s.price = [], [None], {None: 0, "full": 1e7}
-        s.inside = lambda state, order: ([], [], {})
-        return e, s
-
-    def test_first_come_the_calls_that_leave_a_state_no_cheaper_one_left(self):
-        e, s = self.waiting([(n, []) for n in ("Same", "Level", "Again", "Option", "Expensive")])
-        left = {"Same": (0, "a", 10), "Level": (5, "b", 40), "Again": (5, "b", 60), "Option": (0, "c", 20), "Expensive": (7, "d", 90)}
-
-        def ask(program, cap, limit=1.0, exe="worker", state=None):
-            self.assertEqual(program["tries"][0]["steps"], [{"c": "Wait", "a": {"s": 60}}])
-            of = lambda t: left.get(t["steps"][-1]["c"], (0, "a", 5))
-            return {"ok": True, "setup": 1, "spent": 9, "tries": [{"ok": True, "meters": {"m": of(t)[0]}, "digest": of(t)[1], "spent": of(t)[2]} for t in program["tries"]]}
-
-        e.ask = ask
-        self.assertEqual(sorted(left, key=s.leaders("full", find.fill.ROW_ORDER).get), ["Level", "Expensive", "Option", "Same", "Again"])
-        e.ask = lambda *a, **k: None
-        self.assertEqual(s.leaders("full", find.fill.ROW_ORDER), {})
-
-    def test_pairs_stop_at_the_limit_and_the_promising_ones_come_first(self):
-        e, s = self.waiting([(n, []) for n in "ABCDEFGHIJ"])
-        s.leading, s.plain_end, asked = {"H": 0, "C": 1}, 150, []
-
-        def ask(program, cap, limit=1.0, exe="worker", state=None):
-            asked.append([t["steps"][-1]["c"] for t in program["tries"]])
-            e.spent += 100
-            return {"ok": True, "setup": 1, "spent": 100, "tries": [{"ok": True, "spent": 10, "tries": [{"ok": True, "spent": 1, "calls": {}} for _ in t["tries"]]} for t in program["tries"]]}
-
-        e.ask = ask
-        self.assertEqual(s.two_calls("full", find.fill.ROW_ORDER, list("ABCDEFGHIJ"), 1e7, 0), (8, 11))
-        self.assertEqual(asked, [["Wait", "H", "C", "A"], ["B", "D", "E", "F"]])
-
-    def test_a_state_that_is_expensive_to_reach_keeps_its_share_of_the_tries(self):
-        e, s = self.waiting([(n, [{"name": "v", "kind": "choice", "options": [str(i) for i in range(400)]}]) for n in "AB"])
-        ran = collections.Counter()
-
-        def batch(state, order, price, packs, room, cap, known_cost=0):
-            spent = 100 if ran[state] else 100 + s.price[state]
-            ran[state] += len(packs)
-            e.spent += spent
-            return {}, spent
-
-        s.batch, s.reach, s.two_calls = batch, lambda state, order: 0, lambda *a: (0, 0)
-        s.price, s.plain_end = {"cheap": 0, "expensive": 500}, 1000
-        s.reserve([("cheap", find.fill.ROW_ORDER), ("expensive", find.fill.ROW_ORDER)])
-        s.call_each(("cheap", find.fill.ROW_ORDER))
-        s.call_each(("expensive", find.fill.ROW_ORDER))
-        self.assertEqual(ran, {"cheap": 3 * find.FIRST_TRIES, "expensive": 3 * find.FIRST_TRIES})
-
-    def test_the_tries_of_a_call_alone_count_against_the_limit(self):
-        e, s = self.waiting([(n, [{"name": "v", "kind": "choice", "options": [str(i) for i in range(90)]}]) for n in "AB"])
-        ran = []
-
-        def batch(state, order, price, packs, room, cap, known_cost=0):
-            ran.append([(x.steps[-1]["c"], x.steps[-1]["a"].get("v")) for (x,) in packs])
-            e.spent += 100
-            return {}, 100
-
-        s.batch, s.plain_end, s.reach = batch, 150, lambda state, order: 0
-        s.price["full"] = 0
-        s.reserve([("full", find.fill.ROW_ORDER)])
-        s.call_each(("full", find.fill.ROW_ORDER))
-        self.assertEqual(len(ran), 2)
-        self.assertEqual([len(l) for l in ran], [find.FIRST_TRIES] * 2)
-        tried = collections.Counter(c for c, _ in ran[0])
-        self.assertLessEqual(abs(tried["A"] - tried["B"]), 1)
-
     def test_every_call_is_tried_alone_on_a_full_state(self):
         e, s = boxed()
-        s.journal.read()
         self.assertGreaterEqual(e.top["Seek"], 1e5)
-        self.assertTrue(s.table["Seek"])
         self.assertEqual(set(e.top), {"Add", "Seek", "Tick", "Look"})
 
-    def test_a_new_thing_from_everyone_meets_every_call(self):
-        s = find.Search(Toy(1), 1)
-        s.fills = []
-        found = []
-        for x in s.from_everyone():
-            before, after = x.render({}, {}, x.room({}, {}), {})
-            found += [[(find.name(z), find.count(z)) for z in before + after]]
-        self.assertIn([("Make", 1), ("Add", 41), ("Drop", 1)], found)
-        self.assertIn([("Make", 1), ("Add", 41), ("Add", 41)], found)
+    def test_find_hot_path_omits_wake_and_dense_and_reports_total_spent(self):
+        self.assertNotIn("wake", find.SEARCH_PHASES)
+        self.assertFalse(hasattr(find, "dense_programs"))
+        self.assertFalse(hasattr(find, "WAKE_SHARE"))
+        self.assertFalse(hasattr(find, "DENSE_SHARE"))
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d)
+            (folder / "schema.json").write_text(json.dumps({**OUTSIDE, "component": "lean", "meters": [], "limits": {}, "calls": [
+                {"name": "Go", "trigger": ["person"], "args": []},
+            ]}))
+            fake_e = types.SimpleNamespace(
+                schema=Schema({"component": "lean", "meters": [], "limits": {}, "calls": [{"name": "Go", "trigger": ["person"], "args": []}]}),
+                budget=1000, jobs=1, spent=100, runs=1, on=[], best={}, seen={}, budget_ctl=None, until=None,
+                check_seeds=lambda: None, forget=lambda: None, close=lambda: None, told=lambda: "", log=lambda *_: None,
+                map=lambda f, xs: [f(x) for x in xs], slowest=lambda listed: {}, finds=lambda *a: {}, journal=engine.Journal(),
+            )
+            self.addCleanup(fake_e.journal.file.close)
+            def bump_waiting(e, rows, money):
+                e.spent += 250
+                return {}, 0
+            with mock.patch.object(find, "Engine", lambda *a, **k: fake_e), \
+                 mock.patch.object(find.shapes, "explore", lambda *a, **k: ([], {})), \
+                 mock.patch.object(find, "Search", lambda *a, **k: types.SimpleNamespace(prepare=lambda: None, one_state_of_each_kind=lambda: [], fallback_states=lambda: [], search=lambda cb: cb())), \
+                 mock.patch.object(find, "Combine", lambda *a, **k: types.SimpleNamespace(work=lambda m: None, alternatives=lambda: [], sums={"tries": 0, "better": 0, "making": 0})), \
+                 mock.patch.object(find, "Finish", lambda e: types.SimpleNamespace(end=1000, odd={}, once={}, known={}, repair=lambda: None, longer=lambda: None, confirm=lambda: [("Go", find.Find(int(2e8), 100, {"steps": [{"c": "Go", "a": {}}]}, seeds=(int(2e8),)))], shorter=lambda out: None, improve=lambda t, old, m: old)), \
+                 mock.patch.object(find.waiting, "slower_by_steps", bump_waiting):
+                res = find.search(folder, 1, 1000, 1, lambda *_: None, timed=False)
+            self.assertEqual(res["spent"], 350)
+            self.assertNotIn("dense", res)
+            self.assertNotIn("woken", res)
 
     def test_small_allowances_and_places_that_collide_do_not_stop_the_filling(self):
         class Live:
@@ -1273,7 +1203,7 @@ class FindTest(unittest.TestCase):
                 self.spent += a["spent"]
                 return a
 
-            worth, kept, record, note, keep, cheap = Engine.worth, Engine.kept, Engine.record, Engine.note, Engine.keep, 10**9
+            worth, kept, extract_finds, record, note, keep, cheap = Engine.worth, Engine.kept, Engine.extract_finds, Engine.record, Engine.note, Engine.keep, 10**9
 
         e = Modal(1e13)
         e.best, e.finds = {}, lambda odd=False: Engine.finds(e, odd)
@@ -1308,29 +1238,31 @@ class FindTest(unittest.TestCase):
                     keys, costs = 0, []
                     for z in q["steps"]:
                         keys = z["a"].get("keys", keys)
-                        n = min(500, z["a"]["with"]["n"]) if z["a"].get("with") else 1
+                        w = z["a"].get("with")
+                        n = min(500, len(w) if isinstance(w, list) else w["n"]) if w else 1
                         costs.append(10 if z["c"] == "Mode" else 10**3 * n * (1 + keys if z["a"]["type"] == 2 else 1))
                     i = len(costs) - 1
                     t = {"ok": True, "calls": {q["steps"][i]["c"]: {"max": costs[i], "max_step": i, "max_at": 0}}, "steps": [{"ins": c, "sent": 100} for c in costs], "spent": sum(costs)}
                     tries.append(t)
-                    self.record(q, t, t["spent"])
+                    if getattr(self, "record_finds", True):
+                        self.record(q, t, t["spent"])
                 self.spent += sum(t["spent"] for t in tries)
                 return {"ok": True, "tries": tries, "spent": sum(t["spent"] for t in tries)}
 
-            worth, kept, record, note, keep, cheap = Engine.worth, Engine.kept, Engine.record, Engine.note, Engine.keep, 10**9
+            worth, kept, extract_finds, record, note, keep, cheap = Engine.worth, Engine.kept, Engine.extract_finds, Engine.record, Engine.note, Engine.keep, 10**9
 
         e = Modal(1e13)
         e.best, e.finds, e.log = {}, lambda odd=False: Engine.finds(e, odd), lambda m: None
         e.seen = {}
         e.journal.on.update(best=e.keep, seen=e.seen.__setitem__)
-        c = combine.Combine(e, 1)
-        c.begin(1e11)
-        self.assertEqual(e.finds()["Send"][0].cost, 10**3 * 500 * 1000)
-        found = e.finds()
-        c.aside()
+        _, initial = shapes.explore(e, 1e11, 1)
         self.assertEqual(e.finds(), {})
-        c.back()
-        self.assertEqual(e.finds(), found)
+        self.assertEqual(initial["Send", False][0].cost, 10**3 * 500 * 1000)
+        for call, fs in initial.items():
+            for f in fs:
+                e.note(call, f)
+        e.journal.read()
+        self.assertEqual(e.finds()["Send"][0].cost, 10**3 * 500 * 1000)
         self.assertLessEqual(e.spent, 1e11)
 
     def test_a_look_that_was_stopped_counts_with_the_cost_it_measured(self):
@@ -1355,20 +1287,20 @@ class FindTest(unittest.TestCase):
                     t = {"ok": True, "calls": {q["steps"][i]["c"]: {"max": costs[i], "max_step": i, "max_at": 0}}, "spent": spent, **({"stopped": True} if spent > q["max_ins"] else {}),
                          "steps": [{"ins": c, "sent": 1000 * (1 + z["a"].get("count", 0))} for c, z in zip(costs, q["steps"])]}
                     tries.append(t)
-                    self.record(q, t, spent)
+                    if getattr(self, "record_finds", True):
+                        self.record(q, t, spent)
                 self.spent += sum(t["spent"] for t in tries)
                 return {"ok": True, "tries": tries, "spent": sum(t["spent"] for t in tries)}
 
-            worth, kept, record, note, keep, cheap = Engine.worth, Engine.kept, Engine.record, Engine.note, Engine.keep, 10**9
+            worth, kept, extract_finds, record, note, keep, cheap = Engine.worth, Engine.kept, Engine.extract_finds, Engine.record, Engine.note, Engine.keep, 10**9
 
         e = Counted(1e13)
         e.best, e.finds = {}, lambda odd=False: Engine.finds(e, odd)
         e.seen = {}
         e.journal.on.update(best=e.keep, seen=e.seen.__setitem__)
-        combine.Combine(e, 1).begin(1e11)
-        e.journal.read()
-        self.assertEqual(e.finds()["Send"][0].cost, 2 * 10**6 * 2000 - 11 * 10**5)
-        self.assertLessEqual(e.spent, 1.1e11)
+        _, initial = shapes.explore(e, 1e11, 1)
+        self.assertEqual(initial["Send", False][0].cost, 2 * 10**6 * 2000 - 11 * 10**5)
+        self.assertLessEqual(e.spent, 1e11)
 
     def test_the_first_step_does_the_same_in_any_order_and_an_expensive_form_leaves_the_others_their_money(self):
         class Both(Toy):
@@ -1392,18 +1324,20 @@ class FindTest(unittest.TestCase):
                     for z in q["steps"]:
                         a = z["a"]
                         keys = a.get("keys", keys)
-                        n = min(512, a["with"]["n"]) if a.get("with") else 1
+                        w = a.get("with")
+                        n = min(512, len(w) if isinstance(w, list) else w["n"]) if w else 1
                         costs.append(10 if z["c"] == "Mode" else 10**4 * n * (100 if keys else 1) if z["c"] == "Send" else 10**4 * a["count"] * (2000 if keys and a["type"] else 1))
                     self.asked.append(json.dumps(q["steps"]))
                     i, spent = len(costs) - 1, sum(costs)
                     t = {"ok": True, "calls": {q["steps"][i]["c"]: {"max": costs[i], "max_step": i, "max_at": 0}}, "spent": spent, **({"stopped": True} if spent > q["max_ins"] else {}),
                          "steps": [{"ins": c, "sent": 100 + z["a"].get("count", 0)} for c, z in zip(costs, q["steps"])]}
                     tries.append(t)
-                    self.record(q, t, spent)
+                    if getattr(self, "record_finds", True):
+                        self.record(q, t, spent)
                 self.spent += sum(t["spent"] for t in tries)
                 return {"ok": True, "tries": tries, "spent": sum(t["spent"] for t in tries)}
 
-            worth, kept, record, note, keep, cheap = Engine.worth, Engine.kept, Engine.record, Engine.note, Engine.keep, 10**9
+            worth, kept, extract_finds, record, note, keep, cheap = Engine.worth, Engine.kept, Engine.extract_finds, Engine.record, Engine.note, Engine.keep, 10**9
 
         seen = []
         for backwards in (False, True):
@@ -1411,9 +1345,8 @@ class FindTest(unittest.TestCase):
             e.best, e.finds = {}, lambda odd=False, e=e: Engine.finds(e, odd)
             e.seen = {}
             e.journal.on.update(best=e.keep, seen=e.seen.__setitem__)
-            combine.Combine(e, 1).begin(6e10)
-            e.journal.read()
-            self.assertEqual((e.finds()["Huge"][0].cost, e.finds()["Send"][0].cost), (4 * 10**10, 10**6 * 512))
+            _, initial = shapes.explore(e, 6e10, 1)
+            self.assertEqual((initial["Huge", False][0].cost, initial["Send", False][0].cost), (4 * 10**10, 10**6 * 512))
             seen.append(sorted(e.asked))
         self.assertEqual(*seen)
 
@@ -1425,7 +1358,6 @@ class FindTest(unittest.TestCase):
         self.assertEqual(find.shared_first({"x": [a, b._replace(spent=2)]})["x"][0].text, b.text)
 
     def test_calls_of_the_operator_are_never_part_of_a_setup(self):
-        from engine import names
         s = Schema({**RAW, "calls": RAW["calls"] + [{"name": "Tune", "trigger": ["operator"], "args": []}]})
         self.assertEqual(s.outside, {"Tune"} | {c["name"] for c in RAW["calls"] if set(c["trigger"]) <= {"operator", "query"}})
         r = random.Random(1)
@@ -1454,7 +1386,7 @@ class FindTest(unittest.TestCase):
         self.assertEqual([r["target"] for r in find.more_expensive(new, old)], ["step:Drop+Sort", "call:Look"])
 
     def test_a_setting_of_the_operator_is_used_and_told(self):
-        from engine import names, settings
+        from steps import names, settings
         s = Schema({**RAW, "calls": RAW["calls"] + [{"name": "Tune", "trigger": ["setting"], "args": [{"name": "size", "kind": "int", "lo": 4, "hi": 64}]}]})
         self.assertIn("Tune", s.outside)
         r = random.Random(1)
@@ -1467,8 +1399,8 @@ class FindTest(unittest.TestCase):
     def test_a_finishing_call_ends_each_try(self):
         raw = {**RAW, "calls": [*RAW["calls"], {"name": "One", "trigger": ["person"], "args": []}, {"name": "End", "trigger": ["person"], "finish": True, "args": []}]}
         s, steps = Schema(raw), [{"c": "One", "a": {}}]
-        self.assertEqual([z["c"] for z in find.finished(s, steps)], ["One", "End"])
-        self.assertEqual([z["c"] for z in find.finished(s, find.finished(s, steps))], ["One", "End"])
+        self.assertEqual([z["c"] for z in finished(s, steps)], ["One", "End"])
+        self.assertEqual([z["c"] for z in finished(s, finished(s, steps))], ["One", "End"])
     def test_steps_without_an_object_are_repeated_until_their_meter_is_full(self):
         e, s = boxed()
         r, look = random.Random(1), s.source.by["Look"][0]
@@ -1483,12 +1415,14 @@ class FindTest(unittest.TestCase):
         self.assertEqual(e.top["Look"], 13000)
 
     def test_a_definition_may_name_another_object_outside_of_a_list(self):
-        args = [{"name": "t", "kind": "id", "of": "thing", "lo": 0, "hi": 99}, {"name": "parent", "kind": "id", "of": "thing", "lo": 0, "hi": 99}]
-        schema = types.SimpleNamespace(build=["Make"], calls={"Make": {"args": args}}, objects={"Make": [("t", "thing", 0), ("parent", "thing", 0)]})
-        full = types.SimpleNamespace(twin=types.SimpleNamespace(phases=[]), phases=[{"shape": ["Make", {"parent": 99}]}])
-        (steps, where, _), = find.Search.made(types.SimpleNamespace(s=schema, fills=[full]), ("thing", 7))
-        self.assertEqual(steps, [{"c": "Make", "a": {"t": 7, "parent": 99}}])
-        self.assertEqual(where, {("thing", 7): ("new", 0, 0), ("thing", 99): ("old", 1, 0)})
+        schema = Schema({"component": "def", "meters": [], "calls": [
+            {"name": "Make", "trigger": ["build"], "args": [{"name": "t", "kind": "id", "of": "thing", "lo": 0, "hi": 99}, {"name": "parent", "kind": "id", "of": "thing", "lo": 0, "hi": 99}]},
+            {"name": "Use", "trigger": ["person"], "args": [{"name": "t", "kind": "id", "of": "thing", "lo": 0, "hi": 99}]},
+        ]})
+        state = pairs.ObjectNumbers(schema, [{"c": "Use", "a": {"t": 7}}])
+        fs = [f for f in pairs.forms(schema, state, collections.defaultdict(set)) if f.make]
+        self.assertTrue(fs)
+        self.assertEqual(fs[0].make[0]["a"]["parent"], 7)
 
     def test_a_rare_thing_is_made_before_a_full_state(self):
         e, s = boxed()
@@ -1544,7 +1478,7 @@ class FindTest(unittest.TestCase):
     def test_calls_with_other_lists_are_seen_apart(self):
         schema = Schema({"component": "lists", "meters": [], "calls": [{"name": "Rare", "trigger": ["batch"], "args": [{"name": n, "kind": "list", "of": "x", "lo": 0, "hi": 9, "max_len": 9} for n in ("xs", "ys")]}]})
         call = lambda **a: {"c": "Rare", "a": a, "n": 3}
-        self.assertEqual([engine.lists_of(schema, engine.last_call({"n": 2, "s": [call(), call(**a)]})) for a in ({}, {"xs": [1]}, {"xs": {"b": 0, "n": 9}, "ys": []}, {"ys": [1, 2]})], [(0, 0), (1, 0), (2, 0), (0, 2)])
+        self.assertEqual([engine.lists_of(schema, last_call({"n": 2, "s": [call(), call(**a)]})) for a in ({}, {"xs": [1]}, {"xs": {"b": 0, "n": 9}, "ys": []}, {"ys": [1, 2]})], [(0, 0), (1, 0), (2, 0), (0, 2)])
 
     def test_pairs_run_behind_full_states_and_every_call_alone_only_without_one(self):
         e, s = boxed()
@@ -1565,6 +1499,165 @@ class FindTest(unittest.TestCase):
         f.again = lambda heads: {t: [{"Add": {"max": x.cost if x is not gone else 1}}] * 2 for g in heads for t, (x, _) in ((t, (next(y for y in (other, gone) if y.text == t), 0)) for t in g)}
         self.assertEqual([(t, before, x.cost, x.seeds) for t, before, x, _ in f.beside([("Add+", mine)], where)], [("Add", "b", 3e8, [3e8] * 3)])
         self.assertEqual([find.target_name(t) for t in ("Add", "Add+", "Add+Add", "Add+Work")], ["call:Add", "step:Add", "step:Add", "step:Add+Work"])
+
+    def test_from_standalone_wake_json_seeds_best_and_initial_finds_without_keyerror(self):
+        sc = Schema({"component": "wakecomp", "limits": {}, "meters": [], "calls": [
+            {"name": "Prep", "trigger": ["person"], "args": []},
+            {"name": "Gated", "trigger": ["person"], "args": []},
+            {"name": "Eval", "trigger": ["person"], "finish": True, "args": []},
+        ]})
+
+        class WakeEngine(Engine):
+            on = []
+
+            def __init__(self, folder):
+                self.schema, self.folder, self.budget, self.jobs, self.setting, self.record_finds = sc, folder, 1e9, 1, [], True
+                self.sums = engine.Shared({"spent": 0, "held": 0, "runs": 0, "heap": 0, "full": 0, "lost": 0})
+                self.lock = threading.RLock()
+                self.best, self.seen, self.workers, self.slots, self.until, self.own, self.cheap, self.budget_ctl = {}, {}, {}, [], None, 0, 1e7, None
+                self.journal = Journal()
+                self.journal.on.update(best=self.keep, seen=self.see)
+                self.keeper = Keeper()
+                self.log = lambda *_: None
+                self.places = memoryview(mmap.mmap(-1, len(sc.calls) * PLACES_PER_CALL * PLACE_BYTES)).cast("I")
+                self.asks = 0
+
+            def map(self, f, items, each=1):
+                return [f(x) for x in items]
+
+            def check_seeds(self):
+                pass
+
+            def forget(self):
+                pass
+
+            def renew(self, exe="worker"):
+                pass
+
+            def close(self):
+                pass
+
+            def told(self):
+                return ""
+
+            def _send(self, exe, program):
+                self.asks += 1
+                cs = [z["c"] for z in program["steps"]]
+                if "tries" in program:
+                    tries = []
+                    for t in program["tries"]:
+                        tcs = [*cs, *[z["c"] for z in t["steps"]]]
+                        cost = 50000 if tcs == ["Prep", "Gated", "Eval"] else 100
+                        tries.append({"ok": True, "odd": 0, "spent": cost, "calls": {"Eval": {"max": cost, "max_step": len(t["steps"]) - 1, "max_at": 0}}, "steps": [{"calls": 1, "skipped": 0, "ins": cost}] * len(t["steps"])})
+                    return {"ok": True, "odd": 0, "spent": sum(x["spent"] for x in tries), "setup": 0, "calls": {}, "steps": [], "tries": tries}
+                cost = 50000 if cs == ["Prep", "Gated", "Eval"] else 100
+                return {"ok": True, "odd": 0, "spent": cost, "calls": {"Eval": {"max": cost, "max_step": len(cs) - 1, "max_at": 0}}, "steps": [{"calls": 1, "skipped": 0, "ins": cost}] * len(cs)}
+
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d) / "other_dir_name"
+            folder.mkdir()
+            (folder / "schema.json").write_text(json.dumps(sc.raw))
+            wake_json = Path(d) / "wake.json"
+            wake_json.write_text(json.dumps({"component": "wakecomp", "woken": [{"call": "Gated", "cost": 50000, "program": {"steps": [{"c": "Prep", "a": {}}, {"c": "Gated", "a": {}}]}}]}))
+            empty_json = Path(d) / "empty_wake.json"
+            empty_json.write_text(json.dumps({"component": "wakecomp", "woken": []}))
+
+            e0 = WakeEngine(folder)
+            self.addCleanup(e0.journal.file.close)
+            s0 = find.Search(e0, 1)
+            s0.fills = []
+            aside0 = {}
+            s0.carry([str(empty_json)], aside0)
+            self.assertEqual(e0.asks, 0)
+            self.assertEqual(aside0, {})
+
+            e = WakeEngine(folder)
+            self.addCleanup(e.journal.file.close)
+            with mock.patch.object(find, "Engine", lambda *a, **k: e), \
+                 mock.patch.object(find.fill, "solve", lambda *a, **k: []):
+                res = find.search(folder, 1, 1e9, 1, lambda *_: None, given=[str(wake_json)], leave=("begin", "alone", "changes", "levels", "combine"), crossing=0, timed=False)
+            self.assertTrue(any(r["target"] == "call:Eval" and r["claim"] == 50000 for r in res["results"]))
+            self.assertIn(("Eval", False), e.best)
+
+            many_json = Path(d) / "many_wake.json"
+            many_json.write_text(json.dumps({"component": "wakecomp", "woken": [{"call": "Gated", "cost": 50000, "program": {"steps": [{"c": "Prep", "a": {}, "n": i + 1}, {"c": "Gated", "a": {}}]}} for i in range(40)]}))
+            e2 = WakeEngine(folder)
+            e2.budget = 1e6
+            e2.budget_ctl = engine.Budget(e2, max_ins=None, phases=("carry",))
+            self.addCleanup(e2.journal.file.close)
+            s2 = find.Search(e2, 1)
+            s2.fills = []
+            s2.carry([str(many_json)], {})
+            self.assertLessEqual(e2.spent, (find.CARRY_SHARE / 2) * e2.budget)
+            self.assertLess(e2.asks, 40)
+
+    def test_beside_confirmation_not_starved_after_label_when_slowest_empty(self):
+        sc = Schema(RAW)
+        primary = Find(int(2e8), int(1e8), {"steps": [{"c": "Add", "a": {"t": 0, "p": 0}}], "digest": "none"}, at=(0, 0))
+        secondary = Find(int(1.5e8), int(1e8), {"steps": [{"c": "Drop", "a": {"ts": [0]}}, {"c": "Add", "a": {"t": 0, "p": 0}}], "digest": "none"}, at=(1, 0))
+
+        class LabelEngine(Engine):
+            on = []
+
+            def __init__(self, folder):
+                self.schema, self.folder, self.budget, self.jobs, self.setting, self.record_finds = sc, folder, 1e10, 1, [], True
+                self.sums = engine.Shared({"spent": 9.5e9, "held": 0, "runs": 10, "heap": 0, "full": 0, "lost": 0})
+                self.lock = threading.RLock()
+                self.best = {("Add", False): [primary]}
+                self.seen = {("Add", "Drop", 1, ()): secondary}
+                self.workers, self.slots, self.until, self.own, self.cheap, self.budget_ctl = {}, [], None, 0, 1e7, None
+                self.journal = Journal()
+                self.journal.on.update(best=self.keep, seen=self.see)
+                self.keeper = Keeper()
+                self.log = lambda *_: None
+                self.places = memoryview(mmap.mmap(-1, len(sc.calls) * PLACES_PER_CALL * PLACE_BYTES)).cast("I")
+
+            def map(self, f, items, each=1):
+                return [f(x) for x in items]
+
+            def check_seeds(self):
+                pass
+
+            def forget(self):
+                pass
+
+            def renew(self, exe="worker"):
+                pass
+
+            def close(self):
+                pass
+
+            def told(self):
+                return ""
+
+            def slowest(self, listed):
+                return {}
+
+            def _send(self, exe, program):
+                if exe == "worker_full":
+                    tries = []
+                    for t in program["tries"]:
+                        tag = "sec" if any(z["c"] == "Drop" for z in t["steps"]) else "pri"
+                        tries.append({"ok": True, "odd": 0, "spent": 2.25e9, "places": [[tag]]})
+                    return {"ok": True, "odd": 0, "spent": 4.5e9, "setup": 0, "tries": tries}
+                tries = []
+                for t in program["tries"]:
+                    is_sec = any(z["c"] == "Drop" for z in t["steps"])
+                    cost = int(1.5e8) if is_sec else int(2e8)
+                    tries.append({"ok": True, "odd": 0, "spent": int(1e8), "calls": {"Add": {"max": cost, "max_step": len(t["steps"]) - 1, "max_at": 0}}, "steps": [{"calls": 1, "skipped": 0, "ins": cost}] * len(t["steps"])})
+                return {"ok": True, "odd": 0, "spent": sum(x["spent"] for x in tries), "setup": 0, "calls": {}, "steps": [], "tries": tries}
+
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d)
+            (folder / "schema.json").write_text(json.dumps(sc.raw))
+            e = LabelEngine(folder)
+            self.addCleanup(e.journal.file.close)
+            with mock.patch.object(find, "Engine", lambda *a, **k: e), \
+                 mock.patch.object(find.fill, "solve", lambda *a, **k: []), \
+                 mock.patch.object(find.places, "shares", lambda x, exe: {"fn_sec": 1.0} if x == ["sec"] else {"fn_pri": 1.0}):
+                res = find.search(folder, 1, 1e10, 1, lambda *_: None, label=True, leave=("begin", "alone", "changes", "levels", "combine"), crossing=0, timed=False)
+            self.assertTrue(any(r["target"] == "call:Add" and r.get("a") == "Drop" and r["claim"] == int(1.5e8) for r in res["results"]), res["results"])
+            self.assertTrue(any(r["target"] == "call:Add" and "a" not in r and r["claim"] == int(2e8) for r in res["results"]), res["results"])
 
 
 class Box:
@@ -1651,7 +1744,7 @@ def boxed(budget=3e9):
     way.levels = {}
     with mock.patch.object(find.fill, "solve", lambda *_: [way]):
         s.prepare()
-    s.every_call()
+    pairs.cross_states(e, s.fallback_states(), find.PLAIN_SHARE * e.budget, e.log, include_pairs=False)
     known = {"Add": [[step("Add", x=0, colour=0)]], "Seek": [[step("Add", x=0, colour=0), step("Seek", colour=0)]], "Tick": [[step("Tick")]], "Look": [[step("Tick"), step("Look")]]}
     s.source.out = [(call, steps) for call, l in known.items() for steps in l]
     s.source.by.clear()
@@ -1698,7 +1791,7 @@ class Toy:
             return None
         steps, calls, total = [], {}, 0
         for i, s in enumerate(program["steps"]):
-            n, own = find.name(s), find.count(s)
+            n, own = last_call(s)["c"], count(s)
             steps.append({"calls": own, "skipped": 0, "ins": own * 3000})
             total += own * 3000
             if 3000 + own > calls.get(n, {"max": 0})["max"]:

@@ -3,27 +3,26 @@ from __future__ import annotations
 import collections
 import json
 
-from engine import COST_FIELDS, caller, count, most_expensive
-from loops import MICROSECONDS_PER_SECOND, flat, leaves, nodes
+from engine import COST_FIELDS, MICROSECONDS_PER_SECOND, caller, most_expensive
+from steps import clock_int_args, count, flat, nodes, wrapped_leaves
 
 SMALL_WAITS, WAITING_SHARE = 64, 0.1
 WAITING_FIELDS = [*COST_FIELDS, "loop", "pass", "waited"]
 
 
-def waiting_calls(schema):
-    return {n for n, c in schema.calls.items() if "clock" in c["trigger"] and c["args"] and all(a["kind"] == "int" for a in c["args"])}
-
-
 def in_small_steps(schema, steps):
-    calls, steps = waiting_calls(schema), flat(steps)
+    clock, steps = {n: a for n, a in clock_int_args(schema).items() if a}, flat(steps)
 
     def amounts(z):
-        return {a["name"]: z["a"].get(a["name"], a["lo"]) for a in schema.calls[z["c"]]["args"]} if z.get("c") in calls else {}
+        if z.get("c") not in clock:
+            return {}
+        spec = {a["name"]: a for a in schema.calls[z["c"]]["args"]}
+        return {name: z["a"].get(name, spec[name]["lo"]) for name in clock[z["c"]]}
 
     def long(z):
         return bool(l := amounts(z).values()) and all(isinstance(v, int) for v in l) and max(l) > 1
 
-    waits = [(count(l), max(amounts(z).values())) for s in steps for l in leaves(s) for z in nodes(l) if long(z)]
+    waits = [(count(l), max(amounts(z).values())) for s in steps for l in wrapped_leaves(s) for z in nodes(l) if long(z)]
     times = sum(n for n, _ in waits)
     parts = SMALL_WAITS // max(1, times)
     if not times or parts < 2:
@@ -31,7 +30,7 @@ def in_small_steps(schema, steps):
 
     def split(z):
         most = min(parts, max(amounts(z).values()))
-        first, each = ({k: f(v, most) for k, v in amounts(z).items()} for f in (int.__mod__, int.__floordiv__))
+        first, each = ({**z["a"], **{k: f(v, most) for k, v in amounts(z).items()}} for f in (int.__mod__, int.__floordiv__))
         return {"c": z["c"], "a": first}, {"c": z["c"], "a": each, "n": most}
 
     def inside(s):

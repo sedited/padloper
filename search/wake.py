@@ -1,0 +1,494 @@
+from __future__ import annotations
+
+import argparse
+import collections
+import itertools
+import json
+import math
+import os
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+import take
+from engine import COST_FIELDS, DEFAULT_BUDGET, TRY_SLACK, Budget, Engine, caller, in_turns
+from project import place
+from steps import bounds, finished, flat, is_object, maker_shapes, names, nodes, text, wait_steps
+
+WAKE_TRY_CAP, WAKE_PER_ASK = 1e9, 16
+LONGEST_FORM, WRITTEN_OUT_STEPS = 40, 24
+STARTING_REPEATS, STARTING_FORMS = 4, 4
+MATCHED_STEPS, MATCHED_FORMS, WAKING_GAIN, HELD_COST_SHARE = 2, 8, 10, 0.9
+
+
+def unlike(forms):
+    return list({text(f): f for f in forms}.values())
+
+
+def one_by_one(form):
+    return [{**z, "n": 1} for z in form for _ in range(z.get("n", 1))] if sum(z.get("n", 1) for z in form) <= WRITTEN_OUT_STEPS else form
+
+
+def put(steps, i, step):
+    return [*steps[:i], step, *steps[i + 1:]]
+
+
+def run_tries(engine, budget, step_lists, fields, max_try_cap, group, each=1):
+    if not step_lists or budget.exhausted():
+        return [None] * len(step_lists)
+    left_ins = budget.remaining_ins()
+    max_workers = max(1, getattr(engine, "jobs", 1) // max(1, each))
+    group = min(group, max(1, len(step_lists)))
+    workers = min(max_workers, max(1, math.ceil(len(step_lists) / group)))
+    if left_ins < math.inf:
+        slack = min(TRY_SLACK, left_ins / 4)
+        try_cap = min(max_try_cap, max(slack, (left_ins - slack) / max(1, group * workers)))
+        if group * try_cap + slack > left_ins:
+            group = max(1, int((left_ins - slack) // max(1, try_cap)))
+        if group * try_cap + slack > left_ins:
+            group = 1
+            try_cap = max(1, min(max_try_cap, left_ins - slack))
+    else:
+        slack, try_cap = TRY_SLACK, max_try_cap
+    try_cap = int(max(1, try_cap))
+    chunks = [step_lists[i:i + group] for i in range(0, len(step_lists), group)]
+    fit = max(1, int(left_ins // max(1, group * try_cap + slack))) if left_ins < math.inf else len(chunks)
+    step = fit if left_ins < math.inf and fit < min(max_workers, len(chunks)) else max(1, len(chunks))
+    out = []
+
+    def run_chunk(chunk):
+        prev_cap = math.inf
+        while not budget.exhausted():
+            left = budget.remaining_ins()
+            sl = min(TRY_SLACK, left / 4) if left < math.inf else TRY_SLACK
+            if left < math.inf and (left <= sl or left < 1):
+                break
+            tc = int(min(try_cap, max(1, (left - sl) / max(1, len(chunk))))) if left < math.inf else try_cap
+            tries = [{"steps": full, "digest": "none", "only": fields, "max_ins": tc} for full in chunk]
+            cap = min(len(tries) * tc + int(sl), int(left)) if left < math.inf else len(tries) * tc + int(sl)
+            a = engine.ask({"steps": [], "digest": "none", "only": fields, "tries": tries}, cap)
+            if a is not None:
+                got = a.get("tries")
+                return (list(got) + [None] * len(chunk))[:len(chunk)] if isinstance(got, list) else [None] * len(chunk)
+            rem = budget.remaining_ins()
+            if rem == math.inf or rem <= 2 * sl or cap <= rem or cap >= prev_cap:
+                break
+            prev_cap = cap
+        return [None] * len(chunk)
+
+    for i in range(0, len(chunks), step):
+        if budget.exhausted():
+            out += [None] * sum(len(c) for c in chunks[i:])
+            break
+        for res in engine.map(run_chunk, chunks[i:i + step], each):
+            out += res
+    return out
+
+
+def default_step(schema, call, override=None):
+    seen, args = collections.Counter(), {}
+    id_kinds = {a["of"] for a in schema.calls[call]["args"] if a["kind"] == "id"}
+    for a in schema.calls[call]["args"]:
+        lo, hi = bounds(a)
+        if a["kind"] == "id":
+            v = min(hi, lo + seen[a["of"]])
+            seen[a["of"]] += 1
+            args[a["name"]] = v
+        elif is_object(a):
+            args[a["name"]] = [] if a["of"] in id_kinds else [lo]
+        elif a["kind"] == "list":
+            args[a["name"]] = [lo]
+        else:
+            args[a["name"]] = lo
+    if override:
+        args.update(override)
+    return {"c": call, "a": args, "n": 1}
+
+
+class Waker:
+    def __init__(self, engine, budget):
+        self.e, self.s, self.budget = engine, engine.schema, budget
+        self.finish_names = {s["c"] for s in self.s.finish}
+        self.calls = sorted(n for n, c in self.s.calls.items() if n not in self.s.outside and n not in self.s.build and n not in self.s.settings and not c.get("auto") and n not in self.finish_names)
+        self.maker = {self.s.calls[b]["args"][0]["of"]: b for b in reversed(self.s.build)}
+        self.base_maker = {b: args for b, args in reversed(maker_shapes(self.s))}
+        self.single = [default_step(self.s, n, ch) for n in self.calls for ch in ({}, *({a["name"]: k} for a in self.s.calls[n]["args"] if a.get("options") and a["kind"] != "list" for k in range(1, len(a["options"]))))]
+        self.waits = [{**z, "n": 1} for z in wait_steps(self.s)]
+        self.highs = [default_step(self.s, n, {a["name"]: a["hi"]}) for n in self.calls for a in self.s.calls[n]["args"] if a["kind"] == "int" and not a.get("options") and a["hi"] > a["lo"]]
+        self.prefixes = unlike([*self.waits, *self.single, *self.highs])
+
+    def _build_obj(self, of, num, made, building=()):
+        if (of, num) in made or of not in self.maker or of in building:
+            return []
+        made.add((of, num))
+        b, pre, args = self.maker[of], [], {}
+        shape = self.base_maker.get(b, {})
+        for a in self.s.calls[b]["args"][1:]:
+            lo, hi = bounds(a)
+            v = shape.get(a["name"], lo)
+            if is_object(a):
+                if a["kind"] != "list":
+                    v = min(hi, lo + 1) if a["of"] == of and lo == num and hi > lo else lo
+                    pre += self._build_obj(a["of"], v, made, (*building, of))
+                elif a["of"] in self.s.owned or a["of"] == of:
+                    v = []
+                else:
+                    v = [lo]
+            elif a["kind"] == "list":
+                v = v if isinstance(v, list) and all(type(x) is int for x in v) else [lo]
+            elif type(v) is not int or not (lo <= v <= hi):
+                v = lo
+            args[a["name"]] = v
+        return [*pre, {"c": b, "a": {self.s.calls[b]["args"][0]["name"]: num, **args}, "n": 1}]
+
+    def with_makers(self, form):
+        if not self.maker:
+            return form
+        made, pre = set(), []
+        for z in form:
+            for leaf in nodes(z):
+                if "c" not in leaf:
+                    continue
+                if leaf["c"] in self.s.build:
+                    first = self.s.calls[leaf["c"]]["args"][0]
+                    v = leaf["a"].get(first["name"])
+                    if type(v) is int:
+                        made.add((first["of"], v))
+                    continue
+                for name, of, _ in self.s.objects[leaf["c"]]:
+                    v = leaf["a"].get(name)
+                    vals = v if isinstance(v, list) else (v,) if type(v) is int else ()
+                    for num in vals:
+                        if type(num) is int:
+                            pre += self._build_obj(of, num, made)
+        return [*pre, *form]
+
+    def _score(self, a, total_len, call):
+        if not a or not a.get("ok") or a.get("stopped") or a.get("odd"):
+            return 0, False
+        steps = a.get("steps") or ()
+        if len(steps) < total_len or any(s.get("skipped", 0) or s.get("calls", 1) <= s.get("skipped", 0) for s in steps[:total_len]):
+            return 0, False
+        call_cost = a.get("calls", {}).get(call, {}).get("max", 0)
+        fin_cost = max((a.get("calls", {}).get(fn, {}).get("max", 0) for fn in self.finish_names), default=0) if self.finish_names else 0
+        return max(call_cost, fin_cost), True
+
+    def eval_forms(self, forms, calls=None):
+        if not forms or self.budget.exhausted():
+            return [(0, False)] * len(forms)
+        prepared = [(finished(self.s, self.with_makers(f)), calls if isinstance(calls, str) else calls[i] if calls is not None else f[-1]["c"]) for i, f in enumerate(forms)]
+        answers = run_tries(self.e, self.budget, [full for full, _ in prepared], COST_FIELDS, WAKE_TRY_CAP, WAKE_PER_ASK)
+        return [self._score(t, len(full), target) for (full, target), t in zip(prepared, answers)]
+
+    def numbers(self, step):
+        return [a for a in self.s.calls[step["c"]]["args"] if a["kind"] == "int" and not a.get("options")]
+
+    def options(self, step):
+        return [{**step["a"], a["name"]: k} for a in self.s.calls[step["c"]]["args"] if a.get("options") and a["kind"] != "list" for k in range(len(a["options"])) if k != step["a"].get(a["name"], 0)]
+
+    def raised_numbers(self, step):
+        return [a["name"] for a in self.numbers(step) if type(step["a"].get(a["name"])) is int and step["a"].get(a["name"], a["lo"]) != a["lo"]]
+
+    def matched(self, form, old, reach=1, moving=None, optional=False):
+        more = sum(z.get("n", 1) for z in form) - sum(z.get("n", 1) for z in old)
+        out = []
+        for i, z in enumerate(form):
+            if z["c"] not in self.calls:
+                continue
+            other = self.options(z) if reach > 1 or optional else []
+            for a in self.numbers(z):
+                if moving is not None and (z["c"], a["name"]) not in moving:
+                    continue
+                v = z["a"].get(a["name"], a["lo"])
+                if type(v) is not int:
+                    continue
+                step = more or 1
+                ways = [(z["a"], v + k * step) for k in range(1, reach + 1)]
+                if other and (more or reach == 1):
+                    ways += [(o, v + step) for o in other]
+                if reach == 1 and a["hi"] > v and v == a["lo"]:
+                    ways.append((z["a"], a["hi"]))
+                for base_a, w in ways:
+                    if a["lo"] <= w <= a["hi"] and (w != v or base_a is not z["a"]):
+                        out.append(put(form, i, {**z, "a": {**base_a, a["name"]: w}}))
+        return out
+
+    def normalize_step(self, step):
+        c = step.get("c")
+        if c not in self.calls and c not in self.s.build:
+            return None
+        n = step.get("n", 1)
+        if type(n) is not int or n < 1:
+            return None
+        base = default_step(self.s, c)["a"]
+        raw = step.get("a", {})
+        if not isinstance(raw, dict):
+            return None
+        args = {a["name"]: a for a in self.s.calls[c]["args"]}
+        for k, v in raw.items():
+            if k not in args or isinstance(v, dict):
+                return None
+            a = args[k]
+            lo, hi = bounds(a)
+            if a["kind"] == "list":
+                if not isinstance(v, list) or not all(type(x) is int and (lo <= x <= hi or is_object(a)) for x in v):
+                    return None
+                base[k] = list(v)
+            elif type(v) is int and (lo <= v <= hi or is_object(a)):
+                base[k] = v
+            else:
+                return None
+        return {"c": c, "a": base, "n": n}
+
+    def normalize_form(self, raw_steps):
+        steps = flat(raw_steps)
+        if not steps or len(steps) > LONGEST_FORM or any("s" in s or "c" not in s for s in steps):
+            return None
+        norm = [self.normalize_step(z) for z in steps]
+        return norm if all(norm) else None
+
+    def _seed_forms(self, programs, dormant):
+        cand, dormant_set = {}, set(dormant)
+        for steps in programs:
+            part = []
+            for s in [*steps, None]:
+                if s is None or self.finish_names and names(s) & self.finish_names:
+                    if part and (f := self.normalize_form(part)) and any(z["c"] in dormant_set for z in f):
+                        cand[text(f)] = f
+                    part = []
+                else:
+                    part.append(s)
+        trimmed = list({text(g): (c, g) for f in cand.values() for c in dormant if (at := next((i for i, z in enumerate(f) if z["c"] == c), None)) is not None for g in [[*f[:at], {**f[at], "n": 1}]]}.values())
+        if not trimmed:
+            return {}
+        out = collections.defaultdict(list)
+        for (c, f), (cost, ran) in zip(trimmed, self.eval_forms([f for _, f in trimmed], calls=[c for c, _ in trimmed])):
+            if ran:
+                out[c].append((cost, f))
+        return {c: [f for _, f in sorted(l, key=lambda t: (-t[0], self._raised_count(t[1]), len(t[1])))[:STARTING_FORMS]] for c, l in out.items()}
+
+    def shorter(self, form, call):
+        (base_cost, ran), = self.eval_forms([form], calls=call)
+        if not ran:
+            return None
+        least = HELD_COST_SHARE * base_cost
+        while len(form) > 1 and not self.budget.exhausted():
+            cands = []
+            for i in reversed(range(len(form))):
+                if form[i]["c"] == call and sum(z["c"] == call for z in form) == 1:
+                    continue
+                cands.append(form[:i] + form[i + 1:])
+                n = form[i].get("n", 1)
+                for m in sorted({n // 2, n - 1} - {0}) if n > 1 else ():
+                    cands.append(put(form, i, {**form[i], "n": m}))
+            if not cands:
+                break
+            got = [(f, cost) for f, (cost, ok) in zip(cands, self.eval_forms(cands, calls=call)) if ok and cost >= least]
+            if not got:
+                break
+            form = got[0][0]
+        return form
+
+    def _raised_count(self, form):
+        return sum(len(self.raised_numbers(z)) for z in form if z["c"] in self.calls)
+
+    def _starters(self, need, awake, covered_ok=()):
+        out = collections.defaultdict(dict)
+        left = set(need)
+        if len(left) > MATCHED_FORMS:
+            awake_single = [x for x in self.single if x["c"] in awake]
+            awake_modes = [x for x in self.prefixes if x["c"] in awake and not self.s.objects[x["c"]]]
+            awake_highs = [x for x in self.highs if x["c"] in awake]
+            awake_rest = [x for x in self.prefixes if x["c"] in awake]
+            cov_single = [x for x in self.single if x["c"] in covered_ok]
+            cov_prefs = [x for x in self.prefixes if x["c"] in covered_ok]
+            cap = min(128, max(MATCHED_FORMS * 4, len(awake) + len(covered_ok) + len(self.waits) + len(awake_highs)))
+            prefs = unlike([*self.waits, *in_turns(awake_modes, lambda x: x["c"]), *in_turns(awake_single, lambda x: x["c"]), *in_turns(awake_highs, lambda x: x["c"]), *in_turns(awake_rest, lambda x: x["c"]), *in_turns(cov_prefs, lambda x: x["c"]), *in_turns(self.prefixes, lambda x: x["c"])])[:cap]
+            suffix_pool = unlike([*in_turns(awake_single, lambda x: x["c"]), *in_turns(cov_single, lambda x: x["c"]), *in_turns(self.single, lambda x: x["c"])])[:cap]
+        else:
+            prefs, suffix_pool = self.prefixes, self.single
+        for n in range(1, STARTING_REPEATS + 1):
+            if not left or self.budget.exhausted():
+                break
+            tries = [[{**x, "n": n}, z] for z in self.single if z["c"] in left for x in prefs if x["c"] != z["c"]]
+            for f, (cost, ran) in zip(tries, self.eval_forms(tries, calls=[f[-1]["c"] for f in tries])):
+                c = f[-1]["c"]
+                if ran and len(out[c]) < STARTING_FORMS:
+                    out[c].setdefault(text(f[0]), (cost, f))
+                    if len(out[c]) >= STARTING_FORMS:
+                        left.discard(c)
+        if left and not self.budget.exhausted():
+            suffix_tries = [[z, y] for z in self.single if z["c"] in left for y in suffix_pool if y["c"] != z["c"]]
+            for f, (cost, ran) in zip(suffix_tries, self.eval_forms(suffix_tries, calls=[f[0]["c"] for f in suffix_tries])):
+                c = f[0]["c"]
+                if ran and len(out[c]) < STARTING_FORMS:
+                    out[c].setdefault(text(f), (cost, f))
+                    if len(out[c]) >= STARTING_FORMS:
+                        left.discard(c)
+        return {c: [f for _, f in sorted(have.values(), key=lambda t: (-t[0], self._raised_count(t[1]), len(t[1])))] for c, have in out.items() if have}
+
+    def _relevant_seeds(self, call, awake, covered_ok=()):
+        c_kinds = {of for _, of, _ in self.s.objects[call]}
+        shared = [x for x in self.prefixes if x["c"] != call and x["c"] in awake and c_kinds and any(of in c_kinds for _, of, _ in self.s.objects[x["c"]])]
+        modes = [x for x in self.prefixes if x["c"] != call and x["c"] in awake and not self.s.objects[x["c"]]]
+        rest = [x for x in self.prefixes if x["c"] != call and x["c"] in awake]
+        cov = [x for x in self.prefixes if x["c"] != call and x["c"] in covered_ok]
+        ranked = unlike([
+            *self.waits,
+            *in_turns(shared, lambda x: x["c"]),
+            *in_turns(modes, lambda x: x["c"]),
+            *in_turns(rest, lambda x: x["c"]),
+            *in_turns(cov, lambda x: x["c"]),
+            *in_turns([x for x in self.prefixes if x["c"] != call], lambda x: x["c"]),
+        ])
+        z = default_step(self.s, call)
+        return [[x, z] for x in ranked[:MATCHED_FORMS]]
+
+    def _init_states(self, forms):
+        if not forms or self.budget.exhausted():
+            return []
+        expanded = [(c, one_by_one(f)) for c, f in forms]
+        direct = self.eval_forms([f for _, f in expanded], calls=[c for c, _ in expanded])
+        return [
+            {"call": c, "least": cost if ran else 0, "front": [f], "seen": {text(f)}, "rise": 0.0}
+            for (c, f), (cost, ran) in zip(expanded, direct)
+        ]
+
+    def _expand(self, x):
+        call, least = x["call"], x["least"]
+        longer = [([*f[:i], z, *f[i:]], f) for f in x["front"] for i in range(len(f)) for z in self.prefixes]
+        longer = list({text(f): (f, old) for f, old in longer if text(f) not in x["seen"]}.values())
+        if not longer or self.budget.exhausted():
+            return {**x, "front": [], "rise": 0.0}, []
+        res = self.eval_forms([f for f, _ in longer], calls=call)
+        direct = [(cost, f) for (f, _), (cost, ran) in zip(longer, res) if ran]
+        failed = [(f, old) for (f, old), (_, ran) in zip(longer, res) if not ran]
+        matched = unlike(g for f, old in failed for g in self.matched(f, old, optional=not least) if text(g) not in x["seen"])
+        m_res = self.eval_forms(matched, calls=call) if matched else ()
+        got = sorted([*direct, *((cost, f) for f, (cost, ran) in zip(matched, m_res) if ran)], key=lambda t: (-t[0], self._raised_count(t[1]), len(t[1])))
+        if got and ((least and got[0][0] >= WAKING_GAIN * least) or (not least and got[0][0] > 0)):
+            cost, form = got[0]
+            late = [[*form[:i], *form[i + 1:-1], {**z, "a": a}, form[-1]] for i, z in enumerate(form[:-1]) if z["c"] in self.calls and self.raised_numbers(z) for a in [z["a"], *self.options(z)]]
+            extra = [f for f, (v, ran) in zip(late, self.eval_forms(late, calls=call)) if ran and v >= HELD_COST_SHARE * cost] if late else []
+            return {**x, "front": [], "seen": x["seen"] | {text(f) for f, _ in longer}, "rise": 0.0}, [form, *extra]
+        kinds = {}
+        for _, f in got:
+            sig = text(sorted([z["c"], *(z["a"].get(a["name"], 0) for a in self.s.calls[z["c"]]["args"] if a["kind"] == "choice")] for z in f))
+            kinds.setdefault(sig, f)
+        most = got[0][0] if got else 0
+        return {**x, "front": list(kinds.values())[:MATCHED_FORMS], "seen": x["seen"] | {text(f) for f, _ in longer}, "rise": most / (least or 1), "least": least or most}, []
+
+    def run(self, programs=(), known=(), covered=(), awake=()):
+        if not self.calls or self.budget.exhausted():
+            return []
+        known_awake = set(awake) & set(self.calls)
+        known_covered = (set(covered) & set(self.calls)) - known_awake
+        already = {w["call"] for w in known if isinstance(w, dict) and w.get("call") in self.calls} | known_covered | known_awake
+        probes = [[z] for z in self.single if z["c"] not in already]
+        if not probes:
+            return []
+        probed_awake = {f[0]["c"] for f, (_, ran) in zip(probes, self.eval_forms(probes)) if ran}
+        awake_calls = known_awake | probed_awake
+        dormant = [c for c in self.calls if c not in awake_calls and c not in already]
+        if not dormant or self.budget.exhausted():
+            return []
+        seeded = self._seed_forms(programs, dormant)
+        never = [c for c in dormant if c not in seeded]
+        starters = self._starters(never, awake_calls, known_covered)
+        still_asleep = [c for c in never if c not in starters]
+        rel_seeds = {c: self._relevant_seeds(c, awake_calls, known_covered) for c in still_asleep}
+        ordered = []
+        for group in (starters, rel_seeds, seeded):
+            ordered += [item for row in itertools.zip_longest(*(((c, f) for f in fs) for c, fs in group.items())) for item in row if item]
+        states = self._init_states(ordered)
+        woken_forms, solved = collections.defaultdict(list), set()
+        for c, fs in (*starters.items(), *seeded.items()):
+            for f in fs:
+                woken_forms[c].append(f)
+        for _ in range(MATCHED_STEPS):
+            if not states or self.budget.exhausted():
+                break
+            next_states = []
+            for x in sorted(states, key=lambda s: (s["call"] in seeded, -s["rise"])):
+                if self.budget.exhausted() or x["call"] in solved:
+                    continue
+                nx, found = self._expand(x)
+                if found:
+                    solved.add(x["call"])
+                    woken_forms[x["call"]] = list(found)
+                elif nx["front"]:
+                    next_states.append(nx)
+            states = next_states
+        unwoken = [c for c in still_asleep if not woken_forms[c]]
+        if unwoken and not self.budget.exhausted():
+            trailers = unlike([*in_turns([z for z in self.single if z["c"] in awake_calls], lambda z: z["c"]), *in_turns([z for z in self.single if z["c"] in known_covered], lambda z: z["c"])])[:MATCHED_FORMS] or in_turns(self.single, lambda z: z["c"])[:MATCHED_FORMS]
+            triples = [(c, [*f, y]) for c in unwoken for f in rel_seeds.get(c, ())[:MATCHED_FORMS] for y in trailers if y["c"] != c]
+            for (c, f), (cost, ran) in zip(triples, self.eval_forms([f for _, f in triples], calls=[c for c, _ in triples])):
+                if ran and len(woken_forms[c]) < STARTING_FORMS:
+                    woken_forms[c].append(f)
+        results = []
+        for c in dormant:
+            if not woken_forms[c]:
+                continue
+            kept = []
+            for f in unlike(woken_forms[c])[:STARTING_FORMS * 2]:
+                short = f if self.budget.exhausted() else (self.shorter(f, c) or f)
+                kept.append(self.with_makers(short))
+            kept = unlike(kept)[:STARTING_FORMS]
+            scores = self.eval_forms(kept, calls=c) if kept and not self.budget.exhausted() else [(0, True)] * len(kept)
+            rows = sorted(
+                ((cost, f) for f, (cost, ran) in zip(kept, scores) if ran or self.budget.exhausted()),
+                key=lambda t: (-t[0], self._raised_count(t[1]), len(t[1])),
+            )
+            if rows and rows[0][0] > 0:
+                rows = [r for r in rows if r[0] >= HELD_COST_SHARE * rows[0][0]]
+            for cost, f in rows[:STARTING_FORMS if c in solved else 1]:
+                moving = sorted({(z["c"], name) for z in f if z["c"] in self.calls for name in self.raised_numbers(z)})
+                results.append({"call": c, "cost": int(cost), "program": {"steps": f}, **({"moving": [list(m) for m in moving]} if moving else {})})
+        return results
+
+
+def wake(engine, budget, programs=(), known=(), covered=(), awake=()):
+    return Waker(engine, budget).run(programs, known, covered, awake)
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="wake")
+    ap.add_argument("component", help="name of the adapter")
+    ap.add_argument("results", nargs="*", help="results or memory (.jsonl) files to seed from")
+    ap.add_argument("--adapter", help="folder of a worker that is built already")
+    ap.add_argument("--from-cost", type=float, default=take.LEAST_SAVED_COST, help="minimum claim to treat a call as already covered")
+    ap.add_argument("--budget", type=float, default=0.05 * DEFAULT_BUDGET, help="instructions to spend")
+    ap.add_argument("--jobs", type=int, default=min(16, os.cpu_count() or 1), help="processes")
+    ap.add_argument("--out", required=True, help="file for the results")
+    a = ap.parse_args()
+    e = Engine(Path(a.adapter) if a.adapter else place("out") / a.component, a.budget, a.jobs, record=False)
+    try:
+        finds, _ = take.read_memory_inputs(f for f in a.results if f.endswith(".jsonl"))
+        files = [finds, *(json.loads(Path(f).read_text()) for f in a.results if not f.endswith(".jsonl"))]
+        programs = [flat(r["program"]["steps"]) for f in files if isinstance(f, dict) for r in (*f.get("results", ()), *f.get("variants", ())) if (r.get("program") or {}).get("steps")]
+        known = [r for f in files if isinstance(f, dict) for r in f.get("woken", ()) if (r.get("program") or {}).get("steps")]
+        covered, awake = set(), set()
+        for f in files:
+            if not isinstance(f, dict):
+                continue
+            for r in f.get("results", ()):
+                if r.get("claim", 0) >= a.from_cost and ":" in r.get("target", ""):
+                    c = caller(r["target"].split(":", 1)[1])
+                    covered.add(c)
+                    steps = (r.get("program") or {}).get("steps")
+                    if steps and sum(z.get("c") not in e.schema.build for z in flat(steps)) == 1:
+                        awake.add(c)
+        ctl = Budget(e, max_ins=a.budget, phases=("wake",))
+        with ctl.phase("wake", ins=a.budget):
+            woken = wake(e, ctl, programs, known=known, covered=covered, awake=awake)
+        print(ctl.summary())
+        Path(a.out).write_text(json.dumps({"component": e.schema.raw["component"], "woken": woken}))
+    finally:
+        e.close()
+
+
+if __name__ == "__main__":
+    main()

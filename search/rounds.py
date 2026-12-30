@@ -20,7 +20,8 @@ import places
 import replay
 import take
 import transfer
-from engine import CAUSE_COST, CLEARLY_MORE, COST_FIELDS, DEFAULT_BUDGET, ENDED_BY_THE_KERNEL, LARGE_STATE_CALLS, LOST_TO_MEMORY, PART_SEPARATOR, Schema, by_time, caller, count, finished, instructions, made_by, memory_left, named, names, same_execution, settings, taken_by_the_kernel, times, warn_of_other_processor
+from engine import CAUSE_COST, CLEARLY_MORE, COST_FIELDS, DEFAULT_BUDGET, ENDED_BY_THE_KERNEL, LARGE_STATE_CALLS, LOST_TO_MEMORY, PART_SEPARATOR, Schema, by_time, caller, instructions, made_by, memory_left, named, same_execution, taken_by_the_kernel, times, warn_of_other_processor
+from steps import count, finished, names, settings
 
 HERE = Path(__file__).resolve().parent
 FAILED_JOBS_IN_A_ROW, SHORTEST_LOOPS_S, LONGEST_LOOPS_S = 3, 120, 600
@@ -28,9 +29,10 @@ WAITING_TURN_S, GROUPS_S, JOB_LIMIT_S = 120, 300, 3600
 STATE_RUN_CAP, LABEL_CAP, NEW_CAUSE_GAIN = 3e11, 1e11, 10
 CHEAP_STATE_EVERY, SETTING_STATE_EVERY = 6, 10
 KEY_PREFIX_LENGTH, CARRIED_STATES_PER_JOB, MEMORIES_READ, CARRY_SOURCE = 12, 8, 64, "finds of"
-ONE_AT_A_TIME = "forms", "carry", "waiting", "loops", "compared", "groups"
+ONE_AT_A_TIME = "forms", "wake", "carry", "waiting", "loops", "compared", "groups"
 GUESSED_GB_PER_PROCESS, MEMORY_MARGIN, FREE_MEMORY_SHARE, WATCH_EVERY_S = 0.5, 1.2, 0.9, 3
-JOB_KINDS = "forms", "search", "carry", "pairs", "waiting", "loops", "compared", "groups", "without"
+JOB_KINDS = "forms", "search", "wake", "carry", "pairs", "waiting", "loops", "compared", "groups", "without"
+WAKE_BUDGET_SHARE = 0.05
 DRAWN_AT_RANDOM = "search", "without"
 RESTING_TIME_SHARE, USUAL_PATIENCE_S = 0.5, 300
 # replayed on logs of 43 hours: 20 minutes keep 88% of the gain in 17 hours, 25 minutes 91% in 20
@@ -58,6 +60,8 @@ class Component:
         lines = self.memory.lines()
         if kind == "forms":
             return None if any(d["what"] == "worker" and d.get("forms") for d in lines) else True
+        if kind == "wake":
+            return None if any(d["what"] == "worker" and d.get("woken") for d in lines) else True
         if kind in ("search", "without", "compared"):
             return self.a.seed + done
         if kind == "carry":
@@ -74,7 +78,7 @@ class Component:
                 return max((c for t, c in finds if t.startswith(head)), default=0)
             return min(states, key=lambda d: -d["n"] if newest else d.get("spent", 0) if done % CHEAP_STATE_EVERY == CHEAP_STATE_EVERY - 1 else (-value(d), -d.get("spent", 0)) if done % 2 == 0 else -d["n"], default=None)
         if kind == "loops":
-            return self.a.seed + done if any(d["what"] in ("find", "loop") for d in lines) else None
+            return self.a.seed + done if any(d["what"] in ("find", "loop", "woken") for d in lines) else None
         if kind == "groups":
             learned = sum(d["what"] == "value" for d in lines)
             return None if not self.schema.finish or self.a.end - time.time() < SHORTEST_LOOPS_S or any(d["what"] == "worker" and d.get("grouped") == learned for d in lines) else (self.a.seed + done, learned)
@@ -82,7 +86,7 @@ class Component:
         return sorted(some, key=lambda d: -instructions(d) / max(1e9, d.get("price") or instructions(d))) or None
 
     def run(self, kind, what, out):
-        return {"forms": self.forms, "search": self.search, "carry": self.carry, "pairs": self.crossing, "waiting": self.waiting, "loops": self.loops, "compared": self.compared, "groups": self.groups, "without": self.without}[kind](what, out)
+        return {"forms": self.forms, "wake": self.wake, "search": self.search, "carry": self.carry, "pairs": self.crossing, "waiting": self.waiting, "loops": self.loops, "compared": self.compared, "groups": self.groups, "without": self.without}[kind](what, out)
 
     def call(self, program, *more, out):
         command = [sys.executable, "-B", str(HERE / f"{program}.py"), self.name, *map(str, more), *["--places"] * (program == "find"), "--adapter", str(self.folder), "--jobs", str(self.jobs), "--out", f"{out}.json"]
@@ -104,8 +108,20 @@ class Component:
         self.memory.change(lambda lines: next(x for x in lines if x["what"] == "worker").update(forms=True))
         return [{"what": "form", "form": f, "cost": max([*(f["costs"] or f["times"]).values(), 0])} for f in d["forms"]]
 
+    def wake(self, _, out):
+        extra = [self.memory.path] if self.memory.path.exists() else []
+        d = self.call("wake", *extra, "--budget", self.a.budget * WAKE_BUDGET_SHARE, out=out)
+        self.memory.change(lambda lines: [x.update(woken=True) for x in lines if x["what"] == "worker"])
+        return take.lines_of_result(d, "wake")
+
     def search(self, seed, out):
-        return take.lines_of_result(self.call("find", "--seed", seed, "--budget", self.a.budget, out=out), f"search {seed}")
+        woken = self.memory.of("woken")
+        extra = []
+        if woken:
+            path = Path(f"{out}.woken.json")
+            path.write_text(json.dumps({"component": self.schema.raw["component"], "woken": woken}))
+            extra = ["--from", str(path)]
+        return take.lines_of_result(self.call("find", "--seed", seed, "--budget", self.a.budget, *extra, out=out), f"search {seed}")
 
     def carry(self, given, out):
         files = [Path(f"{out}.from") / f"{name}.jsonl" for name in given]
@@ -134,7 +150,7 @@ class Component:
                 continue
             (lines, groups), old = remembered(path, path.stat().st_mtime_ns), {*done.get(name, ())}
             if name in makers:
-                values[name] = [d for d in lines if d["what"] in ("find", "loop", "open")]
+                values[name] = [d for d in lines if d["what"] in ("find", "loop", "open", "woken")]
                 given[name] = [d for d in values[name] if d["n"] not in old]
             elif transfer.shares_objects(Schema(json.loads((folder / "schema.json").read_text())), self.schema):
                 turns.append([(name, l) for l in groups if any(d["n"] not in old for d in l)])
@@ -256,6 +272,16 @@ class Component:
         log = Path(f"{self.out}.log")
         return self.process is not None and (log.exists() and LOST_TO_MEMORY in log.read_text() or self.process.returncode != 0 and taken_by_the_kernel() > self.taken)
 
+    def starved(self):
+        log = Path(f"{self.out}.log")
+        if not log.exists():
+            return []
+        out = []
+        for line in log.read_text().splitlines():
+            if "; STARVED: " in line:
+                out.extend(p.strip() for p in line.split("; STARVED: ", 1)[1].split(",") if p.strip())
+        return list(dict.fromkeys(out))
+
     def seconds(self):
         return round(time.time() - self.begun, 1)
 
@@ -281,7 +307,7 @@ class Component:
 @functools.lru_cache(MEMORIES_READ)
 def remembered(path, _):
     lines = take.Memory(path.parent, path.stem).lines()
-    return lines, [[*([state] if state else []), *finds] for state, finds in transfer.remembered(lines)]
+    return lines, [[*([state] if state else []), *finds] for state, finds in take.remembered_groups(lines)]
 
 
 def execution_of(a, target):
@@ -371,7 +397,7 @@ def something_new(log, component, kind, givers=None):
     if kind == "pairs":
         return any(r["states"] for r in since if r["component"] == component)
     others = {r["component"] for r in since} - {component} if givers is None else givers
-    return kind in ("loops", "carry") and any(r["score"] > 0 for r in since if r["kind"] != "loops" and r["component"] in ({component} if kind == "loops" else others))
+    return kind in ("loops", "carry") and any((r["score"] > 0 or r.get("woken", 0) > 0) for r in since if r["kind"] != "loops" and r["component"] in ({component} if kind == "loops" else others))
 
 
 def resting(log, rows, component, givers=None):
@@ -396,7 +422,7 @@ def outcome(log, rows, component, givers=None):
 def next_job(ways, log):
     def hope(way):
         own = [r for r in log if (r["component"], r["kind"]) == way]
-        rows = own[max(0, len(own) - len(without_gain(own)) - 1):] or [r for r in log if r["kind"] == way[1] != "forms"]
+        rows = own[max(0, len(own) - len(without_gain(own)) - 1):] or [r for r in log if r["kind"] == way[1] and way[1] not in ("forms", "wake")]
         return not own, (1 + sum(r["score"] for r in rows)) / max(1, seconds(rows)) if rows else math.inf
     return max(ways, key=hope)
 
@@ -423,6 +449,9 @@ def report(log):
     out += [f"  {cost:12.2e} {r['component']} {target}: {where} ({r['kind']}, minute {r['at'] / 60:.0f})" for r, (target, cost, where) in sorted(causes, key=lambda c: -c[1][1])]
     loops = {(r["component"], g[0]): (r, g) for r in log for g in r.get("loops", ())}
     out += [f"  {g[2]:12,.0f} (before {g[1]:12,.0f}) {r['component']} {g[0]}" for r, g in sorted(loops.values(), key=lambda t: (t[1][0].split()[-1], -t[1][2]))]
+    starved = collections.Counter((r["component"], r["kind"], p) for r in log for p in r.get("starved", ()))
+    if starved:
+        out.append("starved phases: " + ", ".join(f"{c} {k}:{p} x{n}" for (c, k, p), n in sorted(starved.items())))
     return out
 
 
@@ -513,6 +542,8 @@ def main():
         ways, early = {}, {}
         for kind in a.kinds:
             for n, c in components.items():
+                if kind == "wake" and "search" in a.kinds and not any(r["kind"] == "search" for r in mine[n]):
+                    continue
                 better_waits, dry = kind == "loops" and c.better_loop_waits(), is_dry(mine[n], kind)
                 unproved = dry or kind not in DRAWN_AT_RANDOM and not any(r["score"] > 0 for r in mine[n] if r["kind"] == kind)
                 if keeps_failing(mine[n], kind) or active[n, kind] and (unproved or kind in ONE_AT_A_TIME) or dry and not better_waits and not something_new(log, n, kind, c.givers):
@@ -539,16 +570,18 @@ def main():
         return False
 
     def end(job, gains, states):
-        short, long, states_left, aside = job.short_of_memory(), [cost for cost, why in job.left if why is True], sum(why is None for _, why in job.left), sum(why == "beside" for _, why in job.left)
+        short, starved = job.short_of_memory(), job.starved()
+        long, states_left, aside = [cost for cost, why in job.left if why is True], sum(why is None for _, why in job.left), sum(why == "beside" for _, why in job.left)
+        woken = sum(what == "woken" for what, *_ in gains)
         row = {"at": round(before + time.time() - start), "component": job.name, "kind": job.kind, "seconds": job.seconds(), "score": round(take.doublings(gains, job.least) + NEW_CAUSE_GAIN * len(job.new), 2), "states": len(states), "learned": sum(what == "value" for what, *_ in gains),
                "causes": [[d["target"], d["cost"], places.told(where)] for d, where in job.new],
                "gains": [[f"{line['target']} after {line.get('a') or 'nothing'}", old or 0, now] for what, _, old, now, line in gains if what == "find" and now >= job.least],
                "loops": [[f"{line['call']} {line['list']}", old or 0, now] for old, now, line in take.better_loops(gains)],
-               "worker": keys[job.name], "jobs": job.jobs, "memory": round(job.peak, 2), **({"failed": job.failed} if job.failed else {}), **({"short": True} if short else {})}
+               "worker": keys[job.name], "jobs": job.jobs, "memory": round(job.peak, 2), **({"woken": woken} if woken else {}), **({"failed": job.failed} if job.failed else {}), **({"short": True} if short else {}), **({"starved": starved} if starved else {})}
         log.append(row)
         with open(a.log, "a") as f:
             f.write(json.dumps(row) + "\n")
-        print(f"[{row['at']}s] {job.name} {job.kind}: {row['seconds']}s, {job.jobs} processes, {job.peak:.1f} GB, gain {row['score']}, {len(job.new)} new causes, {len(states)} new states" + f", {row['learned']} numbers learned" * bool(row["learned"]) + (f", left out: {len(long)} too long (up to {max(long, default=0):.3g}), {sum(why is False for _, why in job.left)} too cheap" + f", {states_left} states too long" * bool(states_left) + f", {aside} set aside before" * bool(aside) if job.left else "") + ", lost processes to memory" * short + (f", FAILED {job.failed}" if job.failed else ""), flush=True)
+        print(f"[{row['at']}s] {job.name} {job.kind}: {row['seconds']}s, {job.jobs} processes, {job.peak:.1f} GB, gain {row['score']}, {len(job.new)} new causes, {len(states)} new states" + f", {row['learned']} numbers learned" * bool(row["learned"]) + (f", left out: {len(long)} too long (up to {max(long, default=0):.3g}), {sum(why is False for _, why in job.left)} too cheap" + f", {states_left} states too long" * bool(states_left) + f", {aside} set aside before" * bool(aside) if job.left else "") + ", lost processes to memory" * short + (f", STARVED {', '.join(starved)}" if starved else "") + (f", FAILED {job.failed}" if job.failed else ""), flush=True)
 
     with ThreadPoolExecutor(a.processes) as pool:
         changed, told = True, False

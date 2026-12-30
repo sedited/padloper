@@ -12,11 +12,15 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 
-import loops
 import places as causes
 import replay
-from engine import CAUSE_COST, CLEARLY_MORE, COST_CLASS_FACTOR, HIGH_LEVEL_SHARE, LEAST_TIME_LEAD, PART_SEPARATOR, Schema, by_time, count, instructions, made_by, names
+from engine import (
+    CAUSE_COST, CLEARLY_MORE, COST_CLASS_FACTOR, HIGH_LEVEL_SHARE, INSTRUCTIONS_PER_SECOND, LEAST_RATE, LEAST_TIME_LEAD,
+    LOOP_ROUNDS, PART_SEPARATOR, STEADY_SHARE, Schema, by_time, in_turns, instructions, loop_key, loop_left, loop_rare,
+    loop_rates, loop_settled, loop_span, made_by,
+)
 from project import place
+from steps import clock_int_args, count, later, names, nodes, text, wrapped_leaves
 
 REPLAY_CAP, LEAST_SAVED_COST, LONGEST_LINE, LONG_LINES = 2e11, 1e5, 20000, 1e7
 SMALL_CAUSE_SHARE = 0.1
@@ -24,7 +28,7 @@ SMALL_CAUSE_SHARE = 0.1
 CAUSES_BESIDE = 4
 SAVED_VALUE_SHARE, NEAR_BEST_SHARE = 0.98, 0.9
 BEGUN_ROUNDS, SAVED_ROUNDS, WHOLE_PROGRAMS = (0, 2), 4, 20
-LEAST_RATES = loops.LEAST_RATE, loops.INSTRUCTIONS_PER_SECOND / 2
+LEAST_RATES = LEAST_RATE, INSTRUCTIONS_PER_SECOND / 2
 DAY_S = 24 * 3600
 LEAST_METER_TOP, STATES_OF_THE_SAME_LEVELS = 8, 2
 
@@ -48,7 +52,7 @@ def begun(schema, program, rounds):
     at, tail = program["loop"]["from"], program["steps"][program["loop"]["from"]:]
     if not rounds:
         return program
-    steps = [*program["steps"][:at], {"n": rounds, "s": tail}, *loops.later(schema, tail, rounds)]
+    steps = [*program["steps"][:at], {"n": rounds, "s": tail}, *later(schema, tail, rounds)]
     return {"steps": steps, "loop": {**program["loop"], "from": at + 1, "to": len(steps) - 1}}
 
 
@@ -57,13 +61,12 @@ class Take:
         self.name, self.worker = name, folder / "worker"
         self.s = Schema(json.loads((folder / "schema.json").read_text()))
         self.saved, self.told = [{**d} for d in saved], []
-        self.search = loops.Loops(SimpleNamespace(schema=self.s, jobs=1, journal=SimpleNamespace(on={}, lock=None, tell=None)), REPLAY_CAP, 1)
-
-        self.clock = {n: [a["name"] for a in c["args"] if a["kind"] == "int"] for n, c in self.s.calls.items() if "clock" in c["trigger"]}
+        self.rare = loop_rare(self.s)
+        self.clock = clock_int_args(self.s)
 
     def ticks(self, steps):
         for s in steps:
-            for n in loops.nodes(s):
+            for n in nodes(s):
                 for a in self.clock.get(n.get("c"), ()):
                     if isinstance(n["a"].get(a), int):
                         yield n, a
@@ -78,9 +81,9 @@ class Take:
         return program
 
     def unlikely(self, steps):
-        rare = {n: sum(count(s) for s in steps for s in loops.leaves(s) if n in names(s)) for n in self.search.rare}
+        rare = {n: sum(count(s) for s in steps for s in wrapped_leaves(s) if n in names(s)) for n in self.rare}
         idle = max((n["a"][a] * n.get("n", 1) for n, a in self.ticks(steps)), default=0)
-        return [f"{sum(rare.values()):,} times {' or '.join(n for n, k in rare.items() if k)}"] * (sum(k * self.search.rare[n] for n, k in rare.items()) > 7 * DAY_S) + [f"{idle / DAY_S:,.0f} days without anything else"] * (idle > DAY_S)
+        return [f"{sum(rare.values()):,} times {' or '.join(n for n, k in rare.items() if k)}"] * (sum(k * self.rare[n] for n, k in rare.items()) > 7 * DAY_S) + [f"{idle / DAY_S:,.0f} days without anything else"] * (idle > DAY_S)
 
     def ask(self, program):
         a = replay.run(self.worker, {"digest": "none", **program, "max_ins": int(REPLAY_CAP)})
@@ -94,13 +97,13 @@ class Take:
         a = replay.run(self.worker, d["program"])
         return {t: v for t in d["costs"] if (v := replay.cost(a, t))}
 
-    def loop(self, program, rounds=loops.LOOP_ROUNDS):
+    def loop(self, program, rounds=LOOP_ROUNDS):
         a = self.ask({"steps": program["steps"], "loop": {**program["loop"], "rounds": rounds}, "digest": "end"})
-        now = (loops.settled(a["loop"]) or loops.left(a, len(a["loop"]["ins"]) // 2)) if a and a["loop"]["calls"] else None
+        now = (loop_settled(a["loop"]) or loop_left(a, len(a["loop"]["ins"]) // 2)) if a and a["loop"]["calls"] else None
         if not now or now[1] <= 0:
             return None
         now, tail = now[:3], program["steps"][program["loop"]["from"]:]
-        return SimpleNamespace(key=self.search.name(tail, a), rates=self.search.load(*now, self.search.span(tail)), a=a["loop"])
+        return SimpleNamespace(key=loop_key(self.s, tail, a), rates=loop_rates(*now, loop_span(self.s, tail), self.s.speed), a=a["loop"])
 
     def whole(self, program):
         if set().union(*map(names, program["steps"])) & self.s.outside:
@@ -113,7 +116,7 @@ class Take:
         plain = {"steps": row["program"]["steps"], "loop": {**row["program"]["loop"], "rounds": SAVED_ROUNDS}}
         timed = {**plain, "loop": {**plain["loop"], "pass": row.get("pass_s") or 0}}
         full = self.loop(timed)
-        for rounds in BEGUN_ROUNDS if full and full.rates[self.s.rates.index(row["list"])] >= loops.STEADY_SHARE * row[row["list"]] else ():
+        for rounds in BEGUN_ROUNDS if full and full.rates[self.s.rates.index(row["list"])] >= STEADY_SHARE * row[row["list"]] else ():
             for program in (plain, timed):
                 p = begun(self.s, program, rounds)
                 x = self.loop(p, SAVED_ROUNDS)
@@ -290,7 +293,7 @@ class Memory:
                 d.pop("crossed", None)
                 if old and (d["what"] == "find" or steady(d)):
                     d["old"] = True
-            lines[:] = [{"what": "worker", "key": key}, *(d for d in lines if d["what"] not in ("worker", "form"))]
+            lines[:] = [{"what": "worker", "key": key}, *(d for d in lines if d["what"] not in ("worker", "form", "woken"))]
             return bool(old)
         return self.change(f)
 
@@ -377,13 +380,16 @@ class Memory:
         own = ["settings"] * bool(d.get("settings")) + ([d["beside"]] if d.get("beside") else [])
         if steady(d):
             return json.dumps(["loop", d["list"], d["who"], d["call"], *own])
-        return {"find": lambda: json.dumps([d["target"], d.get("a", ""), d.get("operator", False), *own]), "form": lambda: json.dumps([d["form"]["call"], d["form"]["name"]]),
-                "later": lambda: json.dumps([d["target"], d.get("a", ""), d.get("operator", False), "later", *own]), "value": lambda: json.dumps([d["call"], d["argument"], d["value"]])}.get(d["what"], lambda: json.dumps(d.get("program", d["what"])))()
+        return {"find": lambda: json.dumps([d["target"], d.get("a", ""), d.get("operator", False), *own]),
+                "woken": lambda: json.dumps(["woken", d["call"], [s["c"] if "c" in s else sorted(names(s)) for s in d["program"]["steps"]], *own]),
+                "form": lambda: json.dumps([d["form"]["call"], d["form"]["name"]]),
+                "later": lambda: json.dumps([d["target"], d.get("a", ""), d.get("operator", False), "later", *own]),
+                "value": lambda: json.dumps([d["call"], d["argument"], d["value"]])}.get(d["what"], lambda: json.dumps(d.get("program", d["what"])))()
 
     @staticmethod
     def better(new, old):
-        if steady(new):
-            return bool(old.get("old")) or new["cost"] > old["cost"]
+        if steady(new) or new["what"] == "woken":
+            return bool(old.get("old")) or new.get("cost", 0) > old.get("cost", 0)
         return new.get("cost", 0) > (LEAST_TIME_LEAD if by_time(old.get("target", "")) else 1 if old.get("old") else replay.SLOWER_FACTOR) * old.get("cost", 0)
 
     def crossed(self, number, mark):
@@ -405,7 +411,79 @@ def lines_of_result(d, source):
                         **{k: r[k] for k in ("cut", "price", "alone", "sent", "estimate", "places") if r.get(k) is not None}})
     for r in d.get("later", ()):
         out.append({"what": "later", "target": r["target"], "a": r["a"].split(" ")[0], "operator": r["operator"], "cost": r["cost"], "price": r["price"], "cut": r["cut"], "program": {"steps": r["program"]["steps"]}, "from": source})
+    for r in d.get("woken", ()):
+        steps = (r.get("program") or {}).get("steps") or r.get("steps")
+        if steps:
+            out.append({"what": "woken", "call": r["call"], "cost": r.get("cost", 0), "program": {"steps": steps}, **({"moving": r["moving"]} if r.get("moving") else {}), "from": source})
     return out + [{"what": "value", "call": call, "argument": name, "value": v, "from": source} for call, name, v in d.get("learned", ())]
+
+
+def remembered_groups(lines):
+    states, finds = [(json.dumps(d["program"]["steps"])[:-1] + ",", d) for d in lines if d["what"] == "state"], {}
+    states, alone = sorted(states, key=lambda t: -len(t[0])), []
+    for _, s in states:
+        finds[s["n"]] = []
+    for d in lines:
+        if d["what"] == "find":
+            d, raw = {**d, "cost": instructions(d)}, json.dumps(d["program"]["steps"])
+            state = next((s for head, s in states if raw.startswith(head)), None)
+            finds[state["n"]].append(d) if state else alone.append((None, [d]))
+    return sorted([*((s, finds[s["n"]]) for _, s in states), *alone], key=lambda t: -max((d["cost"] for d in t[1]), default=0))
+
+
+def read_memory_inputs(paths):
+    lines = [json.loads(line) for path in paths for line in Path(path).read_text().splitlines() if line.strip()]
+    finds = [{"target": d["target"], "claim": instructions(d), "program": d["program"]} for d in sorted((d for d in lines if d.get("what") == "find"), key=lambda d: -d["n"])]
+    woken = [{"call": d["call"], "cost": d.get("cost", 0), "program": d["program"], **({"moving": d["moving"]} if d.get("moving") else {})} for d in lines if d.get("what") == "woken" and "program" in d]
+    known_loops = [d for d in lines if d.get("what") in ("loop", "open")]
+    return {"results": finds, "woken": woken, "seed": 0}, known_loops
+
+
+def read_woken_inputs(paths, component):
+    seen, out = set(), []
+    for f in paths:
+        p = Path(f)
+        if p.suffix == ".jsonl":
+            if p.stem != component:
+                continue
+            rows = [d for line in p.read_text().splitlines() if line.strip() for d in [json.loads(line)] if isinstance(d, dict) and d.get("what") == "woken"]
+        else:
+            d = json.loads(p.read_text())
+            rows = (d.get("woken") or ()) if isinstance(d, dict) and d.get("component") == component else ()
+        for r in rows:
+            steps = isinstance(r, dict) and ((r.get("program") or {}).get("steps") or r.get("steps"))
+            if steps and (key := text(steps)) not in seen:
+                seen.add(key)
+                out.append(steps)
+    return out
+
+
+def read_component_programs(paths):
+    def loops_in_turns(rows, value):
+        return [(value(r), r["program"], {}) for r in in_turns(sorted(rows, key=lambda r: -value(r)), lambda r: r.get("list"))]
+
+    for f in paths:
+        if Path(f).suffix == ".jsonl":
+            lines = [json.loads(line) for line in Path(f).read_text().splitlines() if line.strip()]
+            if not lines:
+                continue
+            if any("what" in d for d in lines):
+                rows = []
+                for state, finds in remembered_groups(lines):
+                    prior = {"steps": len(state["program"]["steps"]), "meters": state["meters"], "spent": state["spent"]} if state else {}
+                    rows += [(d["cost"], d["program"], prior) for d in finds] or [(0, state["program"], prior)]
+                woken = [(d.get("cost", 0), {"steps": steps}, {}) for d in lines if d.get("what") == "woken" and (steps := (d.get("program") or {}).get("steps") or d.get("steps"))]
+                yield Path(f).stem, rows + loops_in_turns([d for d in lines if d.get("what") in ("loop", "open")], lambda d: d["cost"]) + woken
+            else:
+                yield Path(f).stem, [(max(d["costs"].values()), d["program"], {}) for d in lines]
+        else:
+            d = json.loads(Path(f).read_text())
+            if isinstance(d, dict) and "component" in d:
+                res = [(r["claim"], r["program"], (r.get("measured") or {}).get("state") or {}) for r in (d.get("results") or ())]
+                woken = [(r.get("cost", 0), {"steps": steps}, {}) for r in (d.get("woken") or ()) if isinstance(r, dict) and (steps := (r.get("program") or {}).get("steps") or r.get("steps"))]
+                yield d["component"], res + woken
+            for name in dict.fromkeys(r["component"] for r in d) if isinstance(d, list) else ():
+                yield name, loops_in_turns([r for r in d if r["component"] == name], lambda r: r.get(r.get("list"), 0))
 
 
 def lines_of_loops(rows, source):

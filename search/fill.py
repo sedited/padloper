@@ -8,7 +8,8 @@ import math
 import random
 import types
 
-from engine import COST_GUESS_MARGIN, LOOSE_CAP_MARGIN, NEGLIGIBLE_COST, SHORT_RUN_CAP, STATE_SLACK, TRY_SLACK, bounds, is_plain_list, is_object, long_lists, named, whole
+from engine import COST_GUESS_MARGIN, LOOSE_CAP_MARGIN, NEGLIGIBLE_COST, SHORT_RUN_CAP, STATE_SLACK, TRY_SLACK, is_plain_list, long_lists, named, whole
+from steps import bounds, is_object, maker_shapes, probes
 
 ROW_ORDER = ((1, 0, 0), (0, 1, 0), 0)
 COLUMN_ORDER = ((1, 0, 0), (0, 1, 0), 1)
@@ -31,30 +32,6 @@ SMALL_COPY_DIVISOR, SMALL_ROUNDS, SMALL_STATE_COST, LARGE_STATE_COST = 8, 8, 1e8
 TIED_SHARE, TIED_WAYS, TIED_STATE_DIVISOR, TIED_RUN_DIVISOR = 0.03, 2, 200, 1000
 # the last two check the rise between the first two: a level that empties now and then looked like a limit with 8 and 16 alone
 PROBED_SIZES = 8, 16, 37, 61
-
-
-def shapes(schema):
-    out = []
-    for b in schema.build:
-        args = schema.calls[b]["args"][1:]
-        base = {}
-        for a in args:
-            own = a["kind"] == "list" and a["of"] not in ("int", "choice")
-            lo = 0 if a.get("options") else a["lo"]
-            base[a["name"]] = {"b": 10**6 if own else lo, "k": [int(own)], "n": 1, "e": 0} if a["kind"] == "list" else lo
-        out.append((b, base))
-        for a in args:
-            n = a["name"]
-            if a["kind"] == "list" and a.get("options"):
-                out += [(b, {**base, n: {**base[n], "b": o, "n": m}}) for o in range(len(a["options"])) for m in (1, a["max_len"])]
-            elif a["kind"] == "list":
-                more = {"k": [a["max_len"]]} if base[n]["k"] == [1] else {"m": a["hi"] - a["lo"] + 1}
-                out.append((b, {**base, n: {**base[n], "n": a["max_len"], "e": 1, **more}}))
-            elif a["kind"] == "choice":
-                out += [(b, {**base, n: o}) for o in range(1, len(a["options"]))]
-            else:
-                out.append((b, {**base, n: a["hi"]}))
-    return out
 
 
 def most_expensive(schema, a):
@@ -773,22 +750,6 @@ def price(e, phases, all_shapes, probes):
     return out
 
 
-def probes(schema, build=False):
-    out = []
-    for n, c in schema.calls.items():
-        if c.get("auto") or (n in schema.build) != build:
-            continue
-        p = []
-        for a in c["args"]:
-            if a["kind"] == "list":
-                p.append([{"b": bounds(a)[0], "n": k, "e": 1} for k in ((1, 4) if not a.get("options") and a["of"] != "int" else (1,))])
-            else:
-                p.append([0] if a["kind"] == "id" else list(range(len(a["options"]))) if a.get("options") else sorted(set(bounds(a))))
-        base = [v[0] for v in p]
-        out += [{"c": n, "a": dict(zip([a["name"] for a in c["args"]], q))} for q in [base, *([*base[:i], v, *base[i + 1:]] for i, l in enumerate(p) for v in l[1:])]]
-    return out
-
-
 def filled(e, way, part=1, over=3):
     (x, y), cap = way.corners[0], over * way.cost / part + STATE_SLACK
     before, body, used = way.program((max(1, x // part), y if x >= part else max(1, x * y // part)))
@@ -1097,7 +1058,7 @@ def on(e, way, climb, money):
 
 
 def solve(e, seed=0):
-    all_shapes, most = shapes(e.schema), STATE_SHARE * e.budget
+    all_shapes, most = maker_shapes(e.schema), STATE_SHARE * e.budget
     learn = LEARN_SHARE * min(e.budget, LEARN_BUDGET_CAP)
     empty = e.ask({"steps": [], "digest": "none"}, 1e8)["meters"]
     climb, twins = Climb(e, all_shapes[:1] or [None], most, seed, base=empty).climb(learn), {}

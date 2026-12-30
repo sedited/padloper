@@ -7,9 +7,10 @@ import json
 import math
 import random
 
-from engine import COST_FIELDS, COST_MARGIN, LARGEST_RUN_DIVISOR, LEAST_FIND_COST, ODD_COST_WEIGHT, SLIGHTLY_MORE, USUAL_COST, Shared, caller, causes, finished, is_object, named, weighed
+from engine import COST_FIELDS, COST_MARGIN, LARGEST_RUN_DIVISOR, LEAST_FIND_COST, ODD_COST_WEIGHT, SLIGHTLY_MORE, USUAL_COST, Shared, caller, causes, named, weighed
 from fill import ROW_ORDER
-from recipes import copied, objects, value
+from recipes import value
+from steps import copied_all, finished, is_object, objects
 
 NUMBER_FOLDS, HELD_LAYERS, OBJECT_NUMBER_GAP = (1, 1, 1, 2, 2, 4, 16, 1 << 30), 64, 1000
 STATES_AT_ONCE, REFILL_ROUNDS = 8, 4
@@ -178,7 +179,7 @@ class Changes:
 
     def template(self, steps, last):
         own = objects(self.s, [last])
-        return copied([z for z in steps if z["c"] in self.s.build and objects(self.s, [z])[0] in own] + [last])
+        return copied_all([z for z in steps if z["c"] in self.s.build and objects(self.s, [z])[0] in own] + [last])
 
     def weight(self, key):
         n, moved = self.moves.get(key, (0, 0))
@@ -282,7 +283,7 @@ class Changes:
         for i, z in enumerate(steps if level else ()):
             for a in self.s.calls[z["c"]]["args"]:
                 if a["kind"] == "int":
-                    new = copied(steps)
+                    new = copied_all(steps)
                     new[i]["a"][a["name"]] = min(a["hi"], max(1, z["a"].get(a["name"], a["lo"])) * ADDER_FACTOR ** level)
                     out += [(new, fresh)] * (new != steps)
         return out

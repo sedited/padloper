@@ -1,0 +1,196 @@
+import json
+import math
+import mmap
+import os
+import sys
+import tempfile
+import threading
+import types
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "search"))
+
+import engine
+import pairs
+import recipes
+import rounds
+import take
+
+OUTSIDE = {"sent": {"name": "bytes", "speed": 10**7}, "prices": [], "triggers": {"person": 0, "batch": 700}, "waits": [60, 3000, 86400]}
+
+
+def Schema(raw):
+    return engine.Schema({**OUTSIDE, **raw})
+
+
+def mock_engine(budget=1000, record=True):
+    e = engine.Engine.__new__(engine.Engine)
+    e.budget, e.setting, e.record_finds, e.until, e.own, e.budget_ctl = budget, [], record, None, 0, None
+    e.sums = engine.Shared({"spent": 0, "held": 0, "runs": 0, "heap": 0, "full": 0, "lost": 0})
+    e.lock = threading.RLock()
+    e.recorded = []
+    e.record = lambda p, a, spent: e.recorded.append((p, a, spent))
+    e._send = lambda exe, p: {"ok": True, "spent": 40, "calls": {}}
+    return e
+
+
+class BudgetTest(unittest.TestCase):
+    def test_child_phase_clamps_and_distinguishes_starvation_from_empty_work(self):
+        now = [100.0]
+        fake = types.SimpleNamespace(spent=50, until=None, budget=1000)
+        b = engine.Budget(fake, max_ins=200, deadline=110.0, clock=lambda: now[0], phases=("outer", "inner", "inapplicable", "zero", "rejected"))
+        with b.phase("outer", ins=100, seconds=8.0, workers=4):
+            self.assertEqual(b.max_ins, 150)
+            self.assertEqual(fake.until, 108.0)
+            with b.phase("inner", ins=500, seconds=50.0):
+                self.assertEqual(b.max_ins, 150)
+                self.assertEqual(fake.until, 108.0)
+                b.record_ask(25)
+                fake.spent += 25
+            now[0] = 102.0
+        self.assertEqual(b.proc_s("outer"), 8.0)
+        with b.phase("inapplicable", ins=10):
+            pass
+        with b.phase("zero", ins=0):
+            pass
+        with b.phase("rejected", ins=10):
+            b.record_reject()
+        self.assertEqual(b.starved(), ["zero", "rejected"])
+        self.assertNotIn("inapplicable", b.starved())
+        self.assertEqual(b.slots["outer", "runs"], 1)
+        self.assertEqual(b.slots["outer", "spent"], 25)
+        self.assertIn("STARVED: zero, rejected", b.summary())
+
+    def test_engine_ask_enforces_budget_ceilings_rejects_and_record_flag(self):
+        e = mock_engine(budget=100, record=False)
+        b = engine.Budget(e, max_ins=None, phases=("search", "finish", "improve", "measure", "starved"))
+        with b.phase("search", ins=100):
+            self.assertIsNotNone(e.ask({"steps": []}, 50))
+            self.assertEqual(e.recorded, [])
+        e.record_finds = True
+        with b.phase("finish", ins=100):
+            with b.phase("improve", ins=max(0.0, 100 - e.spent)):
+                self.assertIsNone(e.ask({"steps": []}, 80))
+                self.assertIsNotNone(e.ask({"steps": []}, 50))
+                self.assertEqual(len(e.recorded), 1)
+        with b.phase("measure", ins=60):
+            self.assertIsNotNone(e.ask({"steps": []}, 50))
+        with b.phase("starved", ins=10):
+            self.assertIsNone(e.ask({"steps": []}, 50))
+        self.assertEqual(b.starved(), ["starved"])
+        e2 = mock_engine(budget=1e10, record=False)
+        e2.sums["spent"] = 87984
+        b2 = engine.Budget(e2, max_ins=None, phases=("begin",))
+        with b2.phase("begin", ins=4e8):
+            self.assertIsNotNone(e2.ask({"steps": []}, int(4e8), limit=(87984 + 4e8) / 1e10))
+        self.assertIsNotNone(e2.ask({"steps": []}, int(4e8), limit=math.inf))
+        self.assertEqual(b2.starved(), [])
+
+    def test_budget_shared_slots_survive_os_fork(self):
+        fake = types.SimpleNamespace(spent=0, until=None, budget=1000)
+        b = engine.Budget(fake, max_ins=1000, phases=("work",))
+        pid = os.fork()
+        if not pid:
+            with b.account("work"):
+                b.record_ask(42)
+            os._exit(0)
+        os.waitpid(pid, 0)
+        self.assertEqual(b.slots["work", "runs"], 1)
+        self.assertEqual(b.slots["work", "spent"], 42)
+        self.assertEqual(b.starved(), [])
+
+    def test_budget_deadline_uses_single_engine_until_source(self):
+        now = [100.0]
+        fake = types.SimpleNamespace(spent=0, until=None, budget=1000)
+        b = engine.Budget(fake, deadline=150.0, clock=lambda: now[0], phases=("work",))
+        self.assertEqual(b.remaining_s(), 50.0)
+        fake.until = 102.0
+        self.assertEqual(b.remaining_s(), 2.0)
+        with b.phase("work", seconds=10.0):
+            self.assertEqual(fake.until, 102.0)
+            self.assertEqual(b.remaining_s(), 2.0)
+
+    def test_recipes_keep_propagates_learned_ints_via_journal(self):
+        s = Schema({"component": "cmp", "meters": [], "limits": {}, "calls": [
+            {"name": "Go", "trigger": ["person"], "args": [{"name": "k", "kind": "int", "lo": 0, "hi": 10000}]},
+        ]})
+        places = memoryview(mmap.mmap(-1, engine.PLACES_PER_CALL * engine.PLACE_BYTES)).cast("I")
+        e = types.SimpleNamespace(schema=s, places=places, journal=engine.Journal(), jobs=1, budget=1e9)
+        r = recipes.Recipes(e, 1, compared=True)
+        e.journal.tell("recipe", "Go", [{"c": "Go", "a": {"k": 4321}}], [])
+        self.assertIn(4321, s.calls["Go"]["args"][0]["learned"])
+        self.assertIn(["Go", "k", 4321], r.learned())
+
+    def test_pairs_tries_unclamped_caps_and_keeper_eviction_retry(self):
+        s = Schema({"component": "p", "meters": [], "limits": {}, "calls": [
+            {"name": "Go", "trigger": ["person"], "args": []},
+        ]})
+        caps = []
+
+        class FakeKeeper:
+            def has(self, state):
+                return True
+
+        seen_jobs = []
+
+        def ask(program, cap, limit=None, exe="worker", state=None):
+            caps.append(cap)
+            seen_jobs.append(program["tries"])
+            if len(caps) == 1:
+                return {"ok": True, "stopped": True, "spent": cap, "tries": []}
+            return {"ok": True, "spent": 100, "setup": 1e8, "tries": [{"ok": True}]}
+
+        e = types.SimpleNamespace(schema=s, spent=0, budget=1e12, keeper=FakeKeeper(), ask=ask)
+        p = pairs.PairsBehindState(e, [{"c": "Go", "a": {}}], lambda *_: None, money=1e11, price=1e8)
+        jobs = [{"steps": [{"c": "Go", "a": {}}], "max_ins": int(2e10), "tries": [{"max_ins": int(5e9)} for _ in range(8)]}]
+        got = p.tries(jobs)
+        self.assertEqual(got, [{"ok": True}])
+        hold = 2 * 1e8 + engine.SHORT_RUN_CAP
+        self.assertEqual(caps[0], int(hold + engine.TRY_SLACK))
+        self.assertEqual(caps[1], int(2 * hold + engine.TRY_SLACK))
+        self.assertEqual(seen_jobs[0][0]["max_ins"], int(2e10))
+        self.assertEqual([t["max_ins"] for t in seen_jobs[0][0]["tries"]], [int(5e9)] * 8)
+
+    def test_memory_woken_program_contract_rounds_validation_and_empty_jsonl(self):
+        raw = {**OUTSIDE, "component": "toy", "meters": [], "limits": {}, "calls": [
+            {"name": "Set", "trigger": ["setting"], "args": [{"name": "m", "kind": "int", "lo": 0, "hi": 1}]},
+            {"name": "Pre", "trigger": ["person"], "args": [{"name": "x", "kind": "int", "lo": 0, "hi": 10}]},
+            {"name": "Wake", "trigger": ["person"], "args": []},
+        ]}
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d) / "toy"
+            folder.mkdir()
+            (folder / "schema.json").write_text(json.dumps(raw))
+            comp = rounds.Component("toy", folder, types.SimpleNamespace(memory=d))
+            comp.memory.worker("v1")
+            rows = take.lines_of_result({
+                "results": [],
+                "woken": [
+                    {"call": "Wake", "cost": 1000, "steps": [{"c": "Set", "a": {"m": 1}}, {"c": "Pre", "a": {"x": 1}}, {"c": "Wake", "a": {}}]},
+                    {"call": "Wake", "cost": 5000, "steps": [{"c": "Set", "a": {"m": 1}}, {"c": "Pre", "a": {"x": 9}}, {"c": "Wake", "a": {}}]},
+                    {"call": "Wake", "cost": 9999, "steps": [{"c": "GoneCall", "a": {}}, {"c": "Wake", "a": {}}]},
+                ],
+            }, "find 1")
+            comp.add(rows)
+            woken = comp.memory.of("woken")
+            self.assertEqual(len(woken), 1)
+            self.assertEqual(woken[0]["cost"], 5000)
+            self.assertIn("settings", woken[0])
+            self.assertIn("program", woken[0])
+            loaded, _ = take.read_memory_inputs([str(comp.memory.path)])
+            self.assertEqual(set(loaded["woken"][0]), {"call", "cost", "program"})
+            self.assertTrue(comp.memory.worker("v2"))
+            self.assertEqual(comp.memory.of("woken"), [])
+            empty = Path(d) / "empty.jsonl"
+            empty.write_text("")
+            self.assertEqual(list(take.read_component_programs([str(empty)])), [])
+
+    def test_object_numbers_first_free_allocates_in_range_on_small_domains(self):
+        self.assertEqual(pairs.ObjectNumbers.first_free([0, 49], 49), 1)
+        self.assertEqual(pairs.ObjectNumbers.first_free([0, 31], 31), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

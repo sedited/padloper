@@ -102,6 +102,124 @@ class SettingTest(unittest.TestCase):
             self.assertEqual(sorted((x["cost"], x.get("settings")) for x in c.memory.of("find")), [(2e8, None), (9e8, ["Tune"])])
             self.assertEqual([c.candidate("pairs", done).get("settings") for done in range(10)], [None] * 9 + [["Tune"]])
 
+    def test_woken_unlocks_loops_and_starved_phases_surface(self):
+        with tempfile.TemporaryDirectory() as d:
+            raw = {"sent": {"name": "bytes", "speed": 1}, "prices": [], "triggers": {"person": 0}, "component": "c", "meters": [], "calls": [{"name": n, "trigger": [t], "args": []} for n, t in (("Add", "person"), ("Tune", "setting"))]}
+            (Path(d) / "schema.json").write_text(json.dumps(raw))
+            c = rounds.Component("c", d, SimpleNamespace(memory=d, seed=1))
+            self.assertIsNone(c.candidate("loops", 0))
+            c.add([
+                {"what": "woken", "call": "Add", "cost": 900, "program": {"steps": [{"c": "Tune", "a": {}}, {"c": "Add", "a": {}}]}},
+            ])
+            self.assertEqual(c.candidate("loops", 0), 1)
+            self.assertEqual(c.memory.of("woken")[0].get("settings"), ["Tune"])
+            c.memory.worker("v1")
+            c.memory.worker("v2")
+            self.assertEqual(c.memory.of("woken"), [])
+            job = c.begin("search", 1, Path(d) / "job0", 2, 4)
+            Path(f"{job.out}.log").write_text("[1s] phases: begin 1.0s/1e+05(2), wake 0.0s/0(0); STARVED: wake, pairs\n")
+            self.assertEqual(job.starved(), ["wake", "pairs"])
+            rep = "\n".join(rounds.report([{"at": 10, "component": "c", "kind": "search", "seconds": 10, "score": 0, "states": 0, "gains": [], "starved": ["wake", "pairs"]}]))
+            self.assertIn("starved phases: c search:pairs x1, c search:wake x1", rep)
+
+    def test_wake_resting_job_runs_once_per_worker_and_resets_on_rebuild(self):
+        with tempfile.TemporaryDirectory() as d:
+            raw = {"sent": {"name": "bytes", "speed": 1}, "prices": [], "triggers": {"person": 0}, "component": "c", "meters": [], "calls": [{"name": "Add", "trigger": ["person"], "args": []}]}
+            (Path(d) / "schema.json").write_text(json.dumps(raw))
+            c = rounds.Component("c", d, SimpleNamespace(memory=d, seed=1, budget=1e10))
+            c.memory.worker("v1")
+            self.assertTrue(c.candidate("wake", 0))
+            c.call = lambda prog, *more, out: {"component": "c", "woken": [{"call": "Add", "cost": 5000, "program": {"steps": [{"c": "Add", "a": {}}]}}]}
+            c.add(c.wake(True, Path(d) / "w0"))
+            self.assertIsNone(c.candidate("wake", 1))
+            self.assertEqual(len(c.memory.of("woken")), 1)
+            c.memory.worker("v2")
+            self.assertTrue(c.candidate("wake", 1))
+            self.assertEqual(c.memory.of("woken"), [])
+        log = [
+            {"at": 100, "component": "a", "kind": "wake", "seconds": 50, "score": 0, "states": 0, "woken": 1},
+            {"at": 120, "component": "a", "kind": "loops", "seconds": 20, "score": 0, "states": 0},
+            {"at": 150, "component": "a", "kind": "wake", "seconds": 10, "score": 0, "states": 0, "woken": 2},
+        ]
+        self.assertTrue(rounds.something_new(log, "a", "loops"))
+        self.assertEqual(rounds.next_job([("b", "wake"), ("b", "search")], [{"component": "a", "kind": "wake", "seconds": 50, "score": 0}, {"component": "a", "kind": "search", "seconds": 50, "score": 5}]), ("b", "wake"))
+
+    def test_woken_wiring_in_take_rounds_search_and_carry(self):
+        with tempfile.TemporaryDirectory() as d:
+            maker_raw = {"sent": {"name": "bytes", "speed": 1}, "prices": [], "triggers": {"person": 0}, "component": "maker", "meters": [], "calls": [{"name": "Prep", "trigger": ["person"], "args": []}, {"name": "Make", "trigger": ["person"], "args": []}]}
+            outer_raw = {"sent": {"name": "bytes", "speed": 1}, "prices": [], "triggers": {"person": 0}, "component": "outer", "meters": [], "calls": [{"name": "Use", "trigger": ["person"], "args": [{"name": "v", "kind": "list", "of": "int", "lo": 0, "hi": 9, "max_len": 9, "made_by": ["maker"]}]}]}
+            (Path(d) / "maker").mkdir()
+            (Path(d) / "outer").mkdir()
+            (Path(d) / "maker" / "schema.json").write_text(json.dumps(maker_raw))
+            (Path(d) / "outer" / "schema.json").write_text(json.dumps(outer_raw))
+            mem = Path(d) / "mem"
+            mem.mkdir()
+            m_maker = take.Memory(mem, "maker")
+            m_maker.worker("v1")
+            w_steps = [{"c": "Prep", "a": {}}, {"c": "Make", "a": {}}]
+            m_maker.add([{"what": "woken", "call": "Make", "cost": 7000, "program": {"steps": w_steps}}])
+            wake_json = Path(d) / "maker_wake.json"
+            wake_json.write_text(json.dumps({"component": "maker", "woken": [{"call": "Make", "cost": 7000, "program": {"steps": w_steps}}]}))
+
+            from_jsonl = list(take.read_component_programs([str(m_maker.path)]))
+            self.assertEqual(from_jsonl, [("maker", [(7000, {"steps": w_steps}, {})])])
+            from_json = list(take.read_component_programs([str(wake_json)]))
+            self.assertEqual(from_json, [("maker", [(7000, {"steps": w_steps}, {})])])
+            self.assertEqual(take.read_woken_inputs([str(m_maker.path), str(wake_json)], "maker"), [w_steps])
+            self.assertEqual(take.read_woken_inputs([str(m_maker.path), str(wake_json)], "outer"), [])
+
+            outer = rounds.Component("outer", Path(d) / "outer", SimpleNamespace(memory=mem, seed=1, budget=1e10))
+            outer.memory.worker("v1")
+            given = outer.of_others(outer.memory.lines())
+            self.assertIn("maker", given)
+            self.assertEqual(given["maker"][0]["what"], "woken")
+            self.assertTrue(rounds.something_new([
+                {"at": 100, "component": "outer", "kind": "carry", "seconds": 10, "score": 0, "states": 0},
+                {"at": 120, "component": "maker", "kind": "wake", "seconds": 10, "score": 0, "states": 0, "woken": 1},
+            ], "outer", "carry"))
+
+            calls = []
+            outer.call = lambda prog, *more, out: calls.append((prog, more, out)) or {"results": []}
+            outer.search(1, Path(d) / "s0")
+            self.assertNotIn("--from", calls[-1][1])
+            outer.add([{"what": "woken", "call": "Use", "cost": 8000, "program": {"steps": [{"c": "Use", "a": {}}]}}])
+            outer.search(2, Path(d) / "s1")
+            self.assertIn("--from", calls[-1][1])
+            woken_path = Path(calls[-1][1][calls[-1][1].index("--from") + 1])
+            self.assertTrue(woken_path.exists())
+            self.assertEqual(json.loads(woken_path.read_text())["component"], "outer")
+            self.assertEqual(len(json.loads(woken_path.read_text())["woken"]), 1)
+
+            aliased = rounds.Component("outer_alias", Path(d) / "outer", SimpleNamespace(memory=mem, seed=1, budget=1e10))
+            aliased.add([{"what": "woken", "call": "Use", "cost": 8000, "program": {"steps": [{"c": "Use", "a": {}}]}}])
+            alias_calls = []
+            aliased.call = lambda prog, *more, out: alias_calls.append(more) or {"results": []}
+            aliased.search(3, Path(d) / "s2")
+            alias_path = Path(alias_calls[-1][alias_calls[-1].index("--from") + 1])
+            self.assertEqual(json.loads(alias_path.read_text())["component"], "outer")
+
+            null_json = Path(d) / "nulls.json"
+            null_json.write_text(json.dumps({"component": "maker", "results": None, "woken": None}))
+            self.assertEqual(list(take.read_component_programs([str(null_json)])), [("maker", [])])
+            self.assertEqual(take.read_woken_inputs([str(null_json)], "maker"), [])
+
+            import unittest.mock as mock
+            import transfer
+            fin_maker_raw = {**maker_raw, "calls": [*maker_raw["calls"], {"name": "Eval", "trigger": ["person"], "finish": True, "args": []}]}
+            (Path(d) / "maker" / "schema.json").write_text(json.dumps(fin_maker_raw))
+            seen_made = []
+            fake_e = SimpleNamespace(
+                schema=rounds.Schema(outer_raw),
+                folder=Path(d) / "outer",
+                jobs=1,
+                sums=SimpleNamespace(add=lambda *a: None),
+                log=lambda *a: None,
+            )
+            with mock.patch.object(transfer, "made", lambda folder, text, cap: seen_made.append(json.loads(text)) or ([{"value": [1], "ins": 1000, "sent": 10}], 1000)):
+                vals = transfer.made_values(fake_e, [str(wake_json)])
+            self.assertTrue(vals)
+            self.assertEqual([z["c"] for z in seen_made[0]["steps"]], ["Prep", "Make", "Eval"])
+
 
 if __name__ == "__main__":
     unittest.main()

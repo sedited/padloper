@@ -12,14 +12,15 @@ import sys
 import time
 from pathlib import Path
 
-import fill
 from engine import (
-    ANY_RUN_CAP, CAUSE_COST, COST_FIELDS, LEAST_TIME_GAIN, NEGLIGIBLE_COST, TIME_PREFIX, UNLIMITED_BUDGET, Engine, by_time,
-    caller, causes, estimated_time, finished, is_object, is_plain_list, long_lists, named,
+    CAUSE_COST, COST_FIELDS, LEAST_TIME_GAIN, NEGLIGIBLE_COST, PART_SEPARATOR, SHORT_RUN_CAP, SLIGHTLY_MORE,
+    TIME_PREFIX, TRY_SLACK, UNLIMITED_BUDGET, Engine, by_time, caller, causes, estimated_time, in_turns,
+    is_plain_list, long_lists, named,
 )
+from steps import arg_variants, bounds, finished, is_object, maker_shapes, text
 
 SHAPE_FIELDS = [*COST_FIELDS, "meters", "room"]
-LEVEL_PREFIX = "level:"
+LEVEL_PREFIX, MODE_KEY = "level:", ("", "")
 RAISE_WAYS = ("", "other", "beyond")
 TURN_BUDGET, FIRST_TURN_FORMS, LATER_TURN_FORMS, TURNS_PER_NARROWING = 1e10, 30, 5, 6
 SHAPES_PER_ASK, MOVES_PER_ROUND, SHAPE_RUN_CAP = 4, 64, 1.5e10
@@ -29,10 +30,7 @@ LADDER_FACTOR, OBJECTS_PER_KIND, POSTPONED_SHARE = 4, 1 << 14, 0.1
 RAISE_BUDGET, FORMS_TO_RAISE, RAISES_AT_ONCE = 3e11, 3, 32
 MULTIPLYING_GAIN, LIMIT_FILL_SHARE = 1.2, 0.995
 NARROWING_POINTS, NARROWING_ROUNDS = 8, 3
-
-
-def text(x):
-    return json.dumps(x, sort_keys=True)
+EXPLORE_TURNS, PAIR_MOVE_CAP = 2, 64
 
 
 def gain(target):
@@ -51,12 +49,27 @@ class Shapes:
     def __init__(self, schema):
         self.s = schema
         self.maker = {schema.calls[b]["args"][0]["of"]: b for b in reversed(schema.build)}
+        self.modes = [n for n, c in schema.calls.items() if not (c.get("auto") or c.get("finish") or n in schema.build or n in schema.settings or n in schema.outside) and not schema.objects[n]]
         self.base, self.seen = {}, collections.defaultdict(list)
-        for b, args in fill.shapes(schema):
+        for b, args in maker_shapes(schema):
             self.base.setdefault(b, args)
             for n, v in args.items():
                 if v not in self.seen[b, n]:
                     self.seen[b, n].append(v)
+
+    def mode_prefixes(self, call):
+        out, seen = [], set()
+        for m in self.modes:
+            if m == call:
+                continue
+            base = {a["name"]: [] if a["kind"] == "list" else bounds(a)[0] for a in self.s.calls[m]["args"]}
+            for change in arg_variants(self.s, m):
+                args = tuple(sorted({**base, **change}.items()))
+                key = (m, args)
+                if (sig := text(key)) not in seen:
+                    seen.add(sig)
+                    out.append(key)
+        return out
 
     def places(self, call):
         out, todo = {}, [("", self.s.calls[call]["args"], ())]
@@ -70,6 +83,8 @@ class Shapes:
 
     def plain(self, call):
         out = {}
+        if any(m != call for m in self.modes):
+            out[MODE_KEY] = None
         for place, args in self.places(call).items():
             for a in args:
                 if is_object(a):
@@ -94,7 +109,7 @@ class Shapes:
                 elif a.get("options"):
                     yield k, list(range(len(a["options"]))), False
                 else:
-                    yield k, ladder(a["lo"], a["hi"]), True
+                    yield k, sorted({*ladder(a["lo"], a["hi"]), *(v for v in a.get("learned", ()) if a["lo"] <= v <= a["hi"])}), True
 
     def steps(self, call, chosen, start):
         out, used, places = [], collections.Counter(), self.places(call)
@@ -131,13 +146,21 @@ class Shapes:
             args = put("", 1)
         except OverflowError:
             return None
-        return [*out, {"c": call, "a": args}]
+        mode = chosen.get(MODE_KEY)
+        pre = [{"c": mode[0], "a": dict(mode[1])}] if mode else []
+        return [*pre, *out, {"c": call, "a": args}]
+
+
+def norm_mode(v):
+    return (v[0], tuple((k, w) for k, w in v[1])) if v else None
 
 
 class Search:
-    def __init__(self, engine, log, given=(), money=TURN_BUDGET, kept=None, seed=0):
+    def __init__(self, engine, log, given=(), money=TURN_BUDGET, kept=None, seed=0, collect=False, postpone=POSTPONED_SHARE, cap=SHAPE_RUN_CAP, small_price=SMALL_FORM_PRICE, spend_end=math.inf, include_outside=True):
         self.e, self.shapes, self.log, self.given, self.money = engine, Shapes(engine.schema), log, given, money
-        self.calls = [n for n, c in engine.schema.calls.items() if not (c.get("auto") or c.get("finish") or n in engine.schema.build or n in engine.schema.settings)]
+        self.collect, self.postpone, self.cap, self.small_price, self.spend_end = ({} if collect else None), postpone, cap, small_price, spend_end
+        self._ask_cap = cap
+        self.calls = [n for n, c in engine.schema.calls.items() if not (c.get("auto") or c.get("finish") or n in engine.schema.build or n in engine.schema.settings) and (include_outside or n not in engine.schema.outside)]
         self.known, self.shared, self.price, self.random, self.purse = {}, {}, {}, random.Random(seed), collections.Counter()
         self.room = {}
         self.low, self.best, self.wait = {}, {n: {} for n in self.calls}, {n: collections.defaultdict(dict) for n in self.calls}
@@ -149,11 +172,12 @@ class Search:
         self.again = not same
 
     def adapter(self):
-        return (self.e.folder / "key").read_text().strip()
+        folder = getattr(self.e, "folder", None)
+        return (folder / "key").read_text().strip() if folder and (folder / "key").exists() else ""
 
     def whole(self, call, chosen):
         plain = self.shapes.plain(call)
-        return {**plain, **{(p, n): v for p, n, v in chosen if (p, n) in plain}}
+        return {**plain, **{(p, n): norm_mode(v) if (p, n) == MODE_KEY else v for p, n, v in chosen if (p, n) in plain}}
 
     def begin(self):
         self.ask([])
@@ -177,7 +201,7 @@ class Search:
         for t, v in costs.items():
             if v <= max(0 if t.startswith(LEVEL_PREFIX) else NEGLIGIBLE_COST, gain(t) * self.low[call].get(t, 0)):
                 continue
-            if self.price.get(self.name(call, chosen), 0) <= SMALL_FORM_PRICE and v > self.wait[call][t].get(change, (0,))[0]:
+            if self.price.get(self.name(call, chosen), 0) <= self.small_price and v > self.wait[call][t].get(change, (0,))[0]:
                 self.wait[call][t][change] = v, chosen
             if v > gain(t) * self.best[call].get(t, (0,))[0]:
                 better = True
@@ -202,22 +226,47 @@ class Search:
         return list(out.values())
 
     def ask(self, jobs):
-        a = self.e.ask({"steps": [], "digest": "none", "only": SHAPE_FIELDS, "tries": [{"steps": finished(self.e.schema, s), "digest": "none", "only": SHAPE_FIELDS, "max_ins": int(SHAPE_RUN_CAP)} for s in jobs]}, ANY_RUN_CAP, state=named([]))
-        return a["tries"] if a and a.get("tries") else [{} for _ in jobs]
+        if self.spend_end < math.inf and self.e.spent >= self.spend_end:
+            return [{} for _ in jobs]
+        prev_cap = math.inf
+        while True:
+            try_cap = int(self._ask_cap)
+            limit = None
+            if self.spend_end < math.inf:
+                left = self.spend_end - self.e.spent
+                if left <= 0:
+                    return [{} for _ in jobs]
+                if jobs:
+                    try_cap = int(min(try_cap, max(1, (left - TRY_SLACK) / len(jobs))))
+                limit = min(1.0, self.spend_end / self.e.budget) if self.e.budget else None
+            cap = len(jobs) * try_cap + TRY_SLACK if jobs else min(SHORT_RUN_CAP, try_cap)
+            if self.spend_end < math.inf:
+                cap = min(cap, max(1, int(self.spend_end - self.e.spent)))
+            a = self.e.ask({"steps": [], "digest": "none", "only": SHAPE_FIELDS, "tries": [{"steps": finished(self.e.schema, s), "digest": "none", "only": SHAPE_FIELDS, "max_ins": try_cap} for s in jobs]}, cap, limit=limit, state=named([]))
+            if a is not None:
+                got = a.get("tries")
+                return (list(got) + [{}] * len(jobs))[:len(jobs)] if isinstance(got, list) else [{} for _ in jobs]
+            if not jobs or self.spend_end == math.inf or (left := self.spend_end - self.e.spent) <= 2 * TRY_SLACK or cap <= left or cap >= prev_cap:
+                return [{} for _ in jobs]
+            prev_cap = cap
 
     def values(self, call, a, n):
-        if not a.get("ok") or a.get("cut"):
+        if not a.get("ok"):
             return {}
-        last = a["steps"][n - 1]
-        out = {t: c.get("fair", c["max"]) for t, c in causes(a, {call}).items() if caller(t) == call}
-        if last.get("calls", 0) > last.get("skipped", 0):
-            out[TIME_PREFIX + call] = estimated_time(*(last.get(k, 0) for k in ("ins", "kins", "l2")))
+        wanted = {call, *(s["c"] for s in self.e.schema.finish)}
+        last = (a.get("steps") or [{}])[n - 1:n] or [{}]
+        calls = {**a.get("calls", {}), **{c + PART_SEPARATOR + part: v for c, ps in a.get("whole", {}).items() for part, v in ps.items()}} if a.get("cut") else causes(a, wanted)
+        out = {t: c.get("fair", c["max"]) for t, c in calls.items() if caller(t) in wanted}
+        if not a.get("cut") and last[0].get("calls", 0) > last[0].get("skipped", 0):
+            out[TIME_PREFIX + call] = estimated_time(*(last[0].get(k, 0) for k in ("ins", "kins", "l2")))
         return {**out, **{LEVEL_PREFIX + m: v for m, v in (a.get("meters") or {}).items() if v}}
 
     def cost(self, call, all):
         return self.beside([(call, c) for c in all])
 
     def beside(self, all):
+        if self.spend_end < math.inf and self.e.spent >= self.spend_end:
+            return [self.known.get(self.name(call, c), {}) for call, c in all]
         todo = {}
         for call, c in all:
             k = self.name(call, c)
@@ -226,17 +275,55 @@ class Search:
         self.known.update((k, {}) for k, (_, s) in todo.items() if s is None)
         jobs = [(k, call, s) for k, (call, s) in todo.items() if s]
         each = SHAPES_PER_ASK if len(jobs) > self.e.jobs * SHAPES_PER_ASK else 1
+        room = max(TRY_SLACK, min(self.e.budget, self.spend_end - self.e.spent) if self.spend_end < math.inf else self.e.budget)
+        if each * self.cap + TRY_SLACK > room:
+            each = 1
+        self._ask_cap = min(self.cap, max(TRY_SLACK, (room - TRY_SLACK) / each))
         parts = [jobs[i:i + each] for i in range(0, len(jobs), each)]
-        for part, l in zip(parts, self.e.map(self.ask, [[s for *_, s in p] for p in parts])):
-            for (k, call, s), a in zip(part, l):
-                self.known[k], self.price[k] = self.values(call, a, len(s)), a.get("spent", 0)
-                self.room[k] = {n: (most, of) for n, (_, _, of, most) in ((a.get("steps") or [{}])[len(s) - 1:len(s)] or [{}])[0].get("room", {}).items()}
-        return [self.known[self.name(call, c)] for call, c in all]
+        fit = max(1, int(room // max(1, each * self._ask_cap + TRY_SLACK))) if self.spend_end < math.inf else len(parts)
+        step = fit if self.spend_end < math.inf and fit < min(self.e.jobs, len(parts)) else max(1, len(parts))
+        for start in range(0, len(parts), step):
+            if self.spend_end < math.inf and self.e.spent >= self.spend_end:
+                break
+            if start and self.spend_end < math.inf:
+                room = max(TRY_SLACK, min(self.e.budget, self.spend_end - self.e.spent))
+                self._ask_cap = min(self.cap, max(TRY_SLACK, (room - TRY_SLACK) / each))
+            wave = parts[start:start + step]
+            for part, l in zip(wave, self.e.map(self.ask, [[s for *_, s in p] for p in wave])):
+                for (k, call, s), a in zip(part, l):
+                    if not a and self.spend_end < math.inf and self.e.spent >= self.spend_end:
+                        continue
+                    full_s = finished(self.e.schema, s)
+                    n = len(full_s)
+                    self.known[k], self.price[k] = self.values(call, a, n), a.get("spent", 0)
+                    self.room[k] = {r: (most, of) for r, (_, _, of, most) in ((a.get("steps") or [{}])[n - 1:n] or [{}])[0].get("room", {}).items()}
+                    if self.collect is not None and a.get("ok"):
+                        for key, kind, f in self.e.extract_finds({"steps": full_s, "digest": "none"}, a, a.get("spent", 0)):
+                            kept = [x for x in self.collect.get(key, ()) if x.text != f.text or x.cost >= f.cost]
+                            if not any(x.text == f.text for x in kept):
+                                self.collect[key] = self.e.kept([*kept, f])
+                            if kind and hasattr(self.e, "seen") and hasattr(self.e, "journal") and f.cost > SLIGHTLY_MORE * (self.e.seen[kind].cost if kind in self.e.seen else 0):
+                                self.e.journal.tell("seen", kind, f)
+        return [self.known.get(self.name(call, c), {}) for call, c in all]
 
-    def moves(self, call):
+    def moves(self, call, base=False):
+        plain = self.shapes.plain(call)
+        opts = []
         for k, l, number in self.shapes.values(call):
             for v in l:
                 yield k if number else (k, text(v)), {k: v}
+            if base and not number and k[0] == "":
+                opts.append((k, [v for v in l if v != plain[k]]))
+        prefixes = self.shapes.mode_prefixes(call)
+        for prefix in prefixes:
+            yield ("mode", text(prefix)), {MODE_KEY: prefix}
+        if base:
+            mode_pairs = in_turns([(prefix, k, v) for prefix in prefixes for k, vs in opts for v in vs], lambda t: (t[0][0], t[1]))
+            for prefix, k, v in mode_pairs[:PAIR_MOVE_CAP]:
+                yield ("mode+opt", text(prefix), k, text(v)), {MODE_KEY: prefix, k: v}
+            opt_pairs = in_turns([(k1, v1, k2, v2) for (k1, vs1), (k2, vs2) in itertools.combinations(opts, 2) for v1 in vs1 for v2 in vs2], lambda t: (t[0], t[2]))
+            for k1, v1, k2, v2 in opt_pairs[:PAIR_MOVE_CAP]:
+                yield ("opt+opt", k1, text(v1), k2, text(v2)), {k1: v1, k2: v2}
         places = self.shapes.places(call)
         has = {(p, a["name"]) for p, args in places.items() for a in args}
         for i, g in enumerate(self.given):
@@ -249,16 +336,17 @@ class Search:
 
     def turn(self, call):
         ways, end, better = self.next(call, FIRST_TURN_FORMS if call in self.new else LATER_TURN_FORMS), self.e.spent + self.money, False
+        plain = self.shapes.plain(call)
         todo, numbers, later = {}, {k for k, _, number in self.shapes.values(call) if number}, False
         for w in ways:
-            for k, m in self.moves(call):
+            for k, m in self.moves(call, base=(w == plain)):
                 c = {**w, **m}
                 if (n := self.name(call, c)) not in self.tried and c != w:
                     more = math.prod(max(1, c[x] / max(1, w[x])) for x in m if isinstance(c[x], int) and x in numbers)
                     guess = max(LEAST_GUESSED_PRICE, self.price.get(self.name(call, w), 0)) * more
-                    if self.random.random() < POSTPONED_SHARE:
+                    if self.postpone and self.random.random() < self.postpone:
                         later = True
-                    elif guess <= SMALL_FORM_PRICE and (n not in todo or guess < todo[n][0]):
+                    elif guess <= self.small_price and (n not in todo or guess < todo[n][0]):
                         todo[n] = guess, c
         todo = [(n, c) for n, (_, c) in sorted(todo.items(), key=lambda x: x[1][0])]
         for i in range(0, len(todo), MOVES_PER_ROUND):
@@ -404,6 +492,7 @@ class Search:
         for x in rows:
             wait[x[3]].append(x)
         expensive = {x[3] for x in rows if not x[0]}
+        end = self.e.spent + money
         for c in expensive:
             self.purse[c] += money / len(expensive)
         while True:
@@ -417,6 +506,11 @@ class Search:
                     self.raised.add(self.name(c, small, t, way))
             run = [x for x in run if x[3]]
             if not run:
+                active = [c for c in wait if wait[c] and c in expensive] or [c for c in wait if wait[c]]
+                if active and (left := end - self.e.spent) > 0:
+                    for c in active:
+                        self.purse[c] = max(self.purse[c], 0) + left / len(active)
+                    continue
                 return len(rows)
             for i, ((c, t, go, form), costs) in enumerate(zip(run, self.beside([(c, form) for c, _, _, form in run]))):
                 self.offer(c, form, costs)
@@ -492,7 +586,12 @@ class Search:
             for t, (v, chosen) in sorted(l.items(), key=lambda x: -x[1][0]):
                 if not t.startswith(LEVEL_PREFIX) and v < LEAST_REFINED_COST:
                     continue
-                name = " ".join([g["note"] for g in self.given if g.get("note") and all(chosen.get((p, n)) == v for p, n, v in g["set"])] + [f"{p + '.' if p else ''}{n}={x if len(str(x)) < 40 else '...'}" for (p, n), x in chosen.items() if x != plain[p, n]])
+                def fmt(p, n, x):
+                    if (p, n) == MODE_KEY:
+                        return f"mode={x[0]}({','.join(f'{k}={v}' for k, v in x[1])})" if x else ""
+                    return f"{p + '.' if p else ''}{n}={x if len(str(x)) < 40 else '...'}"
+
+                name = " ".join([g["note"] for g in self.given if g.get("note") and all(chosen.get((p, n)) == v for p, n, v in g["set"])] + [fmt(p, n, x) for (p, n), x in chosen.items() if x != plain[p, n]])
                 f = out.setdefault((call, name), {"call": call, "name": name, "chosen": [[*k, x] for k, x in chosen.items()], "costs": {}, "levels": {}, "times": {}})
                 f["levels" if t.startswith(LEVEL_PREFIX) else "times" if by_time(t) else "costs"][t.removeprefix(LEVEL_PREFIX).removeprefix(TIME_PREFIX)] = v
         return list(out.values())
@@ -511,6 +610,41 @@ class Search:
         return out
 
 
+def explore(engine, money, seed=0, log=None):
+    if money <= 0:
+        return [], {}
+    prev = getattr(engine, "record_finds", True)
+    engine.record_finds = False
+    try:
+        end = engine.spent + money
+        small = min(max(SMALL_FORM_PRICE, money / 500), max(LEAST_GUESSED_PRICE, money / 20))
+        turn_cap, rise_cap = min(SHAPE_RUN_CAP, max(SHORT_RUN_CAP, 5 * small)), max(SHAPE_RUN_CAP, money)
+        s = Search(engine, log or getattr(engine, "log", lambda *_: None), money=0.25 * money, seed=seed, collect=True, postpone=0, cap=turn_cap, small_price=small, spend_end=end, include_outside=False)
+        if not s.calls:
+            return [], {}
+        s.begin()
+        s.share()
+        for _ in range(EXPLORE_TURNS):
+            if engine.spent >= end:
+                break
+            active = [c for c in s.calls if s.next(c, 1)]
+            if not active:
+                break
+            s.cap = turn_cap
+            s.money = max(0, (end - engine.spent) * 0.35 / len(active))
+            s.new = {c for c in active if s.turn(c)}
+            if engine.spent < end:
+                s.cap = rise_cap
+                s.rise(max(0, end - engine.spent))
+            s.share()
+            s.turns += 1
+        if hasattr(engine, "journal"):
+            engine.journal.read()
+        return s.forms(), s.collect
+    finally:
+        engine.record_finds = prev
+
+
 def main():
     ap = argparse.ArgumentParser(prog="shapes")
     ap.add_argument("component", help="name of the adapter")
@@ -525,8 +659,7 @@ def main():
     ap.add_argument("--money", type=float, default=TURN_BUDGET, help="instructions for one call in one turn")
     ap.add_argument("--values", help="a file with one change for each line: {\"set\": [[kind of object or \"\", argument, value], ...], \"calls\": [...]}")
     a = ap.parse_args()
-    e = Engine(Path(a.adapter), UNLIMITED_BUDGET, a.jobs, print)
-    e.record = lambda *_: None
+    e = Engine(Path(a.adapter), UNLIMITED_BUDGET, a.jobs, print, record=False)
     try:
         if a.only:
             e.schema.calls = {n: c if n in a.only or n in e.schema.build else {**c, "auto": True} for n, c in e.schema.calls.items()}

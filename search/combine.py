@@ -5,8 +5,8 @@ import json
 import math
 import random
 
-from engine import CAP_MARGIN, COST_FIELDS, EXPENSIVE_PART_SHARE, NEGLIGIBLE_COST, PART_SEPARATOR, SLIGHTLY_MORE, TRY_SLACK, Shared, bounds, caller, count, is_object, is_plain_list, most_expensive, named, names, nearby_lists, until
-from loops import bound, deeper, split
+from engine import CAP_MARGIN, COST_FIELDS, EXPENSIVE_PART_SHARE, NEGLIGIBLE_COST, PART_SEPARATOR, SLIGHTLY_MORE, TRY_SLACK, Shared, caller, is_plain_list, most_expensive, named, nearby_lists
+from steps import bound, bounds, count, counts, deeper, is_object, names, split, until
 
 TRIES_PER_ASK, RERUN_CAP_FACTOR = 64, 5
 VISIT_DIVISOR, IDLE_VISITS, OPEN_MONEY_SHARE, SMALL_COST_SHARE = 5, 20, 0.35, 0.1
@@ -14,12 +14,20 @@ ALTERNATIVE_TARGETS, ALTERNATIVES_PER_TARGET, ALTERNATIVE_COST_SHARE = 8, 3, 0.5
 SEEN_VALUES, SAMPLED_VALUES, LONG_LISTS_DRAWN = 8, 2, 2
 MOVE_KEY_LENGTH, MOVE_PRIORS = 3, {"make": 0.5, "offer": 1, "top": 0.3, "front": 0.2, "before": 0.2, "both": 0.2, "all": 0.05, "next": 0.05}
 FITTING_DRAWS, PAIRED_CHANGES, REPEATED_CALLS = 12, 60, 1000
-FORM_SIZES, FORMS_PER_CALL, SMALL_FORM_DIVISOR, GROWN_COST_SHARE = (4, 64, 512, 2048), 2, 1000, 0.5
-CLIMB_STEPS, JOBS_PER_WAVE = 5, 8
 MAKER_SHARE, LEAST_MAKER_SHARE, MAKER_VISITS, IDLE_TUNINGS = 0.3, 0.03, 3, 2
 TOGETHER_STEPS, TOGETHER_REPEATS, TOGETHER_DRAWS = 8, tuple(4 ** k for k in range(1, 8)), 6
 GROUP_SIZES, GROUP_ROUNDS, GROUPS_PER_ASK, FIRST_GROUPS, GROUPS_GROWN, GROUPS_KEPT, NEAR_SHARE, GROUP_ASKS, LARGEST_GROUP = (2, 3, 4), (4, 16), 64, 4, 3, 12, 0.5, 8, 1 << 20
 VISIT_PRIORS, UNPROVED_SHARE, UNPROVED_LOOKS = {"group": 0.05, "visit": 0.1}, 0.1, 4
+
+
+def default_step(schema, call):
+    at, step = collections.Counter(), {"c": call, "a": {}, "n": 1}
+    for a in schema.calls[call]["args"]:
+        lo, hi = bounds(a)
+        step["a"][a["name"]] = [] if a["kind"] == "list" else min(hi, lo + at[a["of"]]) if a["kind"] == "id" else lo
+        if a["kind"] == "id":
+            at[a["of"]] += 1
+    return step
 
 
 def leaves(step):
@@ -54,10 +62,6 @@ def behind(step, at):
     return out + ([{**shifted(step, i + 1), "n": more}] if more else [])
 
 
-def sizes(steps):
-    return sorted({n for s in steps for z in [s, *leaves(s)] for v in [z, *z.get("a", {}).values()] if isinstance(v, dict) for n in [v.get("n", 1)] if n > 1})
-
-
 def some(r, l):
     return r.sample(l, min(SAMPLED_VALUES, len(l)))
 
@@ -72,7 +76,7 @@ class Combine:
     def __init__(self, engine, seed):
         self.e, self.s, self.seed = engine, engine.schema, seed
         self.sums, self.moves, self.tried = Shared({"turn": 0, "paid": 0, "tries": 0, "better": 0, "open": 0, "making": 0, "groups": 0, "gained by group": 0, "gained by visit": 0}), {}, set()
-        self.others, self.kept, self.purse, self.good, self.grown = collections.defaultdict(dict), {}, 0, [], {}
+        self.others, self.purse, self.good, self.grown = collections.defaultdict(dict), 0, [], {}
         engine.journal.on.update(edits=self.learn, other=self.another)
         self.options = {n: {a["name"] for a in c["args"] if a["kind"] == "choice"} for n, c in self.s.calls.items()}
         self.calls = [n for n, c in self.s.calls.items() if not c.get("auto") and n not in self.s.build and n not in self.s.outside]
@@ -111,7 +115,7 @@ class Combine:
     def fitting(self, r, steps, seen):
         own = [z for s in steps for z in leaves(s)]
         calls = [c for c in sorted({z["c"] for z in own}) if c in self.calls and sum(not is_object(a) for a in self.s.calls[c]["args"]) > 1]
-        counts = sizes(steps)
+        step_counts = counts(steps)
         for _ in range(FITTING_DRAWS * bool(calls)):
             call = r.choice(calls)
             args = [a for a in self.s.calls[call]["args"] if not is_object(a)]
@@ -120,7 +124,7 @@ class Combine:
                 v = r.choice(list(self.values(r, call, a, seen)))
                 if a["kind"] == "int" and r.random() < 0.5:
                     lo, hi = bounds(a)
-                    near = [lo + int(math.exp(r.random() * math.log(hi - lo + 1))) - 1, *(n + d for n in counts for d in (-1, 0, 1) if lo <= n + d <= hi)]
+                    near = [lo + int(math.exp(r.random() * math.log(hi - lo + 1))) - 1, *(n + d for n in step_counts for d in (-1, 0, 1) if lo <= n + d <= hi)]
                     v = r.choice(near)
                 new, put[a["name"]] = [replaced(s, call, a["name"], v) for s in new], v
             yield ("fit", call, " ".join(sorted(put)), json.dumps(put, sort_keys=True)), new
@@ -195,167 +199,6 @@ class Combine:
                 base = {"c": call, "a": {a["name"]: [] if a["kind"] == "list" else bounds(a)[0] for a in self.s.calls[call]["args"]}, "n": 1}
                 for key, new in self.variants(r, base, seen):
                     yield (call, *key), new
-
-    def single(self, call):
-        for a in self.s.calls[call]["args"]:
-            if not is_object(a) and a["kind"] != "list":
-                for v in range(len(a["options"])) if a["kind"] == "choice" else bounds(a):
-                    yield {a["name"]: v}
-
-    def shaped(self, shape, n):
-        call, along, change = shape
-        at, step = collections.Counter(), {"c": call, "a": {}, "n": 1}
-        for a in self.s.calls[call]["args"]:
-            step["a"][a["name"]] = [] if a["kind"] == "list" else at[a["of"]] if a["kind"] == "id" else bounds(a)[0]
-            if a["kind"] == "id":
-                at[a["of"]] += 1
-        for a in self.s.calls[call]["args"]:
-            if a["name"] == along:
-                step["a"][along] = {"b": at[a["of"]], "n": min(n, a["max_len"]), "e": 1}
-        step["a"].update(change)
-        return step
-
-    def shapes(self, call):
-        plain = self.shaped((call, None, {}), 1)["a"]
-        for along in (None, *(a["name"] for a in self.s.calls[call]["args"] if is_object(a) and a["kind"] == "list")):
-            for change in ({}, *(c for c in self.single(call) if {**plain, **c} != plain)):
-                yield call, along, change
-
-    def doubled(self, call):
-        l = [c for c in self.single(call) if {**self.shaped((call, None, {}), 1)["a"], **c} != self.shaped((call, None, {}), 1)["a"]]
-        return [{**x, **y} for i, x in enumerate(l) for y in l[i + 1:] if x.keys() != y.keys()]
-
-    def helpers(self, r):
-        out = [((None, new), None) for _, new in self.modes(r, collections.defaultdict(list))]
-        for call in self.s.build:
-            for along in (None, *(name for name, _, n in self.s.objects[call] if n)):
-                out += [((call, along, change), self.s.objects[call][0][1]) for change in [*self.single(call), *self.doubled(call)]]
-        return out
-
-    def begin(self, money):
-        r = random.Random(f"begin/{self.seed}")
-        shapes = [shape for call in self.calls if self.s.objects[call] for shape in self.shapes(call)]
-
-        def formed(helper, n):
-            return [] if helper is None else [helper[1]] if helper[0] is None else [self.shaped(helper, n)]
-
-        start, guess, known, grown = self.e.spent, {}, {}, {}
-        paid = lambda: self.e.spent - start
-        text = lambda pair: json.dumps(pair)
-
-        def ask(job):
-            pairs, n, cap = job
-            a = self.e.ask({"steps": [], "digest": "none", "only": [*COST_FIELDS, "sent"], "tries": [{"steps": [*formed(helper, n), self.shaped(shape, n)], "digest": "none", "max_ins": int(cap)} for helper, shape in pairs]}, cap * len(pairs) + TRY_SLACK)
-            out = []
-            for pair, t in zip(pairs, a["tries"] if a else ()):
-                calls = {**t["calls"], **{call + PART_SEPARATOR + part: c for call, parts in t.get("whole", {}).items() for part, c in parts.items()}} if t.get("stopped") else most_expensive(t) if t.get("ok") else {}
-                cost = max((c["max"] for target, c in calls.items() if caller(target) == pair[1][0] and c["max_step"] == (pair[0] is not None)), default=0) if t.get("ok") else 0
-                if cost:
-                    out.append((pair, cost, cost / max(1, sum(s.get("sent", 0) for s in t["steps"]))))
-            return out
-
-        def run(pairs, most, n=FORM_SIZES[0], cap=money / SMALL_FORM_DIVISOR):
-            cheap, expensive, out = [], [], []
-            for pair in pairs:
-                (expensive if guess.get(text(pair), 0) > cap else cheap).append(pair)
-            jobs = [([pair], n, min(money / 8, 2 * guess[text(pair)]), min(money / 4, guess[text(pair)])) for pair in expensive]
-            jobs += [(cheap[i:i + TRIES_PER_ASK], n, cap, max(4 * cap, sum(guess.get(text(pair), 0) for pair in cheap[i:i + TRIES_PER_ASK]))) for i in range(0, len(cheap), TRIES_PER_ASK)]
-            while jobs:
-                wave, left = [], most - paid()
-                while jobs and len(wave) < JOBS_PER_WAVE:
-                    *job, price = jobs.pop(0)
-                    if price <= left:
-                        left -= price
-                        wave.append(job)
-                if wave:
-                    out += [x for l in self.e.map(ask, wave) for x in l]
-            return out
-
-        def nearby(pair):
-            helper, shape = pair
-            change = lambda shape: [(c, (*shape[:2], {**shape[2], **c})) for c in self.single(shape[0])]
-            if helper and helper[0] is None:
-                yield from ((new, 1, ((None, new), shape)) for _, new in list(self.variants(r, helper[1], collections.defaultdict(list)))[1:])
-            elif helper:
-                yield from ((c, 1, (new, shape)) for c, new in change(helper))
-            yield from ((c, grown.get((shape[0], json.dumps(c)), 1), (helper, new)) for c, new in change(shape))
-
-        def climb(row, most):
-            pair, cost, at = row
-            end = paid() + (most - paid()) / 2
-            for _ in range(CLIMB_STEPS):
-                ways = list(nearby(pair))
-                r.shuffle(ways)
-                ways.sort(key=lambda x: -known.get((pair[1][0], json.dumps(x[0])), 0))
-                guess.update((text(way), cost * max(1, more)) for _, more, way in ways)
-                best = max(run([way for *_, way in ways], end), key=lambda x: x[2], default=(pair, 0, 0))
-                if best[2] < SLIGHTLY_MORE * at:
-                    break
-                pair, cost, at = best
-            return pair, cost, at
-
-        def grow(rows, most):
-            last, now, before = {text(pair): cost for pair, cost, _ in rows}, [pair for pair, *_ in rows], FORM_SIZES[0]
-            for n in FORM_SIZES[1:]:
-                guess.update((text(pair), last[text(pair)] * n / before) for pair in now)
-                got = {text(pair): cost for pair, cost, _ in run(now, most, n, 0)}
-                now = [pair for pair in now if got.get(text(pair), 0) >= GROWN_COST_SHARE * guess[text(pair)]]
-                last.update((k, max(v, last[k])) for k, v in got.items())
-                before = n
-            return max(last.values(), default=0)
-
-        def larger(rows, most):
-            chosen = []
-            for (helper, (call, _, change)), _, value in rows:
-                for part in (helper and helper[-1], change):
-                    key = call, json.dumps(part)
-                    known[key] = max(known.get(key, 0), value)
-            for call in dict.fromkeys(call for call, *_ in shapes):
-                for at in (2, 1):
-                    usual, best = max((x[at] for x in plain if x[0][1][0] == call), default=0), {}
-                    for x in sorted((x for x in rows if x[0][1][0] == call and x[at] > SLIGHTLY_MORE * usual), key=lambda x: x[at]):
-                        best[json.dumps(x[0][1] if x[0][0] and x[0][0][0] is None else x[0])] = x
-                    chosen += [(i, x) for i, x in enumerate(sorted(best.values(), key=lambda x: -x[at])[:FORMS_PER_CALL])]
-            chosen = {text(x[0]): x for _, x in sorted(chosen, key=lambda t: t[0])}
-            top = grow(list(chosen.values()), most)
-            made = {text(x[0]): x for x in (climb(row, most) for row in chosen.values())}
-            top = max(top, grow([x for k, x in made.items() if k not in chosen], min(money, most + 0.15 * money)))
-            self.e.log(f"{len(rows)} forms of a call, {len({**chosen, **made})} made larger, most expensive {top:.3g}, spent {paid():.3g}")
-
-        def mixed(pairs):
-            r.shuffle(pairs)
-            return sorted(pairs, key=lambda pair: -guess.get(text(pair), 0))
-
-        plain = run(mixed([(None, shape) for shape in shapes]), 0.3 * money, cap=money / 50)
-        alone = {json.dumps(x[0][1]): x[1] for x in plain}
-        for (_, (call, along, change)), cost, _ in plain:
-            if base := change and alone.get(json.dumps((call, along, {}))):
-                key = call, json.dumps(change)
-                grown[key] = max(grown.get(key, 1), cost / base)
-        fine, uses = [x[0][1] for x in plain if x[1] <= money / SMALL_FORM_DIVISOR], {call: {of for _, of, _ in self.s.objects[call]} for call in self.calls}
-        larger(run(mixed([(helper, shape) for helper, of in self.helpers(r) for shape in fine if of is None or of in uses[shape[0]] and not shape[2]]), 0.4 * money), 0.65 * money)
-        pairs, expensive = [], set()
-        for (_, (call, along, change)), cost, _ in plain:
-            for both in self.doubled(call) if not change else ():
-                l = [alone.get(json.dumps((call, along, {name: v})), 0) for name, v in both.items()]
-                cost = l[0] * l[1] / alone[json.dumps((call, along, {}))]
-                twice = cost > money / SMALL_FORM_DIVISOR and ((call, json.dumps(both)) in expensive or cost <= 2 * max(l))
-                if cost and not twice:
-                    expensive.add((call, json.dumps(both)))
-                    pairs.append((None, (call, along, both)))
-                    guess[text(pairs[-1])] = cost
-        larger(run(mixed(pairs), 0.9 * money), money)
-
-    def aside(self):
-        self.e.journal.read()
-        self.kept = dict(self.e.best)
-        self.e.best.clear()
-
-    def back(self):
-        for call, finds in self.kept.items():
-            for f in finds:
-                self.e.note(call, f)
-        self.e.journal.read()
 
     def everywhere(self, r, steps, seen, some=lambda a: True):
         done = set()
@@ -478,7 +321,7 @@ class Combine:
     def handed(self, call, usual, last, of, number):
         names = [(name, longest) for name, kind, longest in self.s.objects[call] if kind == of]
         if names:
-            y = usual.get(call) or self.shaped((call, None, {}), 1)
+            y = usual.get(call) or default_step(self.s, call)
             y = {**y, "a": {k: first(v) for k, v in y["a"].items()}, "n": 1}
             args = {**self.placed(y, last)["own numbers"], names[0][0]: [number] if names[0][1] else number}
             tops = {a["name"]: a["hi"] for a in self.s.calls[call]["args"] if a["kind"] == "int" and not a.get("options")}
@@ -500,7 +343,7 @@ class Combine:
             numbers = (n for n in (own["lo"], *(own["lo"] + 10 ** k for k in range(12))) if n <= own["hi"] and not any(self.mentions(z, own["of"], n) for z in [*front, make, *rest]))
             name = next((a for a in taken if is_object(a) and a["of"] == made[0]), None)
             if build != make["c"] and name and (new := next(numbers, None)) is not None:
-                step = self.shaped((build, None, {}), 1)
+                step = default_step(self.s, build)
                 step["a"].update({own["name"]: new, name["name"]: [made[1]] if name["kind"] == "list" else made[1]})
                 smaller = {a["name"]: max(a["lo"], v // 2) for a in self.s.calls[make["c"]]["args"] if a["kind"] == "int" and not a.get("options") for v in [make["a"].get(a["name"], a["lo"])] if isinstance(v, int) and v > a["lo"]}
                 for call in self.calls:

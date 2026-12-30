@@ -20,14 +20,25 @@ sys.path.insert(0, str(HERE))
 import measure
 import parts
 import replay
-from engine import CLEARLY_MORE, CONFIRM_SEEDS, COST_FIELDS, UNLIMITED_BUDGET, Engine, Schema, Shared, bounds, caller, count, instructions, is_object, is_plain_list, long_lists, most_expensive, names, settings
+import take
+import wake
+from engine import (
+    CLEARLY_MORE, CONFIRM_SEEDS, COST_FIELDS, INSTRUCTIONS_PER_SECOND, LEAST_RATE, LONG_LOOP_ROUNDS, LOOP_ROUNDS,
+    LOOP_TOTALS, MICROSECONDS_PER_SECOND, STEADY_SHARE, UNLIMITED_BUDGET, Budget, Engine, Schema, Shared, caller,
+    is_plain_list, long_lists, loop_columns, loop_drifts, loop_key, loop_left, loop_payer, loop_period, loop_rare,
+    loop_rates, loop_seconds, loop_settled, loop_span, most_expensive,
+)
 from project import place
+from steps import (
+    bound, bounds, copied, copied_all, count, counts, deeper, finished, flat, is_object, last_call, later, names,
+    nodes, object_refs, renamed, settings, split, spread, wrapped_leaves,
+)
 
-FIRST_ROUNDS, LOOP_ROUNDS, LATER_ROUNDS, LONG_LOOP_ROUNDS = 5, 30, 1000, 3840
+FIRST_ROUNDS = 5
 FEW_CHOICES, SOME_CHOICES, TAILS_PER_RUN = 5, 9, 6
 USUAL_NUMBER, LARGEST_REPEAT, CARRIED_REPEATS = 1000, 1000, 6
-STEADY_SHARE, SAME_RATE_SHARE, EQUAL_RATE_SHARE = 0.8, 0.97, 0.998
-LEAST_RATE, LOOPS_KEPT, DENSE_PROGRAMS = 10, 3, 8
+SAME_RATE_SHARE, EQUAL_RATE_SHARE = 0.97, 0.998
+LOOPS_KEPT, DENSE_PROGRAMS = 3, 8
 KNOWN_LOOP_CAP_FACTOR, STEADY_RUN_CAP_FACTOR, HEAVY_LOOP_DIVISOR = 10, 5, 10
 EVERY_CALL_ALIKE = "every call alike"
 COMBED_WAYS, COMBED_LEAD, COMB_RUNS = 1000, 1.2, 20
@@ -38,20 +49,12 @@ COMB_SLICE_S = 2
 TIMED_WORK, LAST_PRIORITY, CYCLE_PRIORITY = ("mix", "saved", "unfold", "known", "carry", "judge", "cycles", "wind", "late", "comb", "climb"), 1e9, 1e8
 UNFOLD_CAP_SHARES = 0.1, 0.6
 START_END, MIX_END, SEARCH_END, PROVE_END, RESTART_END, POLISH_END, SHAKE_END = 0.25, 0.45, 0.55, 0.72, 0.8, 0.9, 0.96
-GIVEN_TIME_SHARE, MIX_TIME_SHARE, SHRINK_TIME_SHARE, GROUPS_TIME_SHARE, GROUPS_END = 0.5, 0.3, 0.1, 0.5, 0.7
+GIVEN_TIME_SHARE, WAKE_TIME_SHARE, MIX_TIME_SHARE, MIX_JUDGE_SHARE, SHRINK_TIME_SHARE, GROUPS_TIME_SHARE, GROUPS_END = 0.5, 0.1, 0.42, 0.12, 0.1, 0.5, 0.7
 # a loop is rated with and without time going by in a round, the better one counts
 PASS_S = 22, 0
 # the last one only if a loop does not last without time going by
 PROOF_PASS_S = 0, 60, 1
 WRITE_PAUSE_S = 5
-LOOP_TOTALS = "ins", "sent", "waited"
-INSTRUCTIONS_PER_SECOND, MICROSECONDS_PER_SECOND = 3e9, 1e6
-
-
-def nodes(step):
-    yield step
-    for s in step.get("s", []):
-        yield from nodes(s)
 
 
 def placed(step, depth=0):
@@ -60,56 +63,12 @@ def placed(step, depth=0):
         yield from placed(s, depth + 1)
 
 
-def copied(step):
-    return {**step, "s": [copied(s) for s in step["s"]]} if "s" in step else {**step, "a": copy.deepcopy(step["a"])}
-
-
-def flat(steps, level=0):
-    out = []
-    for s in steps:
-        if "s" in s and s.get("n", 1) == 1:
-            out += flat([bound(b, level, 0) for b in s["s"]], level)
-        elif "s" in s:
-            body = flat(s["s"], level + 1)
-            alone = len(body) == 1 and "c" in body[0] and body[0].get("n", 1) == 1
-            out.append({**s, **bound(body[0], level + 1, 0), "n": s["n"]} if alone else {**s, "s": body})
-            if alone:
-                del out[-1]["s"]
-        else:
-            out.append(s)
-    return out
-
-
-def leaves(step):
-    if "s" in step:
-        for s in step["s"]:
-            for inner in leaves(s):
-                yield {"n": step.get("n", 1), "s": [inner]}
-    else:
-        yield copied(step)
-
-
-def leaf(step):
-    return leaf(step["s"][-1]) if "s" in step else step
-
-
 def once(step):
     step = copied(step)
     path = list(nodes(step))
     for i, s in enumerate(path):
         if not any(v.get("k", [])[i:i + 1] > [0] for v in path[-1]["a"].values() if isinstance(v, dict)):
             s["n"] = 1
-    return step
-
-
-def bound(step, level, at, own=False):
-    step = copied(step)
-    for leaf in (x for x in nodes(step) if "c" in x):
-        for name, v in leaf["a"].items():
-            if isinstance(v, dict) and len(v.get("k", [])) > level:
-                k = list(v["k"])
-                b = v.get("b", 0) + k.pop(level) * at
-                leaf["a"][name] = {**v, "b": b, "k": [*k[:level], 0, *k[level:]] if own else k}
     return step
 
 
@@ -124,20 +83,6 @@ def fixed(step, level, at):
     for outer in reversed(path[:level]):
         inner = {"n": outer.get("n", 1), "s": [inner]}
     return inner
-
-
-def split(step, at):
-    each = count(step) // step.get("n", 1)
-    i, at = at // each, at % each
-    done = [{**step, "n": i}] if i else []
-    if "c" in step:
-        return done, {**bound(step, 0, i, True), "n": 1}
-    for s in (bound(s, 0, i) for s in step["s"]):
-        if at < count(s):
-            more, one = split(s, at)
-            return done + more, one
-        done.append(s)
-        at -= count(s)
 
 
 def about(schema, step, kind, value):
@@ -161,32 +106,6 @@ def about(schema, step, kind, value):
     return None
 
 
-def spread(v):
-    if isinstance(v, dict):
-        return dict(v)
-    if not isinstance(v, list):
-        return {"b": v}
-    if len({q - p for p, q in zip(v, v[1:])}) > 1:
-        return None
-    return {"b": v[0] if v else 0, "n": len(v), "e": v[1] - v[0] if len(v) > 1 else 0}
-
-
-def objects(schema, steps):
-    for leaf in (x for s in steps for x in nodes(s) if "c" in x):
-        for a in schema.calls[leaf["c"]]["args"]:
-            if is_object(a) and (a["kind"] == "id" or a["name"] in leaf["a"]):
-                v = spread(leaf["a"].get(a["name"], a["lo"]))
-                if v:
-                    yield leaf, a, v
-
-
-def renamed(schema, steps, new):
-    steps = [copied(s) for s in steps]
-    for leaf, a, v in objects(schema, steps):
-        leaf["a"][a["name"]] = {**v, **new(a["of"], v)}
-    return steps
-
-
 def moved(schema, steps, kind, by, cycle=0):
     return renamed(schema, steps, lambda k, v: {"r": by, "m": cycle} if k == kind else {})
 
@@ -195,33 +114,8 @@ def shifted(schema, steps, by):
     return renamed(schema, steps, lambda k, v: {"b": max(0, v.get("b", 0) + by[k])} if k in by else {})
 
 
-def later(schema, steps, rounds=None):
-    moving = [(a["of"], v["r"]) for _, a, v in objects(schema, steps) if v.get("r", 0) > 0 and not v.get("m")]
-    rounds = rounds or min([LATER_ROUNDS, *(schema.top[k] // (2 * r) for k, r in moving)])
-    return renamed(schema, steps, lambda k, v: {"b": v.get("b", 0) + v["r"] * rounds} if v.get("r", 0) > 0 and not v.get("m") else {})
-
-
-def turns(tail):
-    return max((n.get("n", 1) for s in tail for n in nodes(s) if n.get("pass")), default=1)
-
-
-def scaled(n, tail):
-    return max(FIRST_ROUNDS, n // turns(tail))
-
-
-def wound(schema, tail, rounds, event, refill, by, on):
-    inner = [copied(s) for s in tail]
-    for leaf in (x for s in inner for x in nodes(s) if "c" in x):
-        for name, v in leaf["a"].items():
-            if isinstance(v, dict):
-                leaf["a"][name] = {**v, "k": [v.get("r", 0), *v.get("k", [])], "r": v.get("r", 0) * rounds * on}
-    inner = renamed(schema, inner, lambda k, v: {"r": v.get("r", 0) + by[k]} if k in by else {})
-    between = renamed(schema, [*event, *shifted(schema, refill, by)], lambda k, v: {"r": by.get(k, 0)})
-    return flat([{"n": rounds, "s": inner, "pass": True}]) + between
-
-
 def resized(schema, steps, old, new):
-    steps = [copied(s) for s in steps]
+    steps = copied_all(steps)
     for n in (n for s in steps for n in nodes(s)):
         if n.get("n") == old:
             n["n"] = new
@@ -230,13 +124,6 @@ def resized(schema, steps, old, new):
             if isinstance(v, dict) and v.get("n") == old:
                 v["n"] = min(new, a["max_len"])
     return steps
-
-
-def counts(steps):
-    out = set()
-    for n in (n for s in steps for n in nodes(s)):
-        out |= {n.get("n", 1), *(v["n"] for v in n.get("a", {}).values() if isinstance(v, dict) and "n" in v)}
-    return sorted((n for n in out if n > 1), reverse=True)
 
 
 def bodies(steps, path=()):
@@ -254,23 +141,10 @@ def put_back(steps, path, body):
 
 
 def shrunk(steps, part):
-    steps = [copied(s) for s in steps]
+    steps = copied_all(steps)
     for n in (n for s in steps for n in nodes(s)):
         n["n"] = max(1, int(n.get("n", 1) * part)) if n.get("n", 1) > 1 else n.get("n", 1)
     return steps
-
-
-def copied_all(steps):
-    return [copied(s) for s in steps]
-
-
-def deeper(step, level):
-    step = copied(step)
-    for leaf in (x for x in nodes(step) if "c" in x):
-        for name, v in leaf["a"].items():
-            if isinstance(v, dict) and len(v.get("k", ())) > level:
-                leaf["a"][name] = {**v, "k": [*v["k"][:level], 0, *v["k"][level:]]}
-    return step
 
 
 def sizes_in(schema, steps):
@@ -284,7 +158,7 @@ def sizes_in(schema, steps):
 
 
 def resized_at(steps, changes):
-    steps = [copied(s) for s in steps]
+    steps = copied_all(steps)
     for i, j, name, value in changes:
         n = list(nodes(steps[i]))[j]
         if name is None:
@@ -302,7 +176,7 @@ def altered(steps, i, j, args):
 
 def multiplied(schema, step, kind, value, by, along=None):
     out, hit, wide = copied(step), False, []
-    for leaf, a, v in objects(schema, [out]):
+    for leaf, a, v in object_refs(schema, [out]):
         here = a["of"] == kind and v.get("b", 0) == value
         if here and a["kind"] == "list" and v.get("n", 1) == 1:
             leaf["a"][a["name"]] = {**v, "n": min(by, a["max_len"]), "e": 1}
@@ -322,17 +196,42 @@ def lessened(step, most):
     return {**step, "n": min(most, step.get("n", 1)), **({"s": [lessened(s, most) for s in step["s"]]} if "s" in step else {})}
 
 
+def looped(before, tail, rounds, digest="none", life=None):
+    loop = {"from": len(before), "to": len(before) + len(tail) - 1, "rounds": rounds}
+    return {"steps": before + tail, "loop": loop if life is None else {**loop, "pass": life}, "digest": digest}
+
+
+def ran(a):
+    if not a.get("stopped"):
+        return a["loop"]
+    return {**{k: v[:-1] if k in (*LOOP_TOTALS, "pass", "meters") else v for k, v in a["loop"].items()}, "paid": {k: v[:-1] for k, v in a["loop"]["paid"].items()}}
+
+
+def turns(tail):
+    return max((n.get("n", 1) for s in tail for n in nodes(s) if n.get("pass")), default=1)
+
+
+def scaled(n, tail):
+    return max(FIRST_ROUNDS, n // turns(tail))
+
+
+def wound(schema, tail, rounds, event, refill, by, on):
+    inner = copied_all(tail)
+    for leaf in (x for s in inner for x in nodes(s) if "c" in x):
+        for name, v in leaf["a"].items():
+            if isinstance(v, dict):
+                leaf["a"][name] = {**v, "k": [v.get("r", 0), *v.get("k", [])], "r": v.get("r", 0) * rounds * on}
+    inner = renamed(schema, inner, lambda k, v: {"r": v.get("r", 0) + by[k]} if k in by else {})
+    between = renamed(schema, [*event, *shifted(schema, refill, by)], lambda k, v: {"r": by.get(k, 0)})
+    return flat([{"n": rounds, "s": inner, "pass": True}]) + between
+
+
 def shape(call):
     return [[a["kind"], a.get("of"), a.get("options")] for a in call["args"]]
 
 
 def takes(call):
     return {a["of"] if is_object(a) else "int" for a in call["args"] if is_object(a) or a["kind"] == "int"}
-
-
-def looped(before, tail, rounds, digest="none", life=None):
-    loop = {"from": len(before), "to": len(before) + len(tail) - 1, "rounds": rounds}
-    return {"steps": before + tail, "loop": loop if life is None else {**loop, "pass": life}, "digest": digest}
 
 
 def fair(before, tail, rounds, digest="none", life=None):
@@ -345,53 +244,6 @@ def fair(before, tail, rounds, digest="none", life=None):
 def looks(n):
     size = math.isqrt(n)
     return sorted({*range(0, n, size), *(max(0, n * k // 4 - i) for k in range(1, 5) for i in range(1, size + 1))})
-
-
-def seconds(ins, sent, waited, speed):
-    return waited / MICROSECONDS_PER_SECOND + sent / speed + ins / INSTRUCTIONS_PER_SECOND
-
-
-def rates(ins, sent, waited, span, speed):
-    return (ins / sent, ins / max(span, seconds(ins, sent, waited, speed))) if sent > 0 else (0, 0)
-
-
-def columns(l):
-    return [*(l[k] for k in LOOP_TOTALS), *l["paid"].values()]
-
-
-def left(answer, start):
-    ins, sent, waited = (answer["loop"][k][start:] for k in LOOP_TOTALS)
-    half = len(ins) // 2
-    return None if answer["odd"] or min(sent) <= 0 or min(ins[half:]) < STEADY_SHARE * min(ins[:half]) else (min(ins), max(sent), max(waited))
-
-
-def ran(a):
-    if not a.get("stopped"):
-        return a["loop"]
-    return {**{k: v[:-1] if k in (*LOOP_TOTALS, "pass", "meters") else v for k, v in a["loop"].items()}, "paid": {k: v[:-1] for k, v in a["loop"]["paid"].items()}}
-
-
-def drifts(meters):
-    half, out = len(meters) // 2, []
-    for m in zip(*meters):
-        low, high = (f(m[half:]) - f(m[:half]) for f in (min, max))
-        out.append((low if high < 0 else max(0, low), min(m[half:])))
-    return out
-
-
-def period(l):
-    at = {t: x for t, x in zip(l.get("looks", itertools.count()), l["shape"]) if t < len(l["ins"])}
-    size = min(l["looks"][1] if "looks" in l else 1, len(at))
-    end = max((t for t in at if all(t - i in at for i in range(size))), default=0)
-    last = range(end - size + 1, end + 1)
-    return next((p for p in range(1, (end + 1) // 3 + 1) if all(at[t] == at.get(t - k * p, at[t]) for k in (1, 2) for t in last)), 0)
-
-
-def settled(l, long=LONG_LOOP_ROUNDS):
-    n = len(l["ins"])
-    p = period(l) or (n // 5 if n >= long and not any(low < 0 for low, _ in drifts(l["meters"][n // 5:])) else 0)
-    ins, *rest = ([sum(v[i - p:i]) for i in range(n, max(p, n // 5), -p)] for v in columns(l)) if p else ([0],)
-    return [min(ins) / p, *(max(x) / p for x in rest)] if p and min(ins) >= STEADY_SHARE * max(ins) else None
 
 
 def sought(a, target):
@@ -457,13 +309,14 @@ class Loops:
         self.e, self.s, self.cap, self.out, self.seed, self.given = engine, engine.schema, cap, out, seed, given
         self.start, self.seconds, self.width = time.time(), seconds, engine.jobs
         self.aside, self.combs, self.pool, self.done, self.todo, self.lost, self.ways, self.old, self.hand, self.first, self.rest, self.failed, self.open = {}, {}, {}, {}, [], [], {}, {}, set(), None, [], set(), []
-        self.sums, self.journal = Shared({"tried": 0, "steady": 0, "written": 0, "aside": 0, "second": 0, "given": 0, **dict.fromkeys(TIMED_WORK, 0)}), engine.journal
+        self.sums, self.journal = Shared({"tried": 0, "steady": 0, "written": 0, "aside": 0, "second": 0, "given": 0}), engine.journal
+        self.budget = Budget(engine, deadline=self.start + seconds, clock=lambda: time.time(), phases=(*TIMED_WORK, "groups", "wake", "search", "prove", "restart", "polish", "shake", "measure"))
         self.journal.on.update({f.__name__: f for f in (self.plan, self.take, self.add, self.settle, self.note, self.comb_of, self.paid_for, self.fail)})
         self.lock, self.tell = self.journal.lock, self.journal.tell
         self.calls = [n for n in self.s.calls if n not in self.s.outside and not self.s.calls[n].get("auto") and n not in self.s.build]
         self.rates, self.often = self.s.rates, [t for t, apart in self.s.triggers.items() if not apart]
         self.paid = {n for n in self.calls if {*self.s.triggers} & set(self.s.calls[n]["trigger"])}
-        self.rare = {n: apart for n in self.paid if (apart := self.s.apart(n))}
+        self.rare = loop_rare(self.s)
         self.free = [[{"c": n, "a": {a["name"]: a["hi"] for a in self.s.calls[n]["args"] if a["kind"] == "int"}, "n": 1}] for n in self.calls if not any(a["kind"] == "id" for a in self.s.calls[n]["args"])]
 
     def drawn(self, what):
@@ -511,35 +364,20 @@ class Loops:
         self.failed.add(x)
 
     def late(self, share):
-        return time.time() - self.start > share * self.seconds
+        return self.budget.clock() - self.start > share * self.seconds
 
-    def until(self, share):
-        self.e.until = self.start + share * self.seconds
+    def _left(self, share):
+        return max(0.0, self.start + share * self.seconds - self.budget.clock())
 
     def money(self):
-        return max(1, int(INSTRUCTIONS_PER_SECOND * (self.e.until - time.time()) / 2))
-
-    def span(self, steps):
-        calls = [l for s in steps if names(s) & {*self.rare} for l in leaves(s)]
-        return max((sum(count(l) for l in calls if n in names(l)) * apart for n, apart in self.rare.items()), default=0)
-
-    def load(self, ins, sent, waited, span):
-        return rates(ins, sent, waited, span, self.s.speed)
-
-    def payer(self, who, paid):
-        return next((p["payer"] for p in self.s.prices if p.get("payer") and paid.get(p["name"], 0) > 0), who) if who in self.often else who
-
-    def name(self, tail, a):
-        slow = max(set().union(*map(names, tail)) & {*self.rare}, key=lambda n: (self.rare[n], n), default=None)
-        who = min({*self.s.triggers} & set(self.s.calls[slow]["trigger"]), key=self.s.triggers.get) if slow else self.often[0]
-        return self.payer(who, {k: sum(v[len(v) // 2:]) for k, v in a["loop"]["paid"].items()}), max(a["loop"]["calls"], key=a["loop"]["calls"].get)
+        return max(1, int(INSTRUCTIONS_PER_SECOND * self.budget.remaining_s() / 2))
 
     def run(self, before, tails, rounds=FIRST_ROUNDS, cap=None, life=None):
         cap = int(cap or self.cap)
         tries = [{**fair([], t, rounds, "none", life), "max_ins": cap} for t in tails]
         a = self.e.ask({**(fair([], before, 1) if before else {"steps": []}), "digest": "none", "tries": tries}, cap)
         got = a.get("tries", []) if a else []
-        paid = [sum(v) for v in columns(a["loop"])[1:]] if got and before else [0] * (2 + len(self.s.prices))
+        paid = [sum(v) for v in loop_columns(a["loop"])[1:]] if got and before else [0] * (2 + len(self.s.prices))
         return [{**x, "setup": a["setup"], "paid": paid} if x.get("ok") and not x.get("stopped") else None for x in got] or [None] * len(tails)
 
     def room(self, x):
@@ -547,20 +385,20 @@ class Loops:
 
     def ending(self, tail, a):
         n, long = len(a["loop"]["ins"]), scaled(LONG_LOOP_ROUNDS, tail)
-        return min([long, *(n + rest * (n // 4) / -fall for fall, rest in drifts(a["loop"]["meters"][n // 2:]) if fall < 0)])
+        return min([long, *(n + rest * (n // 4) / -fall for fall, rest in loop_drifts(a["loop"]["meters"][n // 2:]) if fall < 0)])
 
     def valued(self, before, tail, a):
-        now, n = left(a, len(a["loop"]["ins"]) // 2), self.ending(tail, a)
+        now, n = loop_left(a, len(a["loop"]["ins"]) // 2), self.ending(tail, a)
         if not now or n >= scaled(LONG_LOOP_ROUNDS, tail):
-            return self.load(*now, self.span(tail)) if now else (0, 0)
-        return self.load(n * now[0], *(n * x + p for x, p in zip(now[1:], a["paid"])), n * self.span(tail) + self.span(before))
+            return loop_rates(*now, loop_span(self.s, tail), self.s.speed) if now else (0, 0)
+        return loop_rates(n * now[0], *(n * x + p for x, p in zip(now[1:], a["paid"])), n * loop_span(self.s, tail) + loop_span(self.s, before), self.s.speed)
 
     def rated(self, before, tail, origin, answers, parent=None):
         found, runs = [], [a for a in answers if a and a["loop"]["calls"]]
         self.journal.read()
         values = tuple(map(max, zip(*(self.valued(before, tail, a) for a in runs)))) or (0, 0)
         for rate, v in enumerate(values) if min(values) else ():
-            x = Loop(before, tail, (*self.name(tail, runs[0]), rate, origin), values, runs[0])
+            x = Loop(before, tail, (*loop_key(self.s, tail, runs[0]), rate, origin), values, runs[0])
             x.top = max(v, parent.top) if parent and parent.key == x.key else v
             have = self.pool.get(x.key, [])
             known = any(alike(h.value, v) and h.length <= x.length and h.weight <= x.weight for h in have)
@@ -610,7 +448,7 @@ class Loops:
         return before, one, steps[expensive_call["max_step"]]
 
     def seeds(self, before, one, whole):
-        parts, tails = [l for s in before for l in leaves(s)] + [one], []
+        parts, tails = [l for s in before for l in wrapped_leaves(s)] + [one], []
         refill = [l for l in parts[:-1] if names(l) & self.paid]
         for a in self.s.calls[one["c"]]["args"]:
             v = one["a"].get(a["name"], a.get("lo"))
@@ -620,8 +458,8 @@ class Loops:
                 undo, cheap = self.swapped(one, call), [self.swapped(x, call) for x in some]
                 tails += [[undo, *some, one]] if undo else []
                 tails += [[one, *cheap]] if all(cheap) else []
-        some = [[one], [*leaves(whole)][-1:] + refill, *(parts[-2 ** k:] for k in range(1, len(parts).bit_length() + 1))]
-        groups = [i for i, s in enumerate(before) if len([*leaves(s)]) > 1]
+        some = [[one], [*wrapped_leaves(whole)][-1:] + refill, *(parts[-2 ** k:] for k in range(1, len(parts).bit_length() + 1))]
+        groups = [i for i, s in enumerate(before) if len([*wrapped_leaves(s)]) > 1]
         some += [[*before[-2 ** k:], one] for k in range(max(0, len(before) - 1).bit_length() + 1) if any(i >= len(before) - 2 ** k for i in groups)]
         tails += some + [moved(self.s, t, k, self.s.top[k] // (2 * LOOP_ROUNDS)) for t in some for k in self.kinds(parts)]
         return [(before, tails[i:i + TAILS_PER_RUN]) for i in range(0, len(tails), TAILS_PER_RUN)]
@@ -656,7 +494,7 @@ class Loops:
                 v["k"] = (v.get("k", []) + [0] * len(path))[: len(path)] + [v.pop("e", 0)]
             new[a["name"]] = v
         out = copied(step)
-        last = leaf(out)
+        last = last_call(out)
         last.update(c=call, a=new)
         if inner:
             last["s"] = [{"c": last.pop("c"), "a": last.pop("a"), "n": inner}]
@@ -678,7 +516,7 @@ class Loops:
             for args in self.options(call):
                 new = self.swapped(step, call, given=given)
                 if new:
-                    leaf(new)["a"].update(args)
+                    last_call(new)["a"].update(args)
                     yield new
 
     def number(self, r, n, hi=None):
@@ -709,13 +547,13 @@ class Loops:
         return r.choice(r.choice([w for w in (ways, more, self.brought(r, before, tail, call)) if w] or [[None]]))
 
     def brought(self, r, before, tail, calls):
-        made = [l for s in before for l in leaves(s) if names(l) & set(self.s.build)]
+        made = [l for s in before for l in wrapped_leaves(s) if names(l) & set(self.s.build)]
         given = {k: self.object(r, before + tail, k)[1] or 0 for k in self.s.top if k not in self.s.owned}
         calls = [n for n in calls if takes(self.s.calls[n]) & self.s.owned]
         return [(before + [new], tail) for step in r.sample(made, min(FEW_CHOICES, len(made))) for new in self.others(step, calls, given)]
 
     def object(self, r, steps, kind=None):
-        used = [(a["of"], v.get("b", 0)) for _, a, v in objects(self.s, steps) if kind in (None, a["of"])]
+        used = [(a["of"], v.get("b", 0)) for _, a, v in object_refs(self.s, steps) if kind in (None, a["of"])]
         return r.choice(used) if used else (None, None)
 
     def multiply(self, r, before, tail):
@@ -751,9 +589,11 @@ class Loops:
         elif a["kind"] == "list" and a.get("options"):
             at["a"][a["name"]] = [r.randrange(len(a["options"]))]
         elif is_object(a) or a["kind"] == "list":
-            v = spread(at["a"].get(a["name"], a.get("lo", 0) if a["kind"] == "id" else []))
+            lo = a.get("lo", 0)
+            v = spread(at["a"].get(a["name"], lo if a["kind"] == "id" else []))
             if v is None:
                 return None
+            v["b"] = max(lo, v.get("b", lo))
             if a["kind"] == "list" and r.random() < 0.5:
                 v["n"] = min(a["max_len"], self.number(r, v.get("n", 1), a["max_len"]))
             elif r.random() < 0.5:
@@ -762,7 +602,7 @@ class Loops:
                 at["n"] = max(at.get("n", 1), self.number(r, at.get("n", 1), a["hi"]))
             else:
                 same = [b for k, b in (self.object(r, before + tail) for _ in range(3)) if k == a["of"]]
-                v["b"] = max(0, r.choice([v.get("b", 0) + 1, v.get("b", 0) - 1, r.randint(0, a["hi"]), *same]))
+                v["b"] = min(a["hi"], max(lo, r.choice([v.get("b", lo) + 1, v.get("b", lo) - 1, r.randint(lo, a["hi"]), *same])))
             at["a"][a["name"]] = v
         else:
             lo, hi = bounds(a)
@@ -776,7 +616,7 @@ class Loops:
         return self.free + [[json.loads(s)] for s in dict.fromkeys(json.dumps(once(s)) for s in made if s)]
 
     def shifts(self, steps, rounds):
-        far = {k: self.s.top[k] + 1 + rounds * max((v.get("r", 0) for _, a, v in objects(self.s, steps) if a["of"] == k), default=0) for k in self.kinds(steps)}
+        far = {k: self.s.top[k] + 1 + rounds * max((v.get("r", 0) for _, a, v in object_refs(self.s, steps) if a["of"] == k), default=0) for k in self.kinds(steps)}
         return [{k: far[k] for k in some} for n in range(len(far) + 1) for some in itertools.combinations(far, n)]
 
     def wind(self, origin, x, life):
@@ -805,11 +645,11 @@ class Loops:
 
     def again(self, body, j, call):
         one = body[j]
-        shared = list(self.others(one, [call])) if len(one.get("s", ())) < 2 and self.s.objects[leaf(one)["c"]] else []
+        shared = list(self.others(one, [call])) if len(one.get("s", ())) < 2 and self.s.objects[last_call(one)["c"]] else []
         copies = [copied(one)]
-        for args in self.options(leaf(one)["c"]) if len(one.get("s", ())) < 2 else ():
+        for args in self.options(last_call(one)["c"]) if len(one.get("s", ())) < 2 else ():
             other = copied(one)
-            leaf(other)["a"].update(args)
+            last_call(other)["a"].update(args)
             copies += [other] if other != copies[0] and other not in copies else []
         for new in shared or self.variants(call):
             yield [*body[:j], new, *body[j:]]
@@ -876,7 +716,7 @@ class Loops:
         random.Random(f"{x.id}/{path}/{j}").shuffle(ways)
         ways, end = ways[:max(size * FEW_CHOICES, int(COMB_RUNS * self.cap / max(1, x.weight)))], time.time() + COMB_SLICE_S
         for i in range(at, len(ways), size):
-            if self.late(SEARCH_END):
+            if self.late(SEARCH_END) or self.budget.exhausted():
                 return
             if i > at and time.time() > end:
                 return self.soon((turns + 1) * price, origin, "comb", (x, part, path, j, price, i, turns + 1), (*x.key[:3], *sorted(x.calls)))
@@ -885,6 +725,8 @@ class Loops:
                 self.judge(origin, x.before, some, x)
             else:
                 for new in some:
+                    if self.late(SEARCH_END) or self.budget.exhausted():
+                        return
                     self.judge(origin, new, [x.tail], x)
 
     def combed(self, x):
@@ -966,10 +808,10 @@ class Loops:
             if "s" in step and len(step["s"]) > 1:
                 body = [x for x in (put(s, way) for s in step["s"]) if x]
                 return {**step, "s": body} if body else None
-            to = way[leaf(step)["c"]]
+            to = way[last_call(step)["c"]]
             out = to and (copied(step) if to[1] is None else self.swapped(step, to[0], source))
             if out:
-                leaf(out).update(c=to[0], a={**leaf(out)["a"], **(to[1] or {})})
+                last_call(out).update(c=to[0], a={**last_call(out)["a"], **(to[1] or {})})
             return out
 
         def translated(steps, way):
@@ -984,7 +826,7 @@ class Loops:
         jobs = [l[i:i + 8 * TAILS_PER_RUN] for l in (list(g.values()) for g in groups.values()) for i in range(0, len(l), 8 * TAILS_PER_RUN)]
         found = [(self.valued(*t[:2], a)[0], *t[1:], a) for job in jobs for t, a in zip(job, self.run(job[0][0], [t[1] for t in job])) if a and a["loop"]["calls"]]
         for _, b, way, a in sorted((f for f in found if f[0] >= LEAST_RATE), key=lambda f: -f[0]):
-            best = kept.setdefault(self.name(b, a), [])
+            best = kept.setdefault(loop_key(self.s, b, a), [])
             best += [(translated(before, way), translated(tail, way))] if len(best) < 2 * LOOPS_KEPT else []
         for j, new in enumerate(x for l in kept.values() for x in l):
             self.soon(0, (*origin, j), "known", new)
@@ -1011,7 +853,7 @@ class Loops:
         return [[*([{"n": times, "s": some}] if times > 1 else some), {**step, "n": again}]] if fits else []
 
     def cycles(self, origin, before, one):
-        call = leaf(one)["c"]
+        call = last_call(one)["c"]
         if self.late(SEARCH_END):
             return
         have = any(call in names(step) for l in self.pool.values() for x in l[:1] for step in x.tail)
@@ -1029,7 +871,7 @@ class Loops:
 
     def work(self, process):
         r = self.drawn(process)
-        while not self.late(SEARCH_END):
+        while not self.late(SEARCH_END) and not self.budget.exhausted():
             job = None
             self.journal.read()
             with self.lock:
@@ -1046,15 +888,17 @@ class Loops:
                     self.tell("take", kind, ahead)
             begun = time.time()
             if job:
-                getattr(self, job[2])(job[1], *self.journal.get(job[3]))
-                if kind is not None:
-                    self.sums.add("aside", time.time() - begun)
-                    self.tell("paid_for", how, kind, time.time() - begun)
+                slot = "comb" if kind is not None else job[2] if ahead else "late"
+                with self.budget.account(slot):
+                    getattr(self, job[2])(job[1], *self.journal.get(job[3]))
+                    if kind is not None:
+                        self.sums.add("aside", time.time() - begun)
+                        self.tell("paid_for", how, kind, time.time() - begun)
             elif pool:
-                self.climb(r, pool)
+                with self.budget.account("climb"):
+                    self.climb(r, pool)
             else:
                 time.sleep(0.05)
-            self.sums.add("comb" if kind is not None else job[2] if job and ahead else "late" if job else "climb", time.time() - begun)
             self.sums.add("given", (time.time() - begun) * bool(job and ahead))
 
     def ahead(self, spent):
@@ -1071,7 +915,7 @@ class Loops:
                 got = self.change(r, *got)
             if got and got[0] == x.before:
                 tails.append(got[1])
-            elif got and i < TAILS_PER_RUN and not self.late(SEARCH_END):
+            elif got and i < TAILS_PER_RUN and not self.late(SEARCH_END) and not self.budget.exhausted():
                 self.judge(x.key[3], got[0], [got[1]], x)
         self.judge(x.key[3], x.before, tails, x)
 
@@ -1081,7 +925,7 @@ class Loops:
 
     def like(self, x, before, tail, a):
         values = self.valued(before, tail, a) if a else (0, 0)
-        return Loop(before, tail, (*self.name(tail, a), *x.key[2:]), values, a) if min(values) and a["loop"]["calls"] else None
+        return Loop(before, tail, (*loop_key(self.s, tail, a), *x.key[2:]), values, a) if min(values) and a["loop"]["calls"] else None
 
     def sizes(self, x):
         sizes = counts(x.before + x.tail)[:6]
@@ -1112,7 +956,7 @@ class Loops:
         at, end = 0, time.time() + SHRINK_TIME_SHARE * self.seconds
         while True:
             for at, way in itertools.chain(itertools.islice(enumerate(ways(*steps)), at, None), itertools.islice(enumerate(ways(*steps)), at)):
-                if time.time() > end:
+                if time.time() > end or self.budget.exhausted():
                     return steps
                 if good(*way):
                     steps = way
@@ -1142,14 +986,14 @@ class Loops:
         return (*key[:2], key[2] if rate is None else rate, *[True] * (key[3][0] == self.first))
 
     def measured(self, x, l, paid):
-        n, each, first, end, out = len(l["ins"]), self.span(x.tail), self.span(x.before), settled(l, x.long), []
-        whole = list(zip(*(itertools.accumulate(v, initial=s) for v, s in zip(columns(l), (0, *paid[:2], *(0 if p.get("assumed") else v for p, v in zip(self.s.prices, paid[2:])))))))
-        ways = [(None, self.load(*end[:3], each), end)] if end else []
-        ways += [(i, self.load(*whole[i][:3], i * each + first), [v / i for v in whole[i]]) for i in range(min(n, x.many(LOOP_ROUNDS)), n + 1)]
+        n, each, first, end, out = len(l["ins"]), loop_span(self.s, x.tail), loop_span(self.s, x.before), loop_settled(l, x.long), []
+        whole = list(zip(*(itertools.accumulate(v, initial=s) for v, s in zip(loop_columns(l), (0, *paid[:2], *(0 if p.get("assumed") else v for p, v in zip(self.s.prices, paid[2:])))))))
+        ways = [(None, loop_rates(*end[:3], each, self.s.speed), end)] if end else []
+        ways += [(i, loop_rates(*whole[i][:3], i * each + first, self.s.speed), [v / i for v in whole[i]]) for i in range(min(n, x.many(LOOP_ROUNDS)), n + 1)]
         for rate in range(len(self.rates)):
             high = EQUAL_RATE_SHARE * max(values[rate] for i, values, _ in ways if i)
             top = ways[:bool(end)] + [[w for w in ways if w[0] and w[1][rate] >= high][-1]]
-            out.append([{**dict(zip(self.rates, values)), "ins": round(ins), self.s.sent: round(sent), **{p["name"]: round(v, 2) for p, v in zip(self.s.prices, beside)}, "wait_s": round(waited / MICROSECONDS_PER_SECOND, 1), "period": period(l), "rounds": n, "lasts": i}
+            out.append([{**dict(zip(self.rates, values)), "ins": round(ins), self.s.sent: round(sent), **{p["name"]: round(v, 2) for p, v in zip(self.s.prices, beside)}, "wait_s": round(waited / MICROSECONDS_PER_SECOND, 1), "period": loop_period(l), "rounds": n, "lasts": i}
                         for i, values, (ins, sent, waited, *beside) in sorted(top, key=lambda w: -w[1][rate] * (SAME_RATE_SHARE if w[0] else 1))])
         return out, n >= x.long or end and n >= x.many(8 * LOOP_ROUNDS)
 
@@ -1172,7 +1016,7 @@ class Loops:
             if min(l["sent"]) <= 0:
                 return None
             found, clear = self.measured(x, l, x.paid)
-            now = self.load(*(sum(l[k][seen // 2:]) for k in LOOP_TOTALS), (seen - seen // 2) * self.span(x.tail))
+            now = loop_rates(*(sum(l[k][seen // 2:]) for k in LOOP_TOTALS), (seen - seen // 2) * loop_span(self.s, x.tail), self.s.speed)
             most = [max(v, rows[0][name]) for v, name, rows in zip(now, self.rates, found)]
             if most[0] < LEAST_RATE or all(v < low for v, low in zip(most, least)):
                 return None
@@ -1181,7 +1025,7 @@ class Loops:
             ends, enough = all(v < STEADY_SHARE * max(row[name] for row in rows) for v, name, rows in zip(now, self.rates, found)), x.many(8 * LOOP_ROUNDS)
             if clear or a.get("stopped") or ends and n >= enough:
                 return found
-            n = enough if (ends or period(l)) and n < enough else x.long
+            n = enough if (ends or loop_period(l)) and n < enough else x.long
 
     def checked(self, x, pace):
         def run(tail, seed):
@@ -1207,7 +1051,7 @@ class Loops:
         def held(row, i, name):
             again, ins = [self.measured(x, l, [0] * len(x.paid))[0][i][0] for l in runs[row["pass_s"]]], runs[row["pass_s"]][0]["calls"]
             low = min([row, *again], key=lambda row: row[name])
-            return {"list": name, "who": self.payer(x.key[0], low), "call": x.key[1], **row, **{k: low[k] for k in (*self.rates, "ins", self.s.sent, *(p["name"] for p in self.s.prices), "wait_s")}, "seeds": [round(r[name]) for r in again], f"setup_{self.s.sent}": x.paid[0], **{f"setup_{p['name']}": v for p, v in zip(self.s.prices, x.paid[2:]) if not p.get("assumed")}, **({"settings": l} if (l := settings(self.s, [*x.before, *x.tail])) else {}), **self.source(x), **self.turned(x, low, runs[row["pass_s"]][0]),
+            return {"list": name, "who": loop_payer(self.s, x.key[0], low), "call": x.key[1], **row, **{k: low[k] for k in (*self.rates, "ins", self.s.sent, *(p["name"] for p in self.s.prices), "wait_s")}, "seeds": [round(r[name]) for r in again], f"setup_{self.s.sent}": x.paid[0], **{f"setup_{p['name']}": v for p, v in zip(self.s.prices, x.paid[2:]) if not p.get("assumed")}, **({"settings": l} if (l := settings(self.s, [*x.before, *x.tail])) else {}), **self.source(x), **self.turned(x, low, runs[row["pass_s"]][0]),
                     "share": {n: round(v / sum(ins.values()), 2) for n, v in ins.items() if v >= 0.01 * sum(ins.values())}, "paces": [found[i][0] for found in paces], "program": looped(x.before, x.tail, x.many(LOOP_ROUNDS))}
         rows = [[held(row, i, name) for row in rows if all(runs[row["pass_s"]])] for i, name in enumerate(self.rates)]
         rows = [chosen([row for row in some if row[self.rates[0]] >= LEAST_RATE], self.rates[i], self.rates[1 - i]) for i, some in enumerate(rows)]
@@ -1219,7 +1063,7 @@ class Loops:
             return {}
         each = {p["name"]: sum(l["paid"][p["name"]][half:]) / (len(l["ins"]) - half) for p in more}
         ins = row["ins"] + sum(each[p["name"]] * p["ins"] for p in more)
-        return {"turns": {**{n: round(v, 2) for n, v in each.items()}, "what": ", ".join(p["what"] for p in more), "ins": round(ins), **dict(zip(self.rates, self.load(ins, row[self.s.sent], row["wait_s"] * MICROSECONDS_PER_SECOND, self.span(x.tail))))}}
+        return {"turns": {**{n: round(v, 2) for n, v in each.items()}, "what": ", ".join(p["what"] for p in more), "ins": round(ins), **dict(zip(self.rates, loop_rates(ins, row[self.s.sent], row["wait_s"] * MICROSECONDS_PER_SECOND, loop_span(self.s, x.tail), self.s.speed)))}}
 
     def best(self, key):
         have = [self.done.get(self.listed(key, i)) for i in range(len(self.rates))]
@@ -1255,7 +1099,7 @@ class Loops:
         with self.lock:
             self.journal.read()
             for i, name in enumerate(self.rates) if x.rows else ():
-                key = self.payer(x.key[0], x.rows[i]), *x.key[1:]
+                key = loop_payer(self.s, x.key[0], x.rows[i]), *x.key[1:]
                 value, low, have = worth(x.rows[i], name), self.best(key)[i], self.done.get(self.listed(key, i))
                 if not have or EQUAL_RATE_SHARE ** 2 * value > low or value >= low and x.weight < have.weight:
                     good.append(i)
@@ -1288,7 +1132,7 @@ class Loops:
             if a.get("odd") or not a.get("ok") or a.get("stopped"):
                 return 0 if a.get("odd") else None
             ins, sent, waited = (a["loop"][k][part] for k in LOOP_TOTALS)
-            return self.load(sum(ins), sum(sent), sum(waited), len(ins) * self.span(x.tail))[x.key[2]]
+            return loop_rates(sum(ins), sum(sent), sum(waited), len(ins) * loop_span(self.s, x.tail), self.s.speed)[x.key[2]]
         def off(b):
             return sum(round(abs(v - w) / max(v, w, 1), 1) for v, w in zip(a["loop"]["meters"][0], b["loop"]["meters"][0])) if life else 0
         got = a and a.get("tries") or [{}] * len(ways)
@@ -1314,15 +1158,15 @@ class Loops:
     def average(self, x, row, way):
         n = x.many(LOOP_ROUNDS)
         a, = self.run(x.before, [wound(self.s, x.tail, n, *way, True)], cap=self.money(), life=row["pass_s"])
-        outer = a and left(a, 1)
+        outer = a and loop_left(a, 1)
         if not outer:
             return {}
         each = [min(row["ins"], outer[0] / n), row[self.s.sent], row["wait_s"] * MICROSECONDS_PER_SECOND]
         *rest, gone = [max(0, whole - n * v) for whole, v in zip(outer, each)]
         span = max((self.rare[c] for s in way[0] for c in names(s) & {*self.rare}), default=gone / MICROSECONDS_PER_SECOND)
-        n = max(1, min(int((span - seconds(*rest, 0, self.s.speed)) / seconds(*each, self.s.speed)), row["lasts"] or math.inf))
+        n = max(1, min(int((span - loop_seconds(*rest, 0, self.s.speed)) / loop_seconds(*each, self.s.speed)), row["lasts"] or math.inf))
         whole = [v + n * w for v, w in zip((*rest, 0), each)]
-        return {"inner": {"rounds": n, "ins": round(each[0]), self.s.sent: round(each[1])}, "ins": round(whole[0]), self.s.sent: round(whole[1]), "span_s": round(span), **dict(zip(self.rates, self.load(*whole, self.span(way[0]) + n * self.span(x.tail))))}
+        return {"inner": {"rounds": n, "ins": round(each[0]), self.s.sent: round(each[1])}, "ins": round(whole[0]), self.s.sent: round(whole[1]), "span_s": round(span), **dict(zip(self.rates, loop_rates(*whole, loop_span(self.s, way[0]) + n * loop_span(self.s, x.tail), self.s.speed)))}
 
     def shake(self, key):
         x = self.done[key].on(key[2])
@@ -1388,88 +1232,136 @@ class Loops:
         self.judge(origin, before, [tail], cap=KNOWN_LOOP_CAP_FACTOR * self.cap)
         self.soon(LAST_PRIORITY, origin, "known", (before, tail))
 
-    def found(self, path, forms):
-        self.e.map(lambda t: self.judge((self.first + 1, t[0]), [], [t[1] + self.s.finish]), enumerate(forms))
-
     def groups(self):
         self.first = 0
-        self.until(GROUPS_END)
+        waker = wake.Waker(self.e, self.budget)
+        emitted = []
+
+        def found(path, forms):
+            emitted.extend(forms)
+
         if self.s.finish:
-            parts.Parts(self.e, self.s).groups(self.cap / (2 * FIRST_ROUNDS), GROUPS_TIME_SHARE * self.seconds, self.found, self.seed)
+            total = min(GROUPS_END * self.seconds, self._left(GROUPS_END))
+            with self.budget.phase("groups", seconds=total, workers=self.width):
+                inner = (1 - MIX_JUDGE_SHARE) * total
+                with self.budget.phase("", seconds=inner):
+                    parts.Parts(self.e, self.budget, waker).groups(self.cap / (2 * FIRST_ROUNDS), min(GROUPS_TIME_SHARE * self.seconds, inner), found, self.seed)
+                if emitted:
+                    unique = wake.unlike(emitted)
+                    self.e.map(lambda t: self.judge((self.first + 1, t[0]), [], [finished(self.s, waker.with_makers(t[1]))]), enumerate(unique))
         else:
             self.e.log("groups: no call ends a program here, nothing was tried")
-        self.seconds -= time.time() - self.start
-        self.start = time.time()
+        now = self.budget.clock()
+        self.seconds = max(0.0, self.seconds - (now - self.start))
+        self.start = now
         return self.search_on() if self.pool else self.results()
 
-    def mix(self, programs):
-        self.until(MIX_END)
-        begun = time.time()
-        parts.Parts(self.e, self.s).search([flat(p) for p in programs], self.cap / (2 * FIRST_ROUNDS), MIX_TIME_SHARE * self.seconds, self.found)
-        self.sums["mix"] = (time.time() - begun) * self.width
+    def mix(self, programs, waker, woken=()):
+        emitted = []
+        def found(path, forms):
+            emitted.extend(forms)
+        total = min(MIX_TIME_SHARE * self.seconds, self._left(MIX_END))
+        with self.budget.phase("mix", seconds=total, workers=self.width):
+            with self.budget.phase("", seconds=(1 - MIX_JUDGE_SHARE) * total):
+                parts.Parts(self.e, self.budget, waker).search([flat(p) for p in programs], self.cap / (2 * FIRST_ROUNDS), found, woken=woken)
+            if emitted:
+                unique = wake.unlike(emitted)
+                self.e.map(lambda t: self.judge((self.first + 1, t[0]), [], [finished(self.s, waker.with_makers(t[1]))]), enumerate(unique))
 
-    def search(self, programs, loops=(), inner=(), hand=(), saved=((), ()), others=()):
+    def search(self, programs, loops=(), inner=(), hand=(), saved=((), ()), others=(), woken=()):
         self.hand, self.first = set(hand), len(programs) + len(loops) + 1
         self.todo = [(10 * share, (origin, share), "unfold", self.journal.put((p, share))) for origin, p in enumerate(programs) for share in UNFOLD_CAP_SHARES]
         for i, p in enumerate(loops):
             used, at = set().union(*map(names, p["steps"])), p["loop"]["from"]
-            parts = p["steps"][:at], p["steps"][at:]
+            halves = p["steps"][:at], p["steps"][at:]
             own = used <= set(self.s.calls)
-            job = parts if own else (*parts, next(s for s in inner if used <= set(s.calls)))
+            job = halves if own else (*halves, next(s for s in inner if used <= set(s.calls)))
             self.todo.append((0, (len(programs) + i, 0), "known" if own else "carry", self.journal.put(job)))
         self.todo.append((LAST_PRIORITY, (len(programs) + len(loops), 0), "dense", self.journal.put((programs,))))
         for p in saved[1]:
             at = p["loop"]["from"]
             self.todo.append((-1, (self.first, 0), "saved", self.journal.put((p["steps"][:at], p["steps"][at:]))))
         self.todo += [(LAST_PRIORITY - 1, (self.first, 0), "unfold", self.journal.put((p, share))) for p in saved[0] for share in UNFOLD_CAP_SHARES]
+        all_progs = [*(p for p, _ in programs), *(p["steps"] for p in loops), *(p for p, _ in saved[0]), *(p["steps"] for p in saved[1]), *others]
+        covered = {caller(target) for _, target in programs}
+        awake = {caller(target) for p, target in programs if sum(z.get("c") not in self.s.build for z in flat(p)) == 1}
+        waker = wake.Waker(self.e, self.budget)
+        fresh_woken = []
+        if self.s.finish or not (programs or woken):
+            with self.budget.phase("wake", seconds=min(WAKE_TIME_SHARE * self.seconds, self._left(MIX_END))):
+                fresh_woken = waker.run([flat(p) for p in all_progs], known=woken, covered=covered, awake=awake)
+        all_woken = [*woken, *fresh_woken]
+        for i, w in enumerate(fresh_woken):
+            steps = finished(self.s, w["program"]["steps"])
+            target = self.s.finish[0]["c"] if self.s.finish else w["call"]
+            for share in UNFOLD_CAP_SHARES:
+                self.todo.append((10 * share, (self.first + 2 + i, share), "unfold", self.journal.put(((steps, target), share))))
         self.todo, self.rest = [job for job in self.todo if job[0] < LAST_PRIORITY], [job for job in self.todo if job[0] >= LAST_PRIORITY]
         heapq.heapify(self.todo)
         heapq.heapify(self.rest)
         if self.s.finish:
-            self.mix([*(p for p, _ in programs), *(p["steps"] for p in loops), *(p for p, _ in saved[0]), *(p["steps"] for p in saved[1]), *others])
+            self.mix(all_progs, waker, woken=all_woken)
         return self.search_on()
 
     def search_on(self):
-        self.until(SEARCH_END)
-        self.e.map(self.work, range(self.e.jobs))
+        with self.budget.phase("search", seconds=self._left(SEARCH_END)):
+            self.e.map(self.work, range(self.e.jobs))
         queue, seen = [], set()
         for key, found in self.ranked().items():
             near = sorted(found, key=lambda x: (0, x.weight) if x.value >= EQUAL_RATE_SHARE * found[0].value else (1, -x.value))
             queue += [(i, key[2], -x.value, x) for i, x in enumerate(near)]
         queue = [x for *_, x in sorted(queue, key=lambda t: t[:3]) if (text := json.dumps([x.before, x.tail, self.listed(x.key)[3:]])) not in seen and not seen.add(text)]
-        self.until(PROVE_END)
-        ends = [(x, lives) for x, (_, lives) in zip(queue, self.e.map(self.tested, queue, len(CONFIRM_SEEDS))) if lives]
-        self.until(RESTART_END)
-        self.e.map(lambda t: self.restarted(*t), ends, len(CONFIRM_SEEDS))
+        ends = []
+        if queue:
+            with self.budget.phase("prove", seconds=self._left(PROVE_END)):
+                ends = [(x, lives) for x, (_, lives) in zip(queue, self.e.map(self.tested, queue, len(CONFIRM_SEEDS))) if lives]
+        if ends:
+            with self.budget.phase("restart", seconds=self._left(RESTART_END)):
+                self.e.map(lambda t: self.restarted(*t), ends, len(CONFIRM_SEEDS))
         self.lost = [f"{r['who']} {r['call']} {r[self.rates[0]]:,.0f}" for r in self.unconfirmed() if r["list"] == self.rates[0]]
-        self.until(POLISH_END)
-        self.e.map(self.polish, sorted(self.done, key=lambda key: self.done[key].key[3][0] == self.first))
-        self.until(SHAKE_END)
-        self.e.map(self.shake, self.done)
-        self.until(1)
-        best = sorted(self.done, key=lambda key: (key[2], -self.done[key].rows[key[2]][self.rates[key[2]]]))
-        for key, m in zip(best, measure.measured(self.e, [(key[1], self.done[key].rows[key[2]]["program"], self.money()) for key in best], math.inf) if self.timed else ()):
-            self.tell("note", key, {"measured": m} if m else {})
+        if self.done:
+            with self.budget.phase("polish", seconds=self._left(POLISH_END)):
+                self.e.map(self.polish, sorted(self.done, key=lambda key: self.done[key].key[3][0] == self.first))
+            with self.budget.phase("shake", seconds=self._left(SHAKE_END)):
+                self.e.map(self.shake, self.done)
+            if self.timed:
+                with self.budget.phase("measure", seconds=self._left(1)):
+                    best = sorted(self.done, key=lambda key: (key[2], -self.done[key].rows[key[2]][self.rates[key[2]]]))
+                    for key, m in zip(best, measure.measured(self.e, [(key[1], self.done[key].rows[key[2]]["program"], self.money()) for key in best], math.inf)):
+                        self.tell("note", key, {"measured": m} if m else {})
         self.open, self.pool = self.unconfirmed(), {}
         self.write()
         return self.results()
 
 
-def from_memory(paths):
-    lines = [json.loads(line) for path in paths for line in Path(path).read_text().splitlines()]
-    finds = [{"target": d["target"], "claim": instructions(d), "program": d["program"]} for d in sorted((d for d in lines if d["what"] == "find"), key=lambda d: -d["n"])]
-    return {"results": finds, "seed": 0}, [d for d in lines if d["what"] in ("loop", "open")]
-
-
 def given(files, schema, least):
-    found = {(json.dumps(r["program"]["steps"]), caller(r["target"][5:])): r["target"][5:] for f in files if isinstance(f, dict) for r in [*f["results"], *f.get("variants", ())] if r["claim"] >= least and caller(r["target"][5:]) not in schema.outside}
-    searched = {json.dumps(r["program"]["steps"]) for f in files if isinstance(f, dict) and "seed" in f for r in [*f["results"], *f.get("variants", ())]}
+    found = {(json.dumps(r["program"]["steps"]), caller(r["target"][5:])): r["target"][5:] for f in files if isinstance(f, dict) for r in [*f.get("results", ()), *f.get("variants", ())] if r["claim"] >= least and caller(r["target"][5:]) not in schema.outside}
+    for f in files:
+        if isinstance(f, dict):
+            for r in f.get("woken", ()):
+                steps = (r.get("program") or {}).get("steps")
+                if steps and r.get("call") in schema.calls and r["call"] not in schema.outside:
+                    target = schema.finish[0]["c"] if schema.finish else r["call"]
+                    found.setdefault((json.dumps(finished(schema, steps)), target), target)
+    searched = {json.dumps(r["program"]["steps"]) for f in files if isinstance(f, dict) and "seed" in f for r in [*f.get("results", ()), *f.get("variants", ())]}
+    searched |= {json.dumps(finished(schema, r["program"]["steps"])) for f in files if isinstance(f, dict) and "seed" in f for r in f.get("woken", ()) if (r.get("program") or {}).get("steps")}
     rows, loops, marks = sorted((r for f in files if isinstance(f, list) for r in f), key=lambda r: -r[schema.rates[0]]), {}, {}
     for r in rows:
         k = json.dumps(r["program"]["steps"])
         loops[k], marks[k] = r["program"], marks.get(k, True) and r.get("hand", False)
     hand = [i for i, by in enumerate([*(steps not in searched for steps, _ in found), *marks.values()]) if by]
     return [(json.loads(steps), target) for (steps, _), target in found.items()], list(loops.values()), hand
+
+
+def given_woken(files, schema):
+    out = []
+    for f in files:
+        if isinstance(f, dict):
+            for r in f.get("woken", ()):
+                steps = (r.get("program") or {}).get("steps")
+                if steps and r.get("call") in schema.calls and r["call"] not in schema.outside and set().union(*map(names, steps)) <= set(schema.calls):
+                    out.append(r)
+    return out
 
 
 def remembered(schema, saved, rows, given):
@@ -1520,19 +1412,22 @@ def main():
     a = ap.parse_args()
     e = Engine(Path(a.adapter) if a.adapter else place("out") / a.component, UNLIMITED_BUDGET, a.jobs)
     inner = [Schema(json.loads(f.read_text())) for f in sorted(e.folder.parent.glob("*/schema.json"))]
-    finds, known = from_memory(f for f in a.results if f.endswith(".jsonl"))
-    programs, loops, hand = given([finds, *(json.loads(Path(f).read_text()) for f in a.results if not f.endswith(".jsonl"))], e.schema, a.from_cost)
+    finds, known = take.read_memory_inputs(f for f in a.results if f.endswith(".jsonl"))
+    all_files = [finds, *(json.loads(Path(f).read_text()) for f in a.results if not f.endswith(".jsonl"))]
+    programs, loops, hand = given(all_files, e.schema, a.from_cost)
+    woken = given_woken(all_files, e.schema)
     before = json.loads(Path(a.out).read_text()) if a.out and Path(a.out).exists() and not a.forget else []
     saved = remembered(e.schema, [*(() if a.forget else (d for _, d in replay.load([a.component]))), *known], before, loops)
     try:
         e.check_seeds()
         l = Loops(e, a.cap, a.seconds, a.out, a.seed, a.given, not a.untimed)
         l.on = e.on
-        out = l.groups() if a.groups else l.search(programs, loops, inner, hand, saved, [] if a.forget else [d["program"]["steps"] for _, d in replay.load([]) if d["component"] != a.component])
+        out = l.groups() if a.groups else l.search(programs, loops, inner, hand, saved, [] if a.forget else [d["program"]["steps"] for _, d in replay.load([]) if d["component"] != a.component], woken=woken)
     finally:
         e.close()
     print(f"{len(programs)} programs, {len(loops)} known loops, {len(saved[0])} saved programs, {len(saved[1])} saved loops, {l.sums['tried']:.0f} loops, {l.sums['steady']:.0f} steady, seed {l.seed}, {time.time() - l.start:.0f}s, spent {e.spent:.3g}")
-    print("time of the processes in the search: " + ", ".join(f"{k} {l.sums[k]:.0f}s" for k in TIMED_WORK) + (f"; the jobs from the results ended after {l.sums['second']:.0f}s" if l.sums["second"] else f"; {len(l.todo)} JOBS FROM THE RESULTS WERE LEFT OVER, they had {l.sums['given']:.0f}s"))
+    print("time of the processes in the search: " + ", ".join(f"{k} {l.budget.proc_s(k):.0f}s" for k in TIMED_WORK) + (f"; the jobs from the results ended after {l.sums['second']:.0f}s" if l.sums["second"] else f"; {len(l.todo)} JOBS FROM THE RESULTS WERE LEFT OVER, they had {l.sums['given']:.0f}s"))
+    print(l.budget.summary())
     print(e.told())
     if l.lost:
         print(f"found but not confirmed in time, per {e.schema.one} (the next run with this file starts from them): " + ", ".join(l.lost))

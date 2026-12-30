@@ -19,7 +19,10 @@ sys.path.insert(0, str(ROOT / "search"))
 import engine
 import loops
 import measure
-from engine import Journal, count
+import parts
+import steps
+from engine import Journal, loop_seconds
+from steps import count
 
 OUTSIDE = {"sent": {"name": "bytes", "speed": 10**7}, "prices": [{"name": "visits", "assumed": True}, {"name": "tokens"}, {"name": "toll", "payer": "payer"}], "triggers": {"person": 0, "batch": 700}, "waits": [60, 3000, 86400]}
 NAMES = "visits", "tokens", "toll"
@@ -120,7 +123,7 @@ class Toy:
             ins = sent = given = 0
             calls = dict.fromkeys(calls, 0)
             for at, s in enumerate(program["steps"][first:], first):
-                for once in [{**s, "n": 1, "a" if "c" in s else "s": loops.bound(s, 0, i)["a"] if "c" in s else [loops.bound(b, 0, i, True) for b in s["s"]]} for i in range(s["n"])] if s.get("pass") else [s]:
+                for once in [{**s, "n": 1, "a" if "c" in s else "s": steps.bound(s, 0, i)["a"] if "c" in s else [steps.bound(b, 0, i, True) for b in s["s"]]} for i in range(s["n"])] if s.get("pass") else [s]:
                     for c, a in expand(once, turn):
                         i, b = self.call(held, c, a)
                         given += c == "Give"
@@ -223,7 +226,6 @@ class Formula:
 
 def fresh(engine, n=1, out=None):
     search = loops.Loops(engine, 4e9, 9, out)
-    search.until(1)
     before, tail = [{"c": "Look", "a": {"p": 1}, "n": 1}], [{"c": "Give", "a": {"t": {"r": 1, "k": [1]}, "p": 1}, "n": n}]
     return search, loops.Loop(before, tail, ("person", "Give", 0, (0,)), (500, 2.9e9), {"setup": 0, "paid": [0] * 5, "loop": {"ins": [5000] * 5}})
 
@@ -254,15 +256,15 @@ class LoopsTest(unittest.TestCase):
         step = {"n": 3, "s": [give({"k": [100, 1]}, 1, 4), {"n": 2, "s": [give({"b": 50, "k": [100, 10, 1]}, {"k": [0, 1, 1]}, 3)]}]}
         want = list(expand(step))
         for at in range(len(want)):
-            before, one = loops.split(step, at)
+            before, one = steps.split(step, at)
             self.assertEqual([c for s in before for c in expand(s)] + list(expand(one)), want[: at + 1])
 
     def test_flat_keeps_the_calls(self):
         give = lambda k: {"c": "Give", "a": {"t": {"b": 5, "k": k}, "p": {"k": [0, 1]}}, "n": 3}
-        steps = [{"n": 1, "s": [give([7, 1]), {"n": 2, "s": [give([9, 10, 1])]}]}, {"n": 4, "s": [{"n": 1, "s": [give([20, 9, 1])]}]}, {"n": 4, "s": [{**give([20, 9]), "n": 1}]}]
-        out = loops.flat(steps)
-        self.assertEqual([c for s in out for c in expand(s)], [c for s in steps for c in expand(s)])
-        self.assertTrue(all(s.get("n", 1) > 1 for step in out for s in loops.nodes(step) if "s" in s))
+        raw_steps = [{"n": 1, "s": [give([7, 1]), {"n": 2, "s": [give([9, 10, 1])]}]}, {"n": 4, "s": [{"n": 1, "s": [give([20, 9, 1])]}]}, {"n": 4, "s": [{**give([20, 9]), "n": 1}]}]
+        out = steps.flat(raw_steps)
+        self.assertEqual([c for s in out for c in expand(s)], [c for s in raw_steps for c in expand(s)])
+        self.assertTrue(all(s.get("n", 1) > 1 for step in out for s in steps.nodes(step) if "s" in s))
 
     def test_multiplied_turns_one_object_into_several(self):
         s = Schema({**RAW, "calls": RAW["calls"] + [{"name": "Set", "trigger": ["person"], "args": [{"name": "many", "kind": "list", "of": "unit", "lo": 0, "hi": 999, "max_len": 5}]}]})
@@ -277,7 +279,7 @@ class LoopsTest(unittest.TestCase):
     def test_later_moves_the_names_of_every_round(self):
         s = Schema(RAW)
         tail = [{"c": "Give", "a": {"t": {"b": 7, "r": 5}, "p": 1}, "n": 1}, {"c": "Leave", "a": {"p": {"b": 1, "r": 1, "m": 3}}, "n": 1}]
-        got = loops.later(s, tail)
+        got = steps.later(s, tail)
         self.assertEqual(got[0]["a"]["t"]["b"], 7 + 5 * (999 // 10))
         self.assertEqual(got[1], tail[1])
 
@@ -301,36 +303,36 @@ class LoopsTest(unittest.TestCase):
     def test_left_wants_paid_and_refilled(self):
         def answer(ins=[5] * 9, sent=2, odd=0):
             return {"odd": odd, "loop": {"ins": ins, "sent": [sent] * 9, "waited": [0] * 9}}
-        self.assertEqual(loops.left(answer(), 1), (5, 2, 0))
-        self.assertIsNone(loops.left(answer(sent=0), 1))
-        self.assertIsNone(loops.left(answer(odd=1), 1))
-        self.assertEqual(loops.left(answer([90, 90, 90, 90, 6, 6, 5, 6, 60]), 4), (5, 2, 0))
-        self.assertIsNone(loops.left(answer(list(range(90, 0, -10))), 1))
+        self.assertEqual(engine.loop_left(answer(), 1), (5, 2, 0))
+        self.assertIsNone(engine.loop_left(answer(sent=0), 1))
+        self.assertIsNone(engine.loop_left(answer(odd=1), 1))
+        self.assertEqual(engine.loop_left(answer([90, 90, 90, 90, 6, 6, 5, 6, 60]), 4), (5, 2, 0))
+        self.assertIsNone(engine.loop_left(answer(list(range(90, 0, -10))), 1))
 
     def test_rates_count_waits_rare_calls_the_line_and_the_work(self):
-        self.assertEqual(loops.rates(3e9, 1e7, 2e6, 0, 1e7), (300, 3e9 / 4))
-        self.assertEqual(loops.rates(3e9, 1e7, 0, 700, 1e7), (300, 3e9 / 700))
-        self.assertEqual(loops.rates(5, 0, 0, 0, 1e7), (0, 0))
+        self.assertEqual(engine.loop_rates(3e9, 1e7, 2e6, 0, 1e7), (300, 3e9 / 4))
+        self.assertEqual(engine.loop_rates(3e9, 1e7, 0, 700, 1e7), (300, 3e9 / 700))
+        self.assertEqual(engine.loop_rates(5, 0, 0, 0, 1e7), (0, 0))
 
     def test_settled_wants_the_same_state_or_many_rounds(self):
         l = {"ins": [90] + [10, 30] * 15, "sent": [4] * 31, "waited": [10 ** 6] * 31, "paid": {"visits": [1] * 31, "tokens": [2] * 31, "toll": [7] * 31}, "shape": ["x"] + ["a", "b"] * 15, "meters": [[1]] * 31}
-        self.assertEqual(loops.settled(l), [20, 4, 1e6, 1, 2, 7])
-        self.assertIsNone(loops.settled({**l, "ins": list(range(31, 0, -1))}))
+        self.assertEqual(engine.loop_settled(l), [20, 4, 1e6, 1, 2, 7])
+        self.assertIsNone(engine.loop_settled({**l, "ins": list(range(31, 0, -1))}))
         for n, size in ((60, 1), (60, 7), (240, 80), (3840, 1000), (3840, 1280)):
             at = loops.looks(n)
-            turns = {**{k: [1] * n for k in loops.LOOP_TOTALS}, "meters": [], "looks": at}
+            turns = {**{k: [1] * n for k in engine.LOOP_TOTALS}, "meters": [], "looks": at}
             self.assertLess(len(at), 6 * n ** 0.5)
-            self.assertEqual(loops.period({**turns, "shape": [0 if t < n // 5 else t % size for t in at]}), size)
-            self.assertEqual(loops.period({**turns, "shape": at}), 0)
-            self.assertEqual(loops.period({**turns, "ins": [1] * (n * 4 // 5), "shape": [t % 5 for t in at]}), 5)
+            self.assertEqual(engine.loop_period({**turns, "shape": [0 if t < n // 5 else t % size for t in at]}), size)
+            self.assertEqual(engine.loop_period({**turns, "shape": at}), 0)
+            self.assertEqual(engine.loop_period({**turns, "ins": [1] * (n * 4 // 5), "shape": [t % 5 for t in at]}), 5)
         never = {**l, "shape": list(range(31))}
-        self.assertIsNone(loops.settled(never))
-        long = {**{k: v[1:3] * loops.LONG_LOOP_ROUNDS for k, v in l.items() if k != "paid"}, "paid": {k: v[1:3] * loops.LONG_LOOP_ROUNDS for k, v in l["paid"].items()}, "shape": range(2 * loops.LONG_LOOP_ROUNDS)}
-        self.assertEqual(loops.settled(long), [20, 4, 1e6, 1, 2, 7])
-        self.assertIsNone(loops.settled({**long, "meters": [[9 * loops.LONG_LOOP_ROUNDS - i] for i in range(2 * loops.LONG_LOOP_ROUNDS)]}))
+        self.assertIsNone(engine.loop_settled(never))
+        long = {**{k: v[1:3] * engine.LONG_LOOP_ROUNDS for k, v in l.items() if k != "paid"}, "paid": {k: v[1:3] * engine.LONG_LOOP_ROUNDS for k, v in l["paid"].items()}, "shape": range(2 * engine.LONG_LOOP_ROUNDS)}
+        self.assertEqual(engine.loop_settled(long), [20, 4, 1e6, 1, 2, 7])
+        self.assertIsNone(engine.loop_settled({**long, "meters": [[9 * engine.LONG_LOOP_ROUNDS - i] for i in range(2 * engine.LONG_LOOP_ROUNDS)]}))
 
     def test_a_level_falls_when_its_highest_and_lowest_do(self):
-        self.assertEqual(loops.drifts([[7, 9], [6, 8], [8, 7], [5, 6]]), [(0, 5), (-2, 6)])
+        self.assertEqual(engine.loop_drifts([[7, 9], [6, 8], [8, 7], [5, 6]]), [(0, 5), (-2, 6)])
 
     def test_the_search_counts_a_setup_that_runs_out(self):
         search, _ = fresh(Formula(lambda used, turn: 1))
@@ -358,7 +360,6 @@ class LoopsTest(unittest.TestCase):
             toy = Renewed()
             toy.needy = needy
             search = loops.Loops(toy, 4e4, 9)
-            search.until(1)
             give = [{"c": "Give", "a": {"t": {"k": [1]}, "p": 1}, "n": 20}]
             row = search.proved(loops.Loop(give, tail, ("person", "Point", 1, (0,)), (9, 9), {"setup": 0, "paid": [4000, 0, 0, 0, 0], "loop": {"ins": [5000]}}))
             self.assertEqual([(r["pass_s"], r["wait_s"]) for r in row], [(pace, pace)] * 2)
@@ -375,11 +376,9 @@ class LoopsTest(unittest.TestCase):
         toy.lived = 0
         for engine, good in ((toy, True), (Formula(lambda used, turn: 5000 if turn < 100 else 1), False)):
             search = loops.Loops(engine, 4e4, 9)
-            search.until(1)
             good = [0, 1] if good else []
             self.assertEqual(search.keep(loops.Loop(setup, tail, ("person", "Leave", 0, (0,)), (9, 9), {"setup": 0, "paid": [40000, 0, 0, 0], "loop": {"ins": [5000]}})), good)
         search = loops.Loops(toy, 4e4, 9)
-        search.until(1)
         search.keep(loops.Loop(setup, tail, ("person", "Leave", 0, (0,)), (9, 9), {"setup": 0, "paid": [40000, 0, 0, 0], "loop": {"ins": [5000]}}))
         row = search.done["payer", "Leave", 0].rows[0]
         n = row["inner"]["rounds"]
@@ -413,15 +412,13 @@ class LoopsTest(unittest.TestCase):
                 return a
         give = {"c": "Give", "a": {"t": {"k": [1]}, "p": 1}, "n": 100}
         search = loops.Loops(Table(), 4e4, 9)
-        search.until(1)
         x = loops.Loop([give], [{"c": "Point", "a": {"t": 1, "p": 2}, "n": 1}], ("person", "Point", 0, (0,)), (99, 9e9), {"setup": 0, "paid": [20000, 0, 0, 0], "loop": {"ins": [5000]}})
         self.assertEqual(search.keep(x), [0, 1])
         row = search.done["payer", "Point", 0].rows[0]
         inner, tail = row["inner"]["rounds"], row["program"]["steps"][1:]
         self.assertEqual((row["lasts"], row["bytes"], row["ins"]), (None, 20030 + 4000 + 30 * (inner - 100), 100 * 5000 + (inner - 100) * 10 + 1010))
-        self.assertEqual([loops.leaf(s)["c"] for s in tail], ["Point", "Leave", "Give"])
+        self.assertEqual([steps.last_call(s)["c"] for s in tail], ["Point", "Leave", "Give"])
         search = loops.Loops(Table(), 4e7, 9)
-        search.until(1)
         search.judge(0, [give], [x.tail])
         (_, origin, what, args), = search.todo
         self.assertEqual(what, "wind")
@@ -467,7 +464,6 @@ class LoopsTest(unittest.TestCase):
             engine = Rarely()
             engine.lost = lost
             search = loops.Loops(engine, 4e4, 9)
-            search.until(1)
             x = loops.Loop(setup, tail, ("person", "Leave", 0, (0,)), (9, 9), {"setup": 0, "paid": [4000, 0, 0, 0, 0], "loop": {"ins": [5000]}})
             self.assertEqual(search.keep(x), [0, 1])
             search.shake(("person", "Leave", 0))
@@ -475,7 +471,7 @@ class LoopsTest(unittest.TestCase):
             for b in search.done["person", "Leave", 0].rows[0]["breaks"]:
                 n, whole = b["average"]["inner"]["rounds"], b["average"]
                 self.assertEqual((whole["ins"], whole["bytes"]), (5011 * n + 11, 70 * n + 280))
-                self.assertAlmostEqual(loops.seconds(whole["ins"], whole["bytes"], 0, 1e7), 700, 3)
+                self.assertAlmostEqual(loop_seconds(whole["ins"], whole["bytes"], 0, 1e7), 700, 3)
 
     def test_a_setup_that_names_use_up_does_not_pass(self):
         lasts = lambda names: Formula(lambda used, turn: 5000 if max(used) < names else 1)
@@ -609,11 +605,10 @@ class LoopsTest(unittest.TestCase):
                 self.assertEqual(json.dumps(got), old)
                 got = new or got
                 self.assertTrue(got[1])
-                self.assertTrue(all(n.get("n", 1) > 0 for s in got[0] + got[1] for n in loops.nodes(s)))
+                self.assertTrue(all(n.get("n", 1) > 0 for s in got[0] + got[1] for n in steps.nodes(s)))
 
     def combed(self, tail):
         search = loops.Loops(Pile(), 4e9, 99)
-        search.until(1)
         search.judge(0, [], [tail])
         first = max(l[0].value for k, l in search.pool.items() if not k[2])
         jobs, search.aside = [job for l in search.aside.values() for job in l], {}
@@ -741,7 +736,6 @@ class LoopsTest(unittest.TestCase):
 
     def test_every_call_gets_its_turn_of_the_systematic_changes(self):
         search = loops.Loops(Toy(), 4e9, 99)
-        search.until(1)
         for price, kind in ((0.1, "a"), (0.2, "a"), (9, "b")):
             search.soon(price, 0, "comb", (), kind)
         self.assertEqual(search.turn(), (loops.EVERY_CALL_ALIKE, "a"))
@@ -767,7 +761,6 @@ class LoopsTest(unittest.TestCase):
     def test_two_seeds_draw_differently(self):
         def drawn(*seed):
             search = loops.Loops(Toy(), 4e9, 99, None, *seed)
-            search.until(1)
             before, tail = [{"c": "Look", "a": {"p": 1}, "n": 1}], [{"c": "Give", "a": {"t": {"r": 1, "k": [1]}, "p": 1}, "n": 4}]
             return [json.dumps([search.change(search.drawn(process), before, tail) for _ in range(9)]) for process in range(20)]
         self.assertEqual(drawn(), drawn(0))
@@ -778,7 +771,6 @@ class LoopsTest(unittest.TestCase):
     def test_the_seed_is_in_every_row(self):
         with tempfile.TemporaryDirectory() as folder:
             search = loops.Loops(Pile(), 4e9, 99, Path(folder) / "out", 5)
-            search.until(1)
             search.judge((0,), [], [[{"c": "Put", "a": {}, "n": 1}, {"c": "Take", "a": {}, "n": 1}]])
             search.write()
             rows = json.loads((Path(folder) / "out").read_text())
@@ -862,7 +854,6 @@ class LoopsTest(unittest.TestCase):
     def test_sizes_that_are_better_are_kept(self):
         steps = [{"c": "Give", "a": {"t": {"k": [1]}, "p": 1}, "n": 8}], [{"c": "Point", "a": {"t": {"k": [1]}, "p": 0}, "n": 8}, {"c": "Leave", "a": {"p": 0}, "n": 1}]
         search = loops.Loops(Toy(), 4e4, 2)
-        search.until(1)
         a, = search.run(steps[0], [steps[1]])
         x = loops.Loop(*steps, ("person", "Leave", 0, (0,)), search.valued(*steps, a), a)
         search.keep(x)
@@ -874,8 +865,8 @@ class LoopsTest(unittest.TestCase):
         search, x = fresh(Formula(lambda used, turn: 1))
         answer = lambda toll: {"loop": {"paid": {"toll": toll}, "calls": {"Give": 5}}}
         for toll, who in (([0] * 6, "person"), ([9, 9, 0, 0, 0, 0], "person"), ([0, 0, 0, 5, 0, 0], "payer"), ([0, 0, 0, 5, -5, 0], "person"), ([0, 0, 0, -5, 0, 0], "person")):
-            self.assertEqual(search.name(x.tail, answer(toll)), (who, "Give"))
-        self.assertEqual(search.payer("batch", {"toll": 5}), "batch")
+            self.assertEqual(engine.loop_key(search.s, x.tail, answer(toll)), (who, "Give"))
+        self.assertEqual(engine.loop_payer(search.s, "batch", {"toll": 5}), "batch")
 
         def shown(*loops_):
             search.done = {}
@@ -926,6 +917,359 @@ class LoopsTest(unittest.TestCase):
         lines = {n: next(x for x in text.getvalue().split("\n") if f" {n} " in x and "per byte" in x) for n in ("unit", "clear")}
         self.assertNotIn("setting", lines["unit"])
         self.assertIn("with the setting cache", lines["clear"])
+
+    def test_parts_module_uses_budget_and_wake_without_starving_search(self):
+        parts_path = ROOT / "search" / "parts.py"
+        self.assertTrue(parts_path.exists())
+        self.assertNotIn(".until =", parts_path.read_text())
+        self.assertLess(len((ROOT / "search" / "loops.py").read_text().splitlines()), 1500)
+        sc = Schema({"component": "vmbuild", "meters": [], "limits": {}, "prices": [], "calls": [
+            {"name": "Make", "trigger": ["build"], "args": [{"name": "t", "kind": "id", "of": "thing", "lo": 5, "hi": 50}]},
+            {"name": "Push", "trigger": ["person"], "args": [{"name": "t", "kind": "id", "of": "thing", "lo": 5, "hi": 50}, {"name": "k", "kind": "int", "lo": 5, "hi": 10}]},
+            {"name": "Eval", "trigger": ["person"], "finish": True, "args": []},
+        ]})
+
+        def eval_steps(step_list, max_ins=None):
+            built, pushed = set(), 0
+            out_steps, calls, total, stopped = [], {}, 0, False
+            def run_node(s, mult=1):
+                nonlocal pushed, total, stopped
+                if stopped:
+                    return 0, 0, 0
+                if "s" in s:
+                    ins = sent = skip = 0
+                    sub_n = s.get("n", 1) * mult
+                    for inner in s["s"]:
+                        i, b, sk = run_node(inner, sub_n)
+                        ins += i; sent += b; skip += sk
+                        if stopped:
+                            break
+                    return ins, sent, skip
+                c, a, n = s["c"], s.get("a", {}), s.get("n", 1) * mult
+                skip, cost = 0, 20
+                t_val = a["t"].get("b", 5) if isinstance(a.get("t"), dict) else a.get("t")
+                k_val = a["k"].get("b", 5) if isinstance(a.get("k"), dict) else a.get("k", 5)
+                if c == "Make":
+                    assert t_val >= 5
+                    built.add(t_val)
+                elif c == "Push":
+                    if t_val in built:
+                        pushed += n * max(1, k_val - 4)
+                    else:
+                        skip = n
+                elif c == "Eval":
+                    cost = 5000 * pushed if pushed else 50
+                ran = n - skip
+                ins = cost * ran
+                total += ins
+                if max_ins and total > max_ins:
+                    stopped = True
+                if ran and cost > calls.get(c, {"max": 0})["max"]:
+                    calls[c] = {"max": cost, "max_step": 0, "max_at": 0}
+                return ins, 5 * n, skip
+            for s in step_list:
+                ins, sent, skip = run_node(s)
+                out_steps.append({"calls": s.get("n", 1), "skipped": skip, "ins": ins, "sent": sent})
+                if stopped:
+                    break
+            return {"ok": True, "odd": 0, "stopped": stopped, "spent": max(10, total), "calls": calls, "steps": out_steps}
+
+        caps_checked = []
+        e = engine.Engine.__new__(engine.Engine)
+        e.schema, e.folder, e.budget, e.jobs, e.setting, e.record_finds = sc, None, engine.UNLIMITED_BUDGET, 1, [], False
+        e.sums = engine.Shared({"spent": 0, "held": 0, "runs": 0, "heap": 0, "full": 0, "lost": 0})
+        e.lock = __import__("threading").RLock()
+        e.journal = Journal()
+        self.addCleanup(e.journal.file.close)
+        e.best, e.seen, e.workers, e.slots, e.until, e.own, e.cheap, e.budget_ctl = {}, {}, {}, [], None, 0, 1e9, None
+        e.log = lambda *_: None
+        e.map = lambda f, items, each=1: [f(x) for x in items]
+
+        def run_one(prog):
+            max_ins = prog.get("max_ins")
+            if "loop" not in prog:
+                return eval_steps(prog["steps"], max_ins)
+            first, rounds = prog["loop"]["from"], prog["loop"]["rounds"]
+            before, body = prog["steps"][:first], prog["steps"][first:]
+            base = eval_steps(before, max_ins) if before else {"spent": 0, "steps": [], "calls": {}, "stopped": False}
+            ins_l, sent_l, waited_l, meters_l, pass_l, shape_l, calls = [], [], [], [], [], [], {}
+            total_spent, stopped = base["spent"], base.get("stopped", False)
+            for _ in range(rounds):
+                if e.until is not None and loops.time.time() >= e.until:
+                    stopped = True
+                    break
+                r = eval_steps([*before, *body], max_ins)
+                if r.get("stopped"):
+                    stopped = True
+                    break
+                ins = sum(s["ins"] for s in r["steps"]) - base["spent"]
+                sent = sum(s["sent"] for s in r["steps"]) - sum(s["sent"] for s in base["steps"])
+                total_spent += max(0, ins)
+                ins_l.append(max(0, ins))
+                sent_l.append(max(1, sent))
+                waited_l.append(0)
+                meters_l.append([])
+                pass_l.append(0)
+                shape_l.append("1")
+                for k, v in r["calls"].items():
+                    calls[k] = max(calls.get(k, 0), v["max"])
+            return {"ok": True, "odd": 0, "stopped": stopped, "spent": max(10, total_spent), "setup": base["spent"], "loop": {"ins": ins_l, "sent": sent_l, "waited": waited_l, "paid": {}, "meters": meters_l, "pass": pass_l, "shape": shape_l, "calls": calls}, "calls": base["calls"], "steps": base["steps"]}
+
+        def _send(exe, program):
+            loops.time.sleep(2e-3)
+            if e.until is not None and loops.time.time() >= e.until:
+                return {"ok": False, "err": "timeout"}
+            if "tries" in program:
+                base = run_one(program) if "loop" in program else {"setup": 0, "loop": {"ins": [0], "sent": [0], "waited": [0], "paid": {}, "meters": [[]], "pass": [0], "shape": ["1"], "calls": {}}}
+                tries = [run_one({**t, "steps": [*program["steps"], *t["steps"]], **({"loop": {**t["loop"], "from": len(program["steps"]) + t["loop"]["from"]}} if "loop" in t else {})}) if program["steps"] else run_one(t) for t in program["tries"]]
+                return {"ok": True, "tries": tries, "spent": sum(t["spent"] for t in tries), "setup": base["setup"], "loop": base["loop"]}
+            return run_one(program)
+
+        orig_ask = e.ask
+        def checked_ask(program, cap, *args, **kwargs):
+            if "tries" in program and program["tries"] and "loop" not in program["tries"][0]:
+                caps_checked.append((len(program["tries"]), program["tries"][0].get("max_ins", 0), cap))
+            return orig_ask(program, cap, *args, **kwargs)
+        e._send = _send
+        e.ask = checked_ask
+
+        l = loops.Loops(e, 1e8, 2.0, None, 1, timed=False)
+        res = l.search([])
+        self.assertTrue(caps_checked)
+        for n_tries, per_try, cap in caps_checked:
+            self.assertGreaterEqual(cap, n_tries * per_try)
+        self.assertGreater(l.budget.slots["mix", "runs"], 0)
+        self.assertGreater(l.budget.slots["search", "runs"], 0)
+        self.assertEqual(l.budget.starved(), [])
+        self.assertTrue(res)
+
+    def test_batch_mix_metered_front_and_budget_cap(self):
+        sc = Schema({"component": "meterfin", "meters": [{"name": "stack", "max": 20}], "limits": {}, "prices": [], "calls": [
+            {"name": "Up", "trigger": ["person"], "args": []},
+            {"name": "Down", "trigger": ["person"], "args": []},
+            {"name": "Work", "trigger": ["person"], "args": []},
+            {"name": "Eval", "trigger": ["person"], "finish": True, "args": []},
+        ]})
+
+        def eval_steps(step_list):
+            height, out_steps, calls, total = 0, [], {}, 0
+            def run_seq(xs):
+                nonlocal height, total
+                ins = sent = skip = 0
+                for s in xs:
+                    if "s" in s:
+                        for _ in range(s.get("n", 1)):
+                            i, b, sk = run_seq(s["s"])
+                            ins += i; sent += b; skip += sk
+                    else:
+                        c, n = s["c"], s.get("n", 1)
+                        for _ in range(n):
+                            if c == "Up":
+                                if height < 20:
+                                    height += 1; cost = 10
+                                else:
+                                    skip += 1; cost = 0
+                            elif c == "Down":
+                                if height > 0:
+                                    height -= 1; cost = 10
+                                else:
+                                    skip += 1; cost = 0
+                            elif c == "Work":
+                                cost = 10 + 100 * height
+                            else:
+                                cost = 20
+                            ins += cost; sent += 2
+                            if cost > calls.get(c, {"max": 0})["max"]:
+                                calls[c] = {"max": cost, "max_step": 0, "max_at": 0}
+                return ins, sent, skip
+            for s in step_list:
+                ins, sent, skip = run_seq([s])
+                total += ins
+                out_steps.append({"calls": s.get("n", 1), "skipped": skip, "ins": ins, "sent": sent, "meters": {"stack": height}})
+            return {"ok": True, "odd": 0, "spent": max(10, total), "calls": calls, "steps": out_steps}
+
+        e = engine.Engine.__new__(engine.Engine)
+        e.schema, e.folder, e.budget, e.jobs, e.setting, e.record_finds = sc, None, 2e7, 1, [], False
+        e.sums = engine.Shared({"spent": 0, "held": 0, "runs": 0, "heap": 0, "full": 0, "lost": 0})
+        e.lock = __import__("threading").RLock()
+        e.journal = Journal()
+        self.addCleanup(e.journal.file.close)
+        e.best, e.seen, e.workers, e.slots, e.until, e.own, e.cheap, e.budget_ctl = {}, {}, {}, [], None, 0, 1e9, None
+        e.log = lambda *_: None
+        e.map = lambda f, items, each=1: [f(x) for x in items]
+        e._send = lambda exe, p: {"ok": True, "tries": [eval_steps(t["steps"]) for t in p["tries"]], "spent": sum(eval_steps(t["steps"])["spent"] for t in p["tries"])} if "tries" in p else eval_steps(p["steps"])
+        ctl = engine.Budget(e, max_ins=5e6, phases=("mix",))
+        waker = loops.wake.Waker(e, ctl)
+        bm = parts.Parts(e, ctl, waker)
+        with ctl.phase("mix", ins=5e6, seconds=1.0):
+            r = bm.raised()
+        self.assertTrue(r)
+        self.assertEqual(r[0][0], "stack")
+        self.assertEqual(r[0][1]["c"], "Up")
+        self.assertLessEqual(e.spent, 5e6)
+
+    def test_batch_mix_seed_budget_interleaving_and_guards(self):
+        sc = Schema({"component": "fairmix", "meters": [{"name": "stack", "max": 20}], "limits": {}, "prices": [], "calls": [
+            {"name": "A", "trigger": ["person"], "args": [{"name": "k", "kind": "int", "lo": 0, "hi": 30}]},
+            {"name": "B", "trigger": ["person"], "args": []},
+            {"name": "C", "trigger": ["person"], "args": []},
+            {"name": "Eval", "trigger": ["person"], "finish": True, "args": []},
+        ]})
+
+        def eval_steps(step_list):
+            loops.time.sleep(0.05)
+            out_steps, calls, total = [], {}, 0
+            for s in step_list:
+                c = s.get("c") or s["s"][-1]["c"]
+                cost = 300 if c == "C" else 100
+                total += cost
+                out_steps.append({"calls": 1, "skipped": 0, "ins": cost, "sent": 2, "meters": {"stack": 1}})
+                calls[c] = {"max": cost, "max_step": 0, "max_at": 0}
+            return {"ok": True, "odd": 0, "spent": max(10, total), "calls": calls, "steps": out_steps}
+
+        e = engine.Engine.__new__(engine.Engine)
+        e.schema, e.folder, e.budget, e.jobs, e.setting, e.record_finds = sc, None, engine.UNLIMITED_BUDGET, 1, [], False
+        e.sums = engine.Shared({"spent": 0, "held": 0, "runs": 0, "heap": 0, "full": 0, "lost": 0})
+        e.lock = __import__("threading").RLock()
+        e.journal = Journal()
+        self.addCleanup(e.journal.file.close)
+        e.best, e.seen, e.workers, e.slots, e.until, e.own, e.cheap, e.budget_ctl = {}, {}, {}, [], None, 0, 1e9, None
+        e.log = lambda *_: None
+        e.map = lambda f, items, each=1: [f(x) for x in items]
+        e._send = lambda exe, p: {"ok": False, "err": "timeout"} if e.until is not None and loops.time.time() >= e.until else ({"ok": True, "tries": [eval_steps(t["steps"]) for t in p["tries"]], "spent": 100} if "tries" in p else eval_steps(p["steps"]))
+
+        ctl = engine.Budget(e, deadline=loops.time.time() + 1.0, clock=lambda: loops.time.time(), phases=("mix",))
+        waker = loops.wake.Waker(e, ctl)
+        bm = parts.Parts(e, ctl, waker)
+        progs = [[{"c": "A", "a": {"k": i}, "n": 1}, {"c": "A", "a": {"k": i + 1}, "n": 1}] for i in range(20)] + [[{"c": "B", "a": {}, "n": 1}, {"c": "B", "a": {}, "n": 1}]]
+        seen_seeds = []
+        orig_often = bm.often
+        def spy_often(forms):
+            seen_seeds.append([f[-1]["c"] for f in forms])
+            return orig_often(forms)
+        bm.often = spy_often
+        with ctl.phase("mix", seconds=1.0):
+            bm.search(progs, 1e7, lambda path, forms: None)
+        self.assertTrue(seen_seeds)
+        self.assertIn("A", seen_seeds[0])
+        self.assertIn("B", seen_seeds[0])
+        self.assertIn("C", seen_seeds[0])
+        waker.finish_names = set()
+        self.assertEqual(bm.value({"ok": True, "odd": 0, "steps": [{"calls": 1, "skipped": 0, "ins": 50, "sent": 5}], "calls": {"A": {"max": 50}}}, call="A"), (10.0, 50))
+        bm.shift = lambda base, x, n=1: {"stack": -5}
+        asked_ends = []
+        bm.values = lambda forms, *a, **kw: asked_ends.extend(forms) or [(0, 0)] * len(forms)
+        bm.mixed([{"c": "A", "a": {"k": 0}, "n": 2}], [{"c": "C", "a": {}, "n": 1}], [(5, {"c": "B", "a": {}, "n": 1}, "stack")], 1e7, lambda *_: None, [])
+        self.assertEqual(asked_ends, [])
+
+    def test_mix_judges_emitted_forms_even_when_wide_exhausts_inner_deadline(self):
+        sc = Schema({"component": "mixhandoff", "meters": [], "limits": {}, "prices": [], "calls": [
+            {"name": "Work", "trigger": ["person"], "args": []},
+            {"name": "Eval", "trigger": ["person"], "finish": True, "args": []},
+        ]})
+
+        def run_one(prog):
+            steps_out = [{"calls": 1, "skipped": 0, "ins": 500, "sent": 2} for _ in prog["steps"]]
+            if "loop" not in prog:
+                return {"ok": True, "odd": 0, "spent": 500, "calls": {"Eval": {"max": 500, "max_step": 0, "max_at": 0}}, "steps": steps_out}
+            n = prog["loop"]["rounds"]
+            return {"ok": True, "odd": 0, "spent": 500 * n, "setup": 0, "loop": {"ins": [500] * n, "sent": [2] * n, "waited": [0] * n, "paid": {}, "meters": [[]] * n, "pass": [0] * n, "shape": ["1"] * n, "calls": {"Eval": 500}}, "calls": {}, "steps": []}
+
+        e = engine.Engine.__new__(engine.Engine)
+        e.schema, e.folder, e.budget, e.jobs, e.setting, e.record_finds = sc, None, engine.UNLIMITED_BUDGET, 1, [], False
+        e.sums = engine.Shared({"spent": 0, "held": 0, "runs": 0, "heap": 0, "full": 0, "lost": 0})
+        e.lock = __import__("threading").RLock()
+        e.journal = Journal()
+        self.addCleanup(e.journal.file.close)
+        e.best, e.seen, e.workers, e.slots, e.until, e.own, e.cheap, e.budget_ctl = {}, {}, {}, [], None, 0, 1e9, None
+        e.log = lambda *_: None
+        e.map = lambda f, items, each=1: [f(x) for x in items]
+        e._send = lambda exe, p: {"ok": False, "err": "timeout"} if e.until is not None and loops.time.time() >= e.until else ({"ok": True, "setup": 0, "tries": [run_one(t) for t in p["tries"]], "spent": 500} if "tries" in p else run_one(p))
+
+        l = loops.Loops(e, 1e8, 0.2, None, 0, timed=False)
+        l.first = 1
+        self.addCleanup(l.journal.file.close)
+        waker = loops.wake.Waker(e, l.budget)
+        def exhaust_wide(self_bm, value, n, form, most):
+            loops.time.sleep(max(0.0, (e.until - loops.time.time()) + 0.01) if e.until else 0.01)
+            return [[{"n": n, "s": form}]]
+        with mock.patch.object(parts.Parts, "wide", exhaust_wide):
+            l.mix([], waker)
+        l.journal.read()
+        self.assertTrue(l.pool)
+        self.assertGreater(l._left(loops.SEARCH_END), 0)
+
+    def test_groups_allocates_real_climb_window_and_preserves_best_first_judge_order(self):
+        import types
+        sc = Schema({"component": "grp", "meters": [], "limits": {}, "prices": [], "calls": [
+            {"name": "Push", "trigger": ["person"], "args": []},
+            {"name": "Work", "trigger": ["person"], "args": []},
+            {"name": "Eval", "trigger": ["person"], "finish": True, "args": []},
+        ]})
+        now = [0.0]
+        j = Journal()
+        self.addCleanup(j.file.close)
+        e = types.SimpleNamespace(schema=sc, budget=engine.UNLIMITED_BUDGET, jobs=1, spent=0, until=None, budget_ctl=None, journal=j, log=lambda *_: None, map=lambda f, xs, each=1: [f(x) for x in xs])
+        l = loops.Loops(e, 1e8, 300.0, None, 1, timed=False)
+        l.start = 0.0
+        l.budget = engine.Budget(e, deadline=300.0, clock=lambda: now[0], phases=(*loops.TIMED_WORK, "groups", "wake", "search", "prove", "restart", "polish", "shake", "measure"))
+
+        seen_windows, judged = {}, []
+        setup = {"c": "Push", "a": {}, "n": 1}
+        base_form = [{"c": "Work", "a": {}, "n": 1}]
+        climbed_form = [{"c": "Work", "a": {}, "n": 2}]
+
+        def fake_starts(self_p, r):
+            seen_windows["around_rem"] = self_p.budget.remaining_s()
+            now[0] = 105.0
+            return [(setup, base_form[0])]
+
+        def fake_possible(self_p, front, forms):
+            return []
+
+        def fake_growth(self_p, progs, repeats):
+            return [(1000.0, 500.0), *[(0, 0)] * (len(progs) - 1)]
+
+        def fake_lasting(self_p, front, form):
+            seen_windows["climb_rem"] = self_p.budget.remaining_s()
+            return (500.0, 16)
+
+        def fake_climbed(self_p, live, climb_s=None):
+            seen_windows["in_climbed_rem"] = self_p.budget.remaining_s()
+            live[0][1][:] = [(900.0, 32, climbed_form), *live[0][1]]
+            path = [(500.0, 16, base_form), (900.0, 32, climbed_form)]
+            live.clear()
+            now[0] = 150.0
+            return [(path, [setup])]
+
+        def fake_grown(self_p, make, most, n=parts.MIDDLE_REPEATS):
+            seen_windows.setdefault("grown_rem", self_p.budget.remaining_s())
+            now[0] = min(184.8, now[0] + 17.4)
+            return make(n * 2)
+
+        def fake_judge(origin, before, tails, **kw):
+            seen_windows.setdefault("judge_rem", l.budget.remaining_s())
+            judged.append(tails[0])
+
+        l.judge = fake_judge
+        l.search_on = lambda: []
+        with mock.patch.object(parts.Parts, "starts", fake_starts), \
+             mock.patch.object(parts.Parts, "possible", fake_possible), \
+             mock.patch.object(parts.Parts, "growth", fake_growth), \
+             mock.patch.object(parts.Parts, "lasting", fake_lasting), \
+             mock.patch.object(parts.Parts, "climbed", fake_climbed), \
+             mock.patch.object(parts.Parts, "grown", fake_grown):
+            l.groups()
+
+        self.assertAlmostEqual(seen_windows["around_rem"], 105.0, places=1)
+        self.assertAlmostEqual(seen_windows["climb_rem"], 45.0, places=1)
+        self.assertAlmostEqual(seen_windows["in_climbed_rem"], 45.0, places=1)
+        self.assertGreater(seen_windows["grown_rem"], 30.0)
+        self.assertGreater(seen_windows["judge_rem"], 20.0)
+        self.assertEqual(len(judged), 3)
+        self.assertEqual(judged[0][1], {"n": 64, "s": climbed_form})
+        self.assertEqual(judged[1][1], {"n": 32, "s": base_form})
+        self.assertEqual(judged[2][1], {"n": 16, "s": base_form})
 
 
 if __name__ == "__main__":

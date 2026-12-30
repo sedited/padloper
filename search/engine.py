@@ -23,6 +23,8 @@ import time
 import traceback
 from pathlib import Path
 
+from steps import bounds, count, ended, is_object, last_call, names, until, wrapped_leaves
+
 
 ANSWER_FIELDS = ["steps", "calls", "skipped", "ins", "max", "max_step", "max_at", "odd", "whole", "cut", "meters", "shape", "digest", "sent", "loop", "waited", "pass", "looks", "paid", "room"]
 TIME_FIELDS = ["kins", "l2", "max_kins", "max_l2"]
@@ -44,12 +46,15 @@ DEFAULT_BUDGET, UNLIMITED_BUDGET = 3e12, 1e18
 LARGEST_RUN_DIVISOR, LARGEST_BATCH_DIVISOR = 25, 10
 TRY_SLACK, STATE_SLACK = 1e7, 1e8
 READ_AT_ONCE = 1 << 20
-SHORT_RUN_CAP, ANY_RUN_CAP, MAKE_CAP = 1e9, 1e13, 1e10
+SHORT_RUN_CAP, MAKE_CAP = 1e9, 1e10
 COST_MARGIN, CAP_MARGIN, LOOSE_CAP_MARGIN, COST_GUESS_MARGIN = 1.1, 1.3, 1.5, 1.5
 CONFIRM_SEEDS = 1, 2
 HIGH_LEVEL_SHARE, LARGE_STATE_CALLS = 0.5, 100
 LEARNED_PER_ARGUMENT, LIST_LENGTHS = 4, 3
-PR_SET_PDEATHSIG = 1
+LOOP_ROUNDS, LONG_LOOP_ROUNDS = 30, 3840
+STEADY_SHARE, LEAST_RATE = 0.8, 10
+LOOP_TOTALS = "ins", "sent", "waited"
+INSTRUCTIONS_PER_SECOND, MICROSECONDS_PER_SECOND = 3e9, 1e6
 
 
 class Find(collections.namedtuple("Find", "cost spent text skip setup inner odd seeds at rest other")):
@@ -86,7 +91,7 @@ class Schema:
         self.build = [n for n, c in self.calls.items() if "build" in c["trigger"]]
         self.maxima = {m["name"]: m["max"] for m in raw["meters"] if m.get("max")}
         self.tops = sorted(set(self.maxima.values()))
-        self.limits = sorted({v for v in raw.get("limits", {}).values() if isinstance(v, int) and v > 0})
+        self.limits = sorted({v for v in raw.get("limits", {}).values() if type(v) is int and v > 0})
         self.sent, self.speed, self.prices, self.triggers = raw["sent"]["name"], raw["sent"]["speed"], raw["prices"], raw["triggers"]
         self.one = self.sent.removesuffix("s")
         self.rates = f"per_{self.one}", "per_second"
@@ -164,14 +169,6 @@ def made_by(x):
     return set().union({x["made_by"]} if isinstance(x, dict) and "made_by" in x else (), *map(made_by, inside))
 
 
-def is_object(a):
-    return a["kind"] == "id" or a["kind"] == "list" and not a.get("options") and a["of"] != "int"
-
-
-def bounds(a):
-    return (0, len(a["options"]) - 1) if a.get("options") else (a["lo"], a["hi"])
-
-
 def is_plain_list(a):
     return a["kind"] == "list" and not is_object(a) and a["max_len"] > 1
 
@@ -200,14 +197,6 @@ def nearby_lists(a, old):
     return [pattern(b + first * step, n, half, step) for first in ({0, size - half} if size > 1 else ())] + [pattern(b, longer, size, step) for longer in {min(a["max_len"], 4 * n), a["max_len"]} - {n}]
 
 
-def names(step):
-    return set().union(*map(names, step["s"])) if "s" in step else {step["c"]}
-
-
-def settings(schema, steps):
-    return sorted({n for s in steps for n in names(s)} & schema.settings)
-
-
 def later(a, setting):
     if not setting or "calls" not in a:
         return a
@@ -224,30 +213,6 @@ def later(a, setting):
     return a
 
 
-def count(step):
-    return step.get("n", 1) * (sum(map(count, step["s"])) if "s" in step else 1)
-
-
-def finished(schema, steps):
-    return steps + schema.finish if steps and schema.finish and names(steps[-1]) != {schema.finish[0]["c"]} else steps
-
-
-def ended(step, at):
-    rounds, at = divmod(at, count(step) // step.get("n", 1))
-    if rounds or "s" not in step:
-        return {**step, "n": rounds + 1}
-    inner = []
-    for s in step["s"]:
-        if at < count(s):
-            return {**step, "n": 1, "s": [*inner, ended(s, at)]}
-        inner.append(s)
-        at -= count(s)
-
-
-def last_call(step):
-    return last_call(step["s"][-1]) if "s" in step else step
-
-
 def in_turns(items, key):
     turns = collections.defaultdict(list)
     for x in items:
@@ -260,9 +225,68 @@ def lists_of(schema, call):
     return tuple(min(n, 2) for n in sizes)
 
 
-def until(program, call):
-    steps = program["steps"][: call["max_step"] + 1]
-    return {**program, "steps": [*steps[:-1], ended(steps[-1], call["max_at"])]}
+def loop_seconds(ins, sent, waited, speed):
+    return waited / MICROSECONDS_PER_SECOND + sent / speed + ins / INSTRUCTIONS_PER_SECOND
+
+
+def loop_rates(ins, sent, waited, span, speed):
+    return (ins / sent, ins / max(span, loop_seconds(ins, sent, waited, speed))) if sent > 0 else (0, 0)
+
+
+def loop_columns(l):
+    return [*(l[k] for k in LOOP_TOTALS), *l["paid"].values()]
+
+
+def loop_left(answer, start):
+    ins, sent, waited = (answer["loop"][k][start:] for k in LOOP_TOTALS)
+    half = len(ins) // 2
+    return None if answer["odd"] or min(sent) <= 0 or min(ins[half:]) < STEADY_SHARE * min(ins[:half]) else (min(ins), max(sent), max(waited))
+
+
+def loop_drifts(meters):
+    half, out = len(meters) // 2, []
+    for m in zip(*meters):
+        low, high = (f(m[half:]) - f(m[:half]) for f in (min, max))
+        out.append((low if high < 0 else max(0, low), min(m[half:])))
+    return out
+
+
+def loop_period(l):
+    at = {t: x for t, x in zip(l.get("looks", itertools.count()), l["shape"]) if t < len(l["ins"])}
+    size = min(l["looks"][1] if "looks" in l else 1, len(at))
+    end = max((t for t in at if all(t - i in at for i in range(size))), default=0)
+    last = range(end - size + 1, end + 1)
+    return next((p for p in range(1, (end + 1) // 3 + 1) if all(at[t] == at.get(t - k * p, at[t]) for k in (1, 2) for t in last)), 0)
+
+
+def loop_settled(l, long=LONG_LOOP_ROUNDS):
+    n = len(l["ins"])
+    p = loop_period(l) or (n // 5 if n >= long and not any(low < 0 for low, _ in loop_drifts(l["meters"][n // 5:])) else 0)
+    ins, *rest = ([sum(v[i - p:i]) for i in range(n, max(p, n // 5), -p)] for v in loop_columns(l)) if p else ([0],)
+    return [min(ins) / p, *(max(x) / p for x in rest)] if p and min(ins) >= STEADY_SHARE * max(ins) else None
+
+
+def loop_rare(schema):
+    return {n: apart for n, c in schema.calls.items() if n not in schema.outside and not c.get("auto") and n not in schema.build and {*schema.triggers} & set(c["trigger"]) and (apart := schema.apart(n))}
+
+
+def loop_span(schema, steps):
+    rare = loop_rare(schema)
+    calls = [l for s in steps if names(s) & {*rare} for l in wrapped_leaves(s)]
+    return max((sum(count(l) for l in calls if n in names(l)) * apart for n, apart in rare.items()), default=0)
+
+
+def loop_payer(schema, who, paid):
+    often = [t for t, apart in schema.triggers.items() if not apart]
+    return next((p["payer"] for p in schema.prices if p.get("payer") and paid.get(p["name"], 0) > 0), who) if who in often else who
+
+
+def loop_key(schema, tail, a):
+    rare = loop_rare(schema)
+    often = [t for t, apart in schema.triggers.items() if not apart]
+    slow = max(set().union(*map(names, tail)) & {*rare}, key=lambda n: (rare[n], n), default=None)
+    who = min({*schema.triggers} & set(schema.calls[slow]["trigger"]), key=schema.triggers.get) if slow else (often[0] if often else min(schema.triggers, key=schema.triggers.get))
+    return loop_payer(schema, who, {k: sum(v[len(v) // 2:]) for k, v in a["loop"]["paid"].items()}), max(a["loop"]["calls"], key=a["loop"]["calls"].get)
 
 
 def estimated_time(ins, kernel_ins, misses):
@@ -496,13 +520,13 @@ def started(command, **how):
     return process
 
 
-def exchanged(process, text, lines, until):
+def exchanged(process, text, lines, until, clock=time.time):
     into, out, left, got, there, ways = process.stdin.fileno(), process.stdout.fileno(), memoryview(text.encode()), [], 0, select.poll()
     os.set_blocking(into, False)
     ways.register(out, select.POLLIN)
     ways.register(into, select.POLLOUT)
     while there < lines:
-        ready = dict(ways.poll(1000 * max(0, until - time.time()) if until and not got else None))
+        ready = dict(ways.poll(1000 * max(0, until - clock()) if until and not got else None))
         if not ready:
             return None
         if out in ready:
@@ -559,17 +583,104 @@ class Keeper:
             self.process.wait()
 
 
-class Engine:
-    setting, folder = (), None
+class Budget:
+    def __init__(self, engine, max_ins=None, deadline=None, clock=None, phases=()):
+        self.e, self.max_ins = engine, max_ins
+        self.clock, self.names, self.stack = clock or time.time, tuple(dict.fromkeys(phases)), []
+        self.slots = Shared({(p, k): 0 for p in self.names for k in ("spent", "proc_s", "runs", "wall_s", "entered", "rejected", "exhausted")})
+        engine.budget_ctl = self
+        if deadline is not None:
+            engine.until = deadline
+        elif not hasattr(engine, "until"):
+            engine.until = None
 
-    def __init__(self, folder, budget, jobs, log=print, setting=()):
+    def remaining_ins(self):
+        return math.inf if self.max_ins is None else max(0.0, self.max_ins - getattr(self.e, "spent", 0))
+
+    def remaining_s(self):
+        return math.inf if self.e.until is None else max(0.0, self.e.until - self.clock())
+
+    def exhausted(self):
+        return (self.max_ins is not None and getattr(self.e, "spent", 0) >= self.max_ins) or (self.e.until is not None and self.clock() >= self.e.until)
+
+    def proc_s(self, name):
+        return self.slots[name, "proc_s"]
+
+    def record_ask(self, spent):
+        for name in dict.fromkeys(self.stack):
+            if (name, "runs") in self.slots.at:
+                self.slots.add((name, "spent"), spent)
+                self.slots.add((name, "runs"), 1)
+
+    def record_reject(self):
+        for name in dict.fromkeys(self.stack):
+            if (name, "rejected") in self.slots.at:
+                self.slots.add((name, "rejected"), 1)
+
+    @contextlib.contextmanager
+    def phase(self, name, ins=None, seconds=None, workers=0):
+        prev = self.max_ins, self.e.until
+        start = self.clock()
+        ins_caps = [x for x in (self.max_ins, None if ins is None else getattr(self.e, "spent", 0) + max(0.0, ins)) if x is not None]
+        time_caps = [x for x in (self.e.until, None if seconds is None else start + max(0.0, seconds)) if x is not None]
+        self.max_ins = min(ins_caps) if ins_caps else None
+        self.e.until = min(time_caps) if time_caps else None
+        self.stack.append(name)
+        if (name, "entered") in self.slots.at:
+            self.slots[name, "entered"] = 1
+            if self.exhausted():
+                self.slots[name, "exhausted"] = 1
+        try:
+            yield self
+        finally:
+            self.stack.pop()
+            dt = self.clock() - start
+            if (name, "wall_s") in self.slots.at:
+                self.slots.add((name, "wall_s"), dt)
+            if workers and (name, "proc_s") in self.slots.at:
+                self.slots.add((name, "proc_s"), dt * workers)
+            self.max_ins, self.e.until = prev
+
+    @contextlib.contextmanager
+    def account(self, name):
+        start = self.clock()
+        self.stack.append(name)
+        if (name, "entered") in self.slots.at:
+            self.slots[name, "entered"] = 1
+            if self.exhausted():
+                self.slots[name, "exhausted"] = 1
+        try:
+            yield
+        finally:
+            self.stack.pop()
+            if (name, "proc_s") in self.slots.at:
+                self.slots.add((name, "proc_s"), self.clock() - start)
+
+    def starved(self):
+        return [p for p in self.names if self.slots[p, "entered"] and not self.slots[p, "runs"] and (self.slots[p, "rejected"] or self.slots[p, "exhausted"])]
+
+    def summary(self):
+        parts = []
+        for p in self.names:
+            if self.slots[p, "entered"]:
+                w, ps = self.slots[p, "wall_s"], self.slots[p, "proc_s"]
+                dur = f"{w:.1f}s" if w or not ps else f"{ps:.1f}ps"
+                parts.append(f"{p} {dur}/{self.slots[p, 'spent']:.2g}({self.slots[p, 'runs']:.0f})")
+        miss = self.starved()
+        return "phases: " + ", ".join(parts) + (f"; STARVED: {', '.join(miss)}" if miss else "")
+
+
+class Engine:
+    setting, folder, record_finds, budget_ctl = (), None, True, None
+
+    def __init__(self, folder, budget, jobs, log=print, setting=(), record=True):
         warn_of_other_processor()
-        self.folder, self.budget, self.jobs, self.log, self.setting = folder, budget, jobs, log, list(setting)
+        self.folder, self.budget, self.jobs, self.log, self.setting, self.record_finds = folder, budget, jobs, log, list(setting), record
         self.schema = Schema(json.loads((folder / "schema.json").read_text()))
         self.schema.learn(json.loads(os.environ.get("PADLOPER_LEARNED", "[]")))
         self.sums, self.env = Shared({"spent": 0, "held": 0, "runs": 0, "heap": 0, "full": 0, "lost": 0}), room(jobs)
         self.lock = multiprocessing.get_context("fork").RLock()
-        self.best, self.workers, self.slots, self.until, self.own, self.cheap = {}, {}, [], None, 0, budget / 1e3
+        self.best, self.workers, self.slots, self.until, self.own, self.cheap, self.budget_ctl = {}, {}, [], None, 0, budget / 1e3, None
         self.keeper, self.journal = Keeper(folder / "worker"), Journal()
         self.seen = {}
         self.journal.on.update(best=self.keep, seen=self.see)
@@ -610,7 +721,7 @@ class Engine:
         for _ in range(2):
             try:
                 p = self.workers.get(exe) or self.workers.setdefault(exe, self.start(exe))
-                got = exchanged(p, text, len(group or [program]), self.until)
+                got = exchanged(p, text, len(group or [program]), self.until, self.budget_ctl.clock if self.budget_ctl else time.time)
                 if got is None:
                     self.renew(exe)
                     break
@@ -646,9 +757,16 @@ class Engine:
                     return False
             time.sleep(0.005)
 
-    def ask(self, program, cap, limit=1.0, exe="worker", state=None):
+    def ask(self, program, cap, limit=None, exe="worker", state=None):
         cap = int(cap)
-        if self.until and time.time() > self.until or not self.hold(cap, limit * self.budget):
+        b = self.budget_ctl
+        now = b.clock() if b else time.time()
+        raw = self.budget if limit is None else limit * self.budget
+        base = round(raw) if math.isfinite(raw) else raw
+        most = b.max_ins if limit is None and b and b.max_ins is not None else min(base, b.max_ins) if b and b.max_ins is not None else base
+        if self.until and now > self.until or not self.hold(cap, most):
+            if b:
+                b.record_reject()
             return None
         a = {"ok": False, "spent": 0}
         program = {"only": ANSWER_FIELDS if exe != "worker" or "loop" in program else [*ANSWER_FIELDS, "max_l2"], **program, "max_ins": cap}
@@ -659,40 +777,49 @@ class Engine:
             else:
                 a = self._send(exe, program)
         finally:
-            self.own += a.get("spent", 0)
+            spent = a.get("spent", 0)
+            self.own += spent
+            if b:
+                b.record_ask(spent)
             with self.lock:
                 self.sums["held"] -= cap
-                self.sums["spent"] += a.get("spent", 0)
+                self.sums["spent"] += spent
                 self.sums["runs"] += 1
-                for b in (a, *a.get("tries", ())):
-                    self.sums["heap"] = max(self.sums["heap"], b.get("heap", 0))
-                    self.sums["full"] += b.get("full", False)
-                    self.sums["lost"] += b.get("err") == ENDED_BY_THE_KERNEL
+                for sub in (a, *a.get("tries", ())):
+                    self.sums["heap"] = max(self.sums["heap"], sub.get("heap", 0))
+                    self.sums["full"] += sub.get("full", False)
+                    self.sums["lost"] += sub.get("err") == ENDED_BY_THE_KERNEL
         if not a.get("ok"):
             return None
-        if exe == "worker":
+        if exe == "worker" and self.record_finds:
             self.record(program, a, a.get("setup", a["spent"]))
         return a
 
-    def record(self, program, a, spent, before=(), setup=0):
+    def extract_finds(self, program, a, spent, before=(), setup=0, only_worth=False):
         steps, own = [*before, *program["steps"]], [i for i, s in enumerate(a.get("steps", ())) if s.get("odd")]
         own = [len(before) + i for i in own] if a.get("odd", 0) == sum(a["steps"][i]["odd"] for i in own) else ()
+        out = []
         for (n, odd), c in [((n, odd), c) for odd in (False, True) for n, c in most_expensive(a, odd).items()]:
             at = len(before) + c.get("max_step", 0)
             kind = None if odd or c["max"] < CAUSE_COST or n in self.schema.build or by_time(n) else (n, " ".join(sorted(names(steps[at - 1]))) if at else "", int(math.log(c["max"], COST_CLASS_FACTOR)), lists_of(self.schema, last_call(ended(steps[at], c.get("max_at", 0)))))
-            new = kind and c["max"] > SLIGHTLY_MORE * (self.seen[kind].cost if kind in self.seen else 0)
-            if new or untimed(n) not in self.schema.build and c["max"] and self.worth((n, odd), c["max"], spent):
+            new = bool(only_worth and kind and c["max"] > SLIGHTLY_MORE * (self.seen[kind].cost if kind in self.seen else 0))
+            if untimed(n) not in self.schema.build and c["max"] and (not only_worth or new or self.worth((n, odd), c["max"], spent)) and not any(names(s) & self.schema.outside for s in steps[:at]):
                 run = {"steps": steps, "digest": "none"}
-                if not any(names(s) & self.schema.outside for s in steps[:at]):
-                    short = until(run, {**c, "max_step": at}) if a.get("stopped") or a.get("odd") else run
-                    rest = json.dumps(steps[at]) if a.get("stopped") and not a.get("odd") and count(short["steps"][at]) < count(steps[at]) else None
-                    find = Find(c["max"], spent, short, len(before), setup, None, [i for i in own if i <= at] if odd else (), at=(at, c["max_at"]), rest=rest, other=c.get("other"))
-                    self.note((n, odd), find)
-                    if new:
-                        self.journal.add("seen", kind, find)
+                short = until(run, {**c, "max_step": at}) if a.get("stopped") or a.get("odd") else run
+                rest = json.dumps(steps[at]) if a.get("stopped") and not a.get("odd") and count(short["steps"][at]) < count(steps[at]) else None
+                out.append(((n, odd), kind, Find(c["max"], spent, short, len(before), setup, None, [i for i in own if i <= at] if odd else (), at=(at, c["max_at"]), rest=rest, other=c.get("other"))))
         for q, b in zip(program.get("tries", ()), a.get("tries", ())):
             if b.get("ok"):
-                self.record(q, b, spent + b["spent"], steps, spent)
+                out += self.extract_finds(q, b, spent + b["spent"], steps, spent, only_worth)
+        return out
+
+    def record(self, program, a, spent, before=(), setup=0):
+        for call, kind, find in self.extract_finds(program, a, spent, before, setup, only_worth=True):
+            new = kind and find.cost > SLIGHTLY_MORE * (self.seen[kind].cost if kind in self.seen else 0)
+            if new or self.worth(call, find.cost, find.spent):
+                self.note(call, find)
+                if new:
+                    self.journal.add("seen", kind, find)
 
     def finds(self, odd=False):
         return listed({n: l for (n, x), l in self.best.items() if x == odd and l and not by_time(n)})

@@ -11,9 +11,9 @@ import sys
 import time
 from pathlib import Path
 
-import fill
 import shapes
-from engine import ANY_RUN_CAP, COST_FIELDS, COST_GUESS_MARGIN, COST_MARGIN, PART_SEPARATOR, SHORT_RUN_CAP, UNLIMITED_BUDGET, Engine, caller, causes, count, finished, in_turns, is_object, is_plain_list, long_lists, named, settings
+from engine import COST_FIELDS, COST_GUESS_MARGIN, COST_MARGIN, LARGEST_BATCH_DIVISOR, PART_SEPARATOR, SHORT_RUN_CAP, TRY_SLACK, UNLIMITED_BUDGET, Engine, caller, causes, in_turns, is_plain_list, long_lists, named
+from steps import arg_variants, count, finished, is_object, maker_shapes, settings, text, wait_steps
 
 PAIR_FIELDS = [*COST_FIELDS, "sent", "ret"]
 FIRST_CALL_CAP, SECOND_CALL_CAP, LIGHT_CALL_COST = 2e10, 5e9, 1e7
@@ -24,23 +24,12 @@ REPEATS, PAIRS_PER_ASK, CALLS_PER_ASK = 16, 4, 8
 FREE_NUMBERS, SECOND_CALL_OFFSET, COUNTED_NUMBERS = 200, 100, 1 << 21
 
 
-def text(x):
-    return json.dumps(x, sort_keys=True)
-
-
 def leaves(steps, above=()):
     for z in steps:
         if "s" in z:
             yield from leaves(z["s"], (*above, z.get("n", 1)))
         else:
             yield (*above, z.get("n", 1)), z
-
-
-def value(v, at):
-    if isinstance(v, int):
-        return v
-    x = sum(k * i for k, i in zip(v.get("k", ()), at))
-    return v.get("b", 0) + (x % v["m"] if v.get("m") else x)
 
 
 def numbers(levels, v):
@@ -71,13 +60,19 @@ class ObjectNumbers:
                     for i in {0, v.get("n", 0) - 1} if v.get("n") else ():
                         used[a["of"]] |= numbers(levels, {**one, "b": v.get("b", 0) + i * v.get("e", 0)})
         self.used = {q: sorted(x) for q, x in used.items()}
+        self.top = dict(schema.top)
         self.free = {q: self.first_free(self.used.get(q, []), top) for q, top in schema.top.items()}
+
+    def apart(self, q, want):
+        top = self.top.get(q, want)
+        return min(want, max(1, (top - self.free[q]) // 2)) if want > 0 and top >= self.free[q] + 2 else want
 
     @staticmethod
     def first_free(used, top):
+        gap = min(FREE_NUMBERS, max(1, (top + 1) // 4))
         inside = [x for x in used if x <= top]
         for a, b in zip([*reversed(inside), -1], [top + 1, *reversed(inside)]):
-            if b - a > FREE_NUMBERS:
+            if b - a > gap:
                 return a + 1
         return used[-1] + 1 if used else 0
 
@@ -110,21 +105,33 @@ class Form:
 
 
 def forms(schema, state, missing, apart=0, given=None):
-    out, shapes = {}, {b: a for b, a in reversed(fill.shapes(schema))}
+    out, shapes = {}, {b: a for b, a in reversed(maker_shapes(schema))}
     every = collections.defaultdict(list)
-    for b, a in fill.shapes(schema):
+    for b, a in maker_shapes(schema):
         every[b].append(a)
     maker = {schema.calls[b]["args"][0]["of"]: b for b in reversed(schema.build)}
 
-    def made(q, numbers, shape=None, n=1):
+    def made(q, numbers, shape=None, n=1, building=()):
         b = maker[q]
-        args = {}
+        pre, args = [], {}
         for a in schema.calls[b]["args"][1:]:
             v = (shape or shapes[b])[a["name"]]
             if is_object(a):
-                v = [] if a["of"] in schema.owned or a["kind"] != "list" else {"b": state.new(a["of"], 50), "k": [1], "n": 1} if v["n"] == 1 else {**v, "b": state.new(a["of"], 50), "k": [v["n"]]}
+                off = state.apart(a["of"], 50)
+                if a["kind"] != "list":
+                    old = state.old(a["of"], 0)
+                    if old is not None:
+                        v = old
+                    else:
+                        v = state.new(a["of"], off)
+                        if a["of"] in maker and a["of"] not in (*building, q):
+                            pre += made(a["of"], v, None, 1, (*building, q))
+                elif a["of"] in schema.owned:
+                    v = []
+                else:
+                    v = {"b": state.new(a["of"], off), "k": [1], "n": 1} if v["n"] == 1 else {**v, "b": state.new(a["of"], off), "k": [v["n"]]}
             args[a["name"]] = v
-        return {"c": b, "n": n, "a": {schema.calls[b]["args"][0]["name"]: {"b": numbers, "k": [1]}, **args}}
+        return [*pre, {"c": b, "n": n, "a": {schema.calls[b]["args"][0]["name"]: {"b": numbers, "k": [1]}, **args}}]
 
     def add(name, call, how, change=None, shape=None, twin=None):
         seen, taken, args, make, own = collections.Counter(), collections.Counter(), {}, [], collections.Counter()
@@ -144,14 +151,15 @@ def forms(schema, state, missing, apart=0, given=None):
             if kind == "groups" and not state.groups(q, a["max_len"]):
                 return
             if kind in ("all", "groups", "many"):
-                v = getattr(state, kind)(q, a["max_len"]) if kind != "many" else {"b": state.new(q, apart), "k": [0], "n": a["max_len"], "e": 1}
+                off = state.apart(q, apart) if apart else 0
+                v = getattr(state, kind)(q, a["max_len"]) if kind != "many" else {"b": state.new(q, off), "k": [0], "n": a["max_len"], "e": 1}
                 if v is None:
                     missing[call].add(q)
                     return
                 if kind == "many":
                     own[q] += a["max_len"]
                 if kind == "many" and q in maker:
-                    make.append(made(q, state.new(q, apart), shape, a["max_len"]))
+                    make.extend(made(q, state.new(q, off), shape, a["max_len"]))
                 args[a["name"]] = v
                 continue
             if kind == "last":
@@ -167,14 +175,15 @@ def forms(schema, state, missing, apart=0, given=None):
             if kind in ("last", "given"):
                 pass
             elif kind == "new":
-                v = state.new(q, apart + i)
+                v = state.new(q, (state.apart(q, apart) if apart else 0) + i)
                 own[q] += 1
                 if q in maker:
-                    make.append(made(q, v, shape))
+                    make.extend(made(q, v, shape))
             else:
                 v = state.old(q, i)
             if v is None and kind == "old" and q not in maker:
-                v = state.new(q, apart + i)
+                v = state.new(q, (state.apart(q, apart) if apart else 0) + i)
+                own[q] += 1
             if v is None:
                 missing[call].add(q)
                 return
@@ -183,28 +192,17 @@ def forms(schema, state, missing, apart=0, given=None):
         key, new = twin or (call, text(how), text(change or {})), text([make, call, args])
         if new in out:
             out[new].keys.append(key)
+            for q, c in own.items():
+                out[new].own[q] = max(out[new].own[q], c)
         else:
             out[new] = Form(name, call, args, make, own, key, shape is None and (not change or sum(not is_object(a) for a in schema.calls[call]["args"]) == 1))
 
     for call, c in schema.calls.items():
         if c.get("auto") or call in schema.build or call in schema.settings or c.get("finish"):
             continue
-        plain, objects = [("", {})], [a for a in c["args"] if is_object(a)]
-        high = {a["name"]: a["hi"] for a in c["args"] if a["kind"] == "int" and not a.get("options") and a["hi"] > a["lo"]}
-        if len(high) > 1:
-            plain.append((" " + " ".join(f"{k}={v}" for k, v in high.items()), high))
-        for a in c["args"]:
-            if not is_object(a) and not a.get("options") and a["hi"] > a["lo"]:
-                plain.append((f" {a['name']}={a['hi']}", {a["name"]: [a["hi"]] if a["kind"] == "list" else a["hi"]}))
-            plain += [(f" {a['name']}={text(v)}", {a["name"]: v}) for v in (long_lists(a) if is_plain_list(a) else ()) if v["n"] == a["max_len"]]
-        for a in c["args"]:
-            if a.get("options") and high:
-                for v in range(1, len(a["options"])):
-                    plain.append((f" {a['name']}={v} " + " ".join(f"{k}={w}" for k, w in high.items()), {**high, a["name"]: [v] if a["kind"] == "list" else v}))
-        for a in c["args"]:
-            if not is_object(a):
-                for v in range(1, len(a["options"])) if a.get("options") else {*a.get("learned", ())} - {a["lo"], a["hi"]}:
-                    plain.append((f" {a['name']}={v}", {a["name"]: [v] if a["kind"] == "list" else v}))
+        plain = [(" " + " ".join(f"{k}={v[0] if isinstance(v, list) else v}" for k, v in ch.items()) if ch else "", ch) for ch in arg_variants(schema, call)]
+        plain += [(f" {a['name']}={text(v)}", {a["name"]: v}) for a in c["args"] for v in (long_lists(a) if is_plain_list(a) else ()) if v["n"] == a["max_len"]]
+        objects = [a for a in c["args"] if is_object(a)]
         if given is not None:
             lists = [a for a in objects if a["kind"] == "list"]
             for q in sorted({a["of"] for a in objects} & set(given)):
@@ -244,8 +242,10 @@ def light_calls(schema, steps):
 def shaped(schema, state, found, apart=0):
     out, make = {}, shapes.Shapes(schema)
     for f in found:
-        steps = make.steps(f["call"], {(p, n): v for p, n, v in f["chosen"]}, lambda q: state.new(q, apart))
-        own = collections.Counter({q: n for z in steps[:-1] for q, n in [(schema.calls[z["c"]]["args"][0]["of"], z["n"])]})
+        steps = make.steps(f["call"], {(p, n): v for p, n, v in f["chosen"]}, lambda q: state.new(q, state.apart(q, apart) if apart else 0))
+        if not steps:
+            continue
+        own = collections.Counter({schema.calls[z["c"]]["args"][0]["of"]: z.get("n", 1) for z in steps[:-1] if z["c"] in schema.build})
         for a in schema.calls[f["call"]]["args"]:
             if is_object(a) and a["of"] not in own:
                 own[a["of"]] += 1
@@ -263,8 +263,8 @@ def ways_to_repeat(schema, state, f):
     objects = {a["name"]: a for a in schema.calls[f.call]["args"] if is_object(a)}
     if f.own or not objects or all(isinstance(f.args[n], dict) or f.args[n] == [] for n in objects):
         new = {n: moved(f.args[n], width[a["of"]], 0) if a["of"] in f.own and f.args[n] != [] and not isinstance(f.args[n], dict) else f.args[n] for n, a in objects.items()}
-        make = [{**z, "a": {**z["a"], **{x["name"]: {**z["a"][x["name"]], "k": [z["a"][x["name"]]["k"][0] * z["n"], z["a"][x["name"]]["k"][0]]} for x in schema.calls[z["c"]]["args"] if is_object(x) and isinstance(z["a"][x["name"]], dict)}}} for z in f.make]
-        return [(f"{REPEATS} times", [{"n": REPEATS, "s": [*make, {"c": f.call, "a": {**f.args, **new}}]}] if not any(z["n"] > 1 for z in f.make) else [*f.make, {"c": f.call, "n": REPEATS, "a": f.args}])]
+        make = [{**z, "a": {**z["a"], **{x["name"]: {**z["a"][x["name"]], "k": [z["a"][x["name"]]["k"][0] * z.get("n", 1), z["a"][x["name"]]["k"][0]]} for x in schema.calls[z["c"]]["args"] if is_object(x) and isinstance(z["a"].get(x["name"]), dict) and z["a"][x["name"]].get("k")}}} for z in f.make]
+        return [(f"{REPEATS} times", [{"n": REPEATS, "s": [*make, {"c": f.call, "a": {**f.args, **new}}]}] if not any(z.get("n", 1) > 1 for z in f.make) else [*f.make, {"c": f.call, "n": REPEATS, "a": f.args}])]
     old = [(n, a) for n, a in objects.items() if f.args[n] != [] and not isinstance(f.args[n], dict)]
     first = next((q for n, a in old for q in [a["of"]] if state.ways.get(q)), None)
     if first is None:
@@ -335,40 +335,113 @@ def affordable(items, price, money):
 
 
 class PairsBehindState:
-    def __init__(self, engine, steps, log, found=(), since=None, money=math.inf, price=None):
-        self.since, self.end, self.stop = since, engine.spent + money, engine.spent + money
-        self.long, self.cap = min(FIRST_CALL_CAP, money / 10), ANY_RUN_CAP if price is None else min(2 * price + 1e9, money)
+    def __init__(self, engine, steps, log, found=(), since=None, money=math.inf, price=None, include_pairs=True):
+        self.since, self.end, self.stop, self.include_pairs = since, engine.spent + money, engine.spent + money, include_pairs
+        self.workers = max(1, getattr(engine, "jobs", 1))
+        self.long = min(FIRST_CALL_CAP, max(TRY_SLACK, money / 10))
+        self.short = min(SECOND_CALL_CAP, max(TRY_SLACK, money))
+        self.setup_price = price or 0
         self.found_forms = found
         self.e, self.s, self.steps, self.log = engine, engine.schema, steps, log
-        self.state, self.inner = ObjectNumbers(self.s, steps), {n for n, c in self.s.calls.items() if c.get("auto")}
-        self.spent, self.last, self.tried, self.price = {}, engine.spent, 0, {}
+        self.state, self.inner = ObjectNumbers(self.s, steps), {n for n, c in self.s.calls.items() if c.get("auto") or c.get("finish")}
+        self.spent, self.last, self.tried, self.ran, self.price = {}, engine.spent, 0, 0, {}
 
     def paid(self, name):
         self.spent[name] = self.spent.get(name, 0) + self.e.spent - self.last
         self.last = self.e.spent
 
-    def tries(self, jobs, only=COST_FIELDS):
-        a = self.e.ask({"steps": self.steps, "digest": "none", "only": only, "tries": jobs}, self.cap, state=named(self.steps)) if self.e.spent < self.stop else None
-        return a["tries"] if a and a.get("tries") else [{} for _ in jobs]
+    def _reach_cap(self):
+        left = self.end - self.e.spent
+        slack = SHORT_RUN_CAP if self.end == math.inf else min(SHORT_RUN_CAP, max(TRY_SLACK, left / 4))
+        if self.setup_price:
+            need = 2 * self.setup_price + slack
+            return min(need, max(1, left - 2 * TRY_SLACK)) if self.end < math.inf else need
+        return min(max(self.e.budget / LARGEST_BATCH_DIVISOR, slack), self.e.budget, max(1, left - 2 * TRY_SLACK) if self.end < math.inf else 1e12, 1e12)
+
+    def _hold_cap(self, room):
+        if self.end == math.inf:
+            return math.inf
+        share = room if self.workers == 1 else max(TRY_SLACK, room / (2 * self.workers) - TRY_SLACK)
+        return min(2 * self.setup_price + SHORT_RUN_CAP, share)
+
+    def _room(self):
+        if self.end == math.inf:
+            return math.inf
+        b = getattr(self.e, "budget_ctl", None)
+        budget = getattr(self.e, "budget", None)
+        caps = [self.end - self.e.spent]
+        if b:
+            caps.append(b.remaining_ins())
+        if budget:
+            caps.append(budget - self.e.spent)
+        return min(caps)
+
+    def tries(self, jobs, only=COST_FIELDS, force_setup=False):
+        if self.e.spent >= self.stop:
+            return [{} for _ in jobs]
+        state = named(self.steps)
+        keeper = getattr(self.e, "keeper", None)
+        setup = 0 if not self.steps or (not force_setup and keeper and keeper.has(state)) else self._reach_cap()
+        need = sum((j.get("max_ins", 0) + sum(t.get("max_ins", 0) for t in j.get("tries", ()))) if isinstance(j, dict) else 0 for j in jobs)
+        budget = getattr(self.e, "budget", None)
+        kw = {"limit": min(1.0, self.end / budget)} if self.end < math.inf and budget else {}
+        prev_cap = math.inf
+        while True:
+            room = self._room()
+            if self.e.spent >= self.stop or (self.end < math.inf and room <= 0):
+                return [{} for _ in jobs]
+            avail = room - setup - TRY_SLACK if self.end < math.inf else math.inf
+            if self.end < math.inf and need > 0 and avail < 1:
+                return [{} for _ in jobs]
+            cur_jobs = jobs
+            if self.end < math.inf and need > 0 and setup + need + TRY_SLACK > room:
+                flat = not any(isinstance(j, dict) and "tries" in j for j in jobs)
+                top = max(1, int(avail // max(1, len(jobs))))
+                cur_jobs = []
+                for j in jobs:
+                    if not isinstance(j, dict):
+                        cur_jobs.append(j)
+                    elif "tries" in j:
+                        j_max = j.get("max_ins", 0)
+                        outer = min(j_max, max(1, top // 2)) if j_max >= top else min(j_max, max(1, top - 1))
+                        sub = max(1, top - outer)
+                        cur_jobs.append({**j, "max_ins": outer, "tries": [{**t, "max_ins": min(t.get("max_ins", 0), sub)} for t in j["tries"]]})
+                    else:
+                        cur_jobs.append({**j, "max_ins": min(j.get("max_ins", 0), top if flat else int(avail))})
+            cap = setup + need + TRY_SLACK if self.end == math.inf else int(min(room, setup + (min(self._hold_cap(room), need) if need > 0 else 0) + TRY_SLACK))
+            a = self.e.ask({"steps": self.steps, "digest": "none", "only": only, "tries": cur_jobs}, cap, state=state, **kw)
+            if a is not None:
+                if a.get("stopped") and not a.get("tries") and not setup and self.steps:
+                    return self.tries(jobs, only, force_setup=True)
+                if a.get("setup"):
+                    self.setup_price = max(self.setup_price, a["setup"])
+                got = a.get("tries")
+                return (list(got) + [{}] * len(jobs))[:len(jobs)] if isinstance(got, list) else [{} for _ in jobs]
+            rem = self._room()
+            if self.end == math.inf or rem <= setup + TRY_SLACK or cap <= rem or cap >= prev_cap:
+                return [{} for _ in jobs]
+            prev_cap = cap
 
     def many(self, jobs, each):
         parts = [jobs[i:i + each] for i in range(0, len(jobs), each)]
         return [x for l in self.e.map(self.tries, parts) for x in l]
 
     def run(self):
-        ask = lambda steps, most, tries=None: {"steps": finished(self.s, steps), "digest": "none", "only": PAIR_FIELDS, "max_ins": int(most), **({"tries": tries} if tries else {})}
-        self.tries([ask([], SHORT_RUN_CAP)])
-        self.paid("state")
+        ask = lambda steps, most, tries=None: {"steps": steps if tries else finished(self.s, steps), "digest": "none", "only": PAIR_FIELDS, "max_ins": int(most), **({"tries": tries} if tries else {})}
+        if self.steps:
+            self.tries([ask([], TRY_SLACK)])
+            self.paid("state")
         start = time.time()
         self.missing = collections.defaultdict(set)
         first = [*forms(self.s, self.state, self.missing), *shaped(self.s, self.state, self.found_forms)]
         second = [*forms(self.s, self.state, self.missing, SECOND_CALL_OFFSET), *shaped(self.s, self.state, [f for f in self.found_forms if f["costs"] or f.get("times")], SECOND_CALL_OFFSET)]
         second = [f for simple in (True, False) for f in in_turns([f for f in second if f.simple == simple], lambda f: f.call)]
         few = self.end < math.inf
-        self.stop = self.e.spent + FIRST_CALLS_SHARE * (self.end - self.e.spent) if few else self.end
-        alone = self.many([ask(f.steps, SECOND_CALL_CAP) for f in second], 1 if few else CALLS_PER_ASK)
+        self.stop = self.e.spent + (1.0 if not self.include_pairs else FIRST_CALLS_SHARE) * (self.end - self.e.spent) if few else self.end
+        alone = self.many([ask(f.steps, self.short) for f in second], 1 if few else CALLS_PER_ASK)
         self.alone = [last_call_of(a, f, self.inner) for f, a in zip(second, alone)]
         ran = {i for i, (f, a) in enumerate(zip(second, alone)) if step_ran(a, len(f.make))}
+        self.ran = len(ran)
         self.best = {}
         for f, (c, *_) in zip(second, self.alone):
             for t, v in c.items():
@@ -376,10 +449,18 @@ class PairsBehindState:
         answered = [i for i, a in enumerate(alone) if a.get("ok")]
         plain = {k: self.alone[i] for i in answered for k in second[i].keys}
         light = [i for i in answered if self.alone[i][3] <= LIGHT_CALL_COST]
+        if not self.include_pairs:
+            self.rows, self.idle = [], [f.name for i, f in enumerate(second) if i not in ran]
+            self.paid("every call alone")
+            self.log(f"{len(second)} forms of a call, {len(ran)} ran alone; {time.time() - start:.0f}s")
+            return self
         if few and len(ran) < RUNNING_FORMS_SHARE * len(answered):
             self.log(f"only {len(ran)} of {len(answered)} forms of a call run here, nothing more is tried")
             return self
         before = in_turns([(f, "once", f.steps) for f in first if f.simple or not few], lambda x: x[0].call)
+        wait = wait_steps(self.s)
+        if wait and all(text(steps) != text(wait) for _, _, steps in before):
+            before.insert(0, (Form("wait", wait[-1]["c"], wait[-1]["a"], wait[:-1], collections.Counter(), ("wait",), simple=True), "once", wait))
         known = {k: alone[i] for i in answered if not alone[i].get("stopped") for k in second[i].keys}
         unknown = [x for x in before if x[0].keys[0] not in known]
         known.update(zip([f.keys[0] for f, _, _ in unknown], self.many([ask(steps, self.long) for _, _, steps in unknown], 1 if few else CALLS_PER_ASK)))
@@ -408,7 +489,7 @@ class PairsBehindState:
         nothing, made, more = ({}, "not tried alone", None, 0), {}, collections.Counter()
 
         def forms_that_use_what(f, word):
-            n = REPEATS if word == f"{REPEATS} times" and not any(z["n"] > 1 for z in f.make) else 1
+            n = REPEATS if word == f"{REPEATS} times" and not any(z.get("n", 1) > 1 for z in f.make) else 1
             given = {q: (self.state.new(q, 0), self.state.new(q, c * n - 1)) for q, c in f.own.items() if c}
             k = text(given)
             if k not in made:
@@ -419,7 +500,7 @@ class PairsBehindState:
             each = [[*((second[i], self.alone[i], i) for i in some[text(steps)]), *((g, x, None) for g, x in forms_that_use_what(f, word) if expensive is not None and (x[3] > LIGHT_CALL_COST) == expensive and simple in (None, g.simple))] for f, word, steps in live]
             for wave in itertools.zip_longest(*(in_parts(l, self.price[text(steps)]) if few else [l] for (_, _, steps), l in zip(live, each))):
                 turns, _ = affordable([(x, l) for x, l in zip(live, wave) if l], lambda t: self.price[text(t[0][2])] + sum(x[3] + more[t[0][0].name] for _, x, _ in t[1]), self.stop - self.e.spent)
-                jobs = [ask(steps, COST_MARGIN * FIRST_CALL_CAP, [ask(g.steps, SECOND_CALL_CAP) for g, _, _ in l]) for (_, _, steps), l in turns]
+                jobs = [ask(steps, min(COST_MARGIN * FIRST_CALL_CAP, COST_MARGIN * max(self.price[text(steps)], TRY_SLACK) + TRY_SLACK) if few else COST_MARGIN * FIRST_CALL_CAP, [ask(g.steps, self.short) for g, _, _ in l]) for (_, _, steps), l in turns]
                 for ((f, word, steps), l), a in zip(turns, self.many(jobs, 1 if few else PAIRS_PER_ASK)):
                     raised, dearer = {}, 0
                     for (g, x, i), b in zip(l, a.get("tries", ())):
@@ -534,8 +615,10 @@ class PairsBehindState:
             self.e.forget()
 
             def ask(some, seed=seed):
-                tries = [{"steps": finished(self.s, r["steps"]), "digest": "none", "only": COST_FIELDS, "max_ins": int(3 * FIRST_CALL_CAP)} for r in some]
-                a = self.e.ask({"steps": self.steps, "seed": seed, "digest": "none", "only": COST_FIELDS, "tries": tries}, ANY_RUN_CAP, state=named(self.steps, seed))
+                tries = [{"steps": finished(self.s, r["steps"]), "digest": "none", "only": COST_FIELDS, "max_ins": int(3 * self.long)} for r in some]
+                setup = 0 if not self.steps else self._reach_cap()
+                cap = setup + sum(t["max_ins"] for t in tries) + TRY_SLACK
+                a = self.e.ask({"steps": self.steps, "seed": seed, "digest": "none", "only": COST_FIELDS, "tries": tries}, cap, state=named(self.steps, seed))
                 return a["tries"] if a and a.get("tries") else [{} for _ in some]
             ask([])
             got = [b for l in self.e.map(ask, [rows[i:i + PAIRS_PER_ASK] for i in range(0, len(rows), PAIRS_PER_ASK)]) for b in l]
@@ -546,19 +629,23 @@ class PairsBehindState:
             r["claim"] = min(r["seeds"]) if "seeds" in r else None
 
 
-def cross_states(engine, states, money, log):
-    end, taken, left, any_pairs = engine.spent + money, [], list(states), False
+def cross_states(engine, states, money, log, found=(), include_pairs=True):
+    end, taken, left, any_work = engine.spent + money, [], list(states), False
     while left := [s for s in left if not any(s[0] < kind for kind in taken)]:
         widest = [s for s in left if not any(s[0] < other[0] for other in left)]
         kind, steps, price = widest[0]
         left.remove(widest[0])
         share = (end - engine.spent) / len(widest)
-        said = lambda m: log(f"pairs behind a state with {', '.join(sorted(kind))} high: {m}")
-        tried = share > 2 * price and PairsBehindState(engine, steps, said, money=share, price=price).run().tried
-        any_pairs |= bool(tried)
-        if tried or share <= 2 * price:
+        where = f"behind a state with {', '.join(sorted(kind))} high" if kind else "behind a state" if steps else "on an empty state"
+        said = lambda m, where=where: log(f"{'pairs' if include_pairs else 'every call alone'} {where}: {m}")
+        done = False
+        if share > 2 * price:
+            p = PairsBehindState(engine, steps, said, found=found, money=share, price=price, include_pairs=include_pairs).run()
+            done = bool(p.tried if include_pairs else p.ran)
+        any_work |= done
+        if done or share <= 2 * price:
             taken.append(kind)
-    return any_pairs
+    return any_work
 
 
 def read_states(path):
@@ -586,8 +673,7 @@ def main():
         if a.only and n not in a.only:
             continue
         start = time.time()
-        e = Engine(Path(a.adapter), UNLIMITED_BUDGET, a.jobs, print)
-        e.record = lambda *_: None
+        e = Engine(Path(a.adapter), UNLIMITED_BUDGET, a.jobs, print, record=False)
         own, on = settings(e.schema, steps), e.on
         try:
             p = PairsBehindState(e, steps, lambda m: print(f"[{time.time() - start:.0f}s] state {n}: {m}", file=sys.stderr, flush=True), json.loads(Path(a.shapes).read_text())["forms"] if a.shapes else (), a.since).run()

@@ -31,12 +31,14 @@ Add                       97,800,512  in one step: Add 93,201,400, Sort 4,599,11
 - Times and cache misses come from runs at the end. `THE MACHINE WAS LOADED` means that they are too high; instructions are not affected.
 - With `--places` the finds come a second time, grouped by cause. Two finds have the same cause if at least half of their work is in the
   same functions. The number of causes says more about a search than its most expensive find.
+- The `phases:` line in the log lists wall seconds, instructions and runs for each phase. `STARVED:` names any entered phase that got no
+  runs because its budget ran out or its requests did not fit.
 
 The file of `--out` has the same with the programs: in `results`, `target` is `call:NAME` for a call alone, `step:NAME` for one with
 everything inside and `time:NAME` for the slowest by estimate. `claim` always counts instructions, `estimate` the estimated time in instructions;
 the `seeds` of a `time:NAME` are estimates. While a search runs, the most expensive calls so far are in `FILE.part`, not yet confirmed.
 
-With `--from FILES` a search also begins with what others found: results of `find.py` or `loops.py`, saved programs, or files of a memory, of components whose workers are built beside this one. States are carried over where a call of this component has the arguments of theirs. What their programs make for an argument of this one is tried in every call, a little of it first, then as much as a run may cost, the most work for each unit sent first. If one value reaches a limit and leaves room under others, that room is filled with other values, as long as their costs add up. With a memory file of this component itself among the files, the values are also put in front of the programs that it knows already, cheap values first. Making and trying values, values in front of known programs, and states each get a tenth of the budget, so 0.3 of it together at most, and three times as much in a job of the kind `carry` of `rounds.py`; a run that has begun may go a little beyond its share. The lines with `carried`, `values` and `programs known` in the log say what came of it.
+With `--from FILES` a search also begins with what others found: results of `find.py`, `loops.py` or `wake.py`, saved programs, or files of a memory, of components whose workers are built beside this one, and evaluates any `woken` entries for this component once to seed combine and finish. States are carried over where a call of this component has the arguments of theirs. What their programs make for an argument of this one is tried in every call, a little of it first, then as much as a run may cost, the most work for each unit sent first. If one value reaches a limit and leaves room under others, that room is filled with other values, as long as their costs add up. With a memory file of this component itself among the files, the values are also put in front of the programs that it knows already, cheap values first. Making and trying values, values in front of known programs, and states each get a tenth of the budget, so 0.3 of it together at most, and three times as much in a job of the kind `carry` of `rounds.py`; a run that has begun may go a little beyond its share. The lines with `carried`, `values` and `programs known` in the log say what came of it.
 
 A search finds what it finds: other seeds bring other things. That nothing was found does not show that nothing is there.
 
@@ -57,8 +59,14 @@ saved loop (`from a saved loop or program`) and one from this run are both good.
 - `mean of N rounds with the setup, not at its end`: the loop may use up what its setup built. How long it goes on is not known.
 - `size N doubled x0.7`: with this number doubled the value is 0.7 times as high.
 - `found but not confirmed in time`: these are no results. A further run with the same `--out`, or more `--seconds`, begins with them.
+- The `phases:` line lists time (`s` for wall seconds on outer phases `wake`, `mix`, `groups`, `search`, `prove`, `restart`, `polish`, `shake`, `measure`; `ps` for process seconds on search work slots `saved`, `unfold`, `known`, `carry`, `judge`, `cycles`, `wind`, `late`, `comb`, `climb`), instructions and runs, with `STARVED:` if an entered phase got no runs because time ran out or requests were rejected.
 
 One run is a start. The best loops come from giving results to further runs, also with other seeds.
+
+## wake.py
+Looks for short prefixes and coupled arguments that make dormant calls run when they are skipped alone: `wake.py COMPONENT [RESULTS...] --out FILE`.
+Calls already covered by earlier results or memory at or above `--from-cost` are skipped without probing. Its `--out` file holds `woken`
+entries (each with `call`, `cost`, `program`, and any coupled `moving` arguments) that `find.py --from`, `loops.py` and `rounds.py` read directly.
 
 ## replay.py
 It runs the saved programs and compares each cost with the saved one.
@@ -87,12 +95,12 @@ rare calls or more than a day without anything else. What they replace is taken 
 merge it.
 
 ## rounds.py
-For runs of hours. It does several jobs at a time: `search` is an ordinary `find.py` with a new seed, `forms` looks for expensive arguments of
+For runs of hours. It does several jobs at a time: `search` is an ordinary `find.py` with a new seed (passing any `woken` entries in memory via `--from`), `wake` runs `wake.py` once per worker build after the first `search` to wake dormant calls without taxing `search`, `forms` looks for expensive arguments of
 single calls, `pairs` tries what one call changes for another in a full state, `waiting` runs what was too expensive when it came up, `loops`
-is a `loops.py` that starts from the finds and loops of the memory. Every kind is tried once for each component, first the ones that gave most for
+is a `loops.py` that starts from the finds, `woken` entries and loops of the memory. Every kind is tried once for each component, first the ones that gave most for
 their time in others, then the next job is of the kind with the most gain for its time since it last gained, where one more doubling is hoped for: what brings nothing comes less and less often. If it is
 stopped, only the running jobs are lost: with the same `--log` it goes on. A job that ended with an error is `FAILED`. `--show` prints what it
-found and when.
+found, when, and any `starved phases:` reported by jobs.
 `left out` in the line of a job names what did not enter the memory, or left it: programs of 20,000 characters and more (`too long`, with the
 highest cost among them), which stay only if they cost at least a quarter more than what is known, and only up to 10,000,000 characters for all of a component together;
 finds below 1e5, or below a thousandth of the most expensive call if that costs less than 1e8 (`too cheap`); `states too long`; and finds that stood beside
@@ -113,19 +121,19 @@ its kind have half as many processes.
 
 A kind of job rests for a component once more than half of its time there, and at least 5 minutes, brought no gain, after two jobs if it draws
 at random; an ordinary search, from which all others begin, has 20 minutes. Its time goes to what still gives. It wakes for one more job when
-there is something new for it: for `pairs` a new state, for `loops` a gain of another kind or a loop that waits and would be the best, for
-`carry` a gain, not of a loop, in a component whose states or values fit this one, for all a new build of the worker. A kind that failed three times in a row is left out. When all kinds
+there is something new for it: for `pairs` a new state, for `loops` a gain of another kind, new `woken` calls from `wake`, or a loop that waits and would be the best, for
+`carry` a gain or new `woken` entries, not of a loop, in a component whose states or values fit this one, for all a new build of the worker. A kind that failed three times in a row is left out. When all kinds
 rest for all components the run ends before `--hours` and says what each component brought last, what rests, and the last error. The log
 decides this: a run with the same `--log` ends at once, a new log begins again. A rest does not show that nothing is left: rare finds come
 late, mostly in large components.
 
-What one component finds is tried in the others by jobs of the kind `carry`: a `find.py` that begins with the most expensive states and with everything new that is made for arguments of its component, from all files of the memory whose workers are built beside its own, and that leaves out most of an ordinary search. There is one when others have found something new. A component that takes values of others gets one, too, when it has found expensive programs of its own since the last one: then all known values are tried again, in front of these programs. Finds that came from such a job don't call for the next one. What was given counts as tried only if the job ended well.
+What one component finds (including `woken` entries of makers) is tried in the others by jobs of the kind `carry`: a `find.py` that begins with the most expensive states and with everything new that is made for arguments of its component, from all files of the memory whose workers are built beside its own, and that leaves out most of an ordinary search. There is one when others have found something new. A component that takes values of others gets one, too, when it has found expensive programs of its own since the last one: then all known values are tried again, in front of these programs. Finds that came from such a job don't call for the next one. What was given counts as tried only if the job ended well.
 
 Jobs of the kind `compared` look for numbers that only work close to a value that the code compares them with: a `find.py --compared` that begins with such numbers in place of programs drawn at random, and that leaves out the rest of an ordinary search. The first one builds `worker_cmp` in the folder of the component; if that can't be done, or the folder is not up to date, the kind is left out like any other that keeps failing. A number without which a program doesn't get to a new place in the code, and that no usual number (the lowest, the next, the highest) can stand in for, is learned: the memory keeps it with its call and argument (`value`), and all later jobs of the component offer the four newest of each argument beside the limits of the schema. The log says how many each job learned.
 
 Jobs of the kind `groups` run `loops.py --groups`, at most five minutes and not beyond the end of the campaign, for each component with a call that ends a program: behind a setup that stands once in front they try expensive calls with every call before and after them, all setups in equal turns, and give the best groups to the usual search for loops. There is one at the beginning, and another when new numbers were learned.
 
-The memory (`--memory`) has a file for each component, a line for each find and each state with its program. Only the best for each place
+The memory (`--memory`) has a file for each component, a line for each find, `woken` call, and state with its program. Only the best for each place
 stays, and beside it up to four finds for the same call or part whose work is done at other places in the code; for loops the best of each call, list and trigger; `open` are loops that were not confirmed in time, the next job of the kind `loops`
 begins with them. Of the states in which the same levels are high two stay: the cheapest, and the one in which the most light calls cost
 clearly more or less than there. Each state is asked for these costs (`light`) when it is checked. Finds by time have places of their own, and one counts as better or as a gain only if it is more than a quarter above
