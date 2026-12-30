@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import collections
+import functools
 import itertools
-import math
 import json
+import math
+import random
 import time
 
 from engine import COST_FIELDS, bounds, names
@@ -19,6 +21,8 @@ MATCHED_STEPS, MATCHED_FORMS, WAKING_GAIN = 2, 12, 10
 WAKING_TIME_SHARE, FIRST_LOOK_SHARE, FRONT_TIME_SHARE, ENDING_TIME_SHARE = 0.35, 0.7, 0.15, 0.4
 DROPPED_STEPS, PAIRWISE_FORM_LENGTH, WRITTEN_OUT_STEPS, NUMBER_REACH = 3, 14, 24, 3
 RAISERS_PER_METER, MIXED_PARTS = 3, 3
+START_REPEATS, GROUP_REPEATS, GROUP_TRY_CAP, GROUP_TIME_SHARE = ((2, 4),), ((16, 64), (4, 16)), 1e9, 0.7
+LEAST_START_COST, START_GAIN, SECOND_FALL, GROUPS_COMPARED, MOST_WAYS = 3000, 2, 2, 48, 32
 FRONT_HEIGHTS, USUAL_FRONT_HEIGHT = (0.5, 0.75, 0.9, 0.97, 0.995), 0.97
 
 
@@ -49,7 +53,7 @@ def put(steps, i, step):
 class Parts:
     def __init__(self, engine, schema):
         self.e, self.s, self.until, self.front, self.times = engine, schema, float("inf"), [], REPEAT_COUNTS
-        self.end = schema.finish
+        self.end, self.joined, self.moving = schema.finish, set(), set()
         self.calls = [n for n in schema.calls if n not in schema.outside and n not in schema.build and n != self.end[0]["c"]]
         self.single = [{"c": n, "a": a, "n": 1} for n in self.calls for a in [{}, *({o["name"]: k} for o in schema.calls[n]["args"] if o.get("options") and o["kind"] != "list" for k in range(1, len(o["options"])))]]
         self.near = self.single + [{**z, "a": {**z["a"], a["name"]: v}} for z in self.single for a in self.numbers(z) for v in (1, 2) if a["lo"] <= v <= a["hi"]]
@@ -60,19 +64,24 @@ class Parts:
     def numbers(self, step):
         return [a for a in self.s.calls[step["c"]]["args"] if a["kind"] == "int" and not a.get("options")]
 
-    def values(self, forms, cost=PART_TRY_CAP, group=PARTS_PER_ASK, call=None, front=None, each=1):
+    def values(self, forms, cost=PART_TRY_CAP, group=PARTS_PER_ASK, call=None, front=None, each=1, read=None):
+        read = read or functools.partial(self.value, call=call)
+
         def run(some):
             if self.late():
                 return [(0, 0)] * len(some)
             tries = [{"steps": [*(self.front if front is None else front), *f, *self.end], "digest": "none", "max_ins": int(cost), "only": PART_FIELDS} for f in some]
             a = self.e.ask({"steps": [], "digest": "none", "tries": tries}, cost)
-            return [self.value(x, call) for x in a["tries"]] if a and len(a.get("tries", ())) == len(some) else [(0, 0)] * len(some)
+            return [read(x) for x in a["tries"]] if a and len(a.get("tries", ())) == len(some) else [(0, 0)] * len(some)
         return [v for part in self.e.map(run, [forms[i:i + group] for i in range(0, len(forms), group)], each) for v in part]
 
-    def value(self, a, call=None):
+    def work(self, a):
         if not a.get("ok") or a.get("stopped") or a["odd"] or any(s["skipped"] for s in a["steps"]):
             return 0, 0
-        ins, sent = (sum(s[k] for s in a["steps"]) for k in ("ins", "sent"))
+        return tuple(sum(s[k] for s in a["steps"]) for k in ("ins", "sent"))
+
+    def value(self, a, call=None):
+        ins, sent = self.work(a)
         return (ins / sent, a["calls"].get(call, {}).get("max", 0) if call else ins) if sent else (0, 0)
 
     def often(self, forms):
@@ -323,8 +332,8 @@ class Parts:
         ways = [(f, x[2], x[4]) for x in front for f in self.fronts(*x[3])]
         return max(((v, *w) for w, (v, _) in zip(ways, self.values([[*f, {"n": MIDDLE_REPEATS, "s": p}] for f, p, _ in ways]))), key=lambda x: x[0], default=(0,))
 
-    def grown(self, make, most):
-        n = step = MIDDLE_REPEATS
+    def grown(self, make, most, n=MIDDLE_REPEATS):
+        step = n
         best = 0
         while step:
             tries = [make(n + step * k) for k in (1, 2, 3)]
@@ -405,19 +414,84 @@ class Parts:
             front = sorted(((v, n, f) for (v, n, _), f in zip(self.often(l), l) if v), key=lambda x: -x[0])[:BEAM_WIDTH]
             if front:
                 live.append([float("inf"), front, set(), front[:1], [], REPEAT_COUNTS])
-        every = sorted(live, key=lambda x: -x[3][-1][0])
-        while live and not self.late():
-            now = max(live, key=lambda x: (x[0], x[3][-1][0]))
-            self.front, self.times = now[4:]
-            now[0] = self.step(*now[1:4])
-            if now[0] <= LEAST_STEP_GAIN:
-                live.remove(now)
-        self.front, self.times, self.until = [], REPEAT_COUNTS, max(time.time(), start + until) + ENDING_TIME_SHARE * until
-        every.sort(key=lambda x: -x[3][-1][0])
-        for *_, path, front, _ in every[:KINDS_FOLLOWED]:
+        for path, front in self.climbed(live, start + until, until):
             forms, form = [f for _, _, f in path], path[-1][2]
             if front:
                 self.mixed(front, form, way[2], most, found, rough)
                 found(forms, [self.grown(lambda n: [*front, {"n": n, "s": form}], most)])
             else:
                 found(forms, [[{"n": n, "s": f}] for _, n, f in path[-LATEST_FORMS:-1]] + self.wide(*path[-1], most))
+
+    def climbed(self, live, end, until):
+        every = list(live)
+        while live and not self.late():
+            now = max(live, key=lambda x: (x[0], x[3][-1][0]))
+            self.front, self.times = now[4:]
+            now[0] = self.step(*now[1:4])
+            if now[0] <= LEAST_STEP_GAIN:
+                live.remove(now)
+        self.front, self.times, self.until = [], REPEAT_COUNTS, max(time.time(), end) + ENDING_TIME_SHARE * until
+        return [(path, front) for *_, path, front, _ in sorted(every, key=lambda x: -x[3][-1][0])[:KINDS_FOLLOWED]]
+
+    def lasting(self, front, form):
+        return max((v, n) for (v, _), n in zip(self.values([[*front, {"n": n, "s": form}] for n in REPEAT_COUNTS]), REPEAT_COUNTS))
+
+    def every(self):
+        out = []
+        for c in (c for c in self.calls if not self.s.calls[c].get("auto")):
+            ways = {a["name"]: [*range(len(a["options"]))] if a.get("options") else sorted({a["lo"], a["hi"], *a.get("learned", ())}) for a in self.s.calls[c]["args"] if a["kind"] != "list" and (a.get("options") or a["kind"] == "int")}
+            some = [dict(zip(ways, v)) for v in itertools.product(*ways.values())] if math.prod(map(len, ways.values())) <= MOST_WAYS else [{}, *({name: v} for name, l in ways.items() for v in l[1:])]
+            out += [{"c": c, "a": a, "n": 1} for a in some]
+        return out
+
+    def growth(self, programs, repeats):
+        def run(some, n):
+            return self.values([[*front, {"n": n, "s": form}] for front, form in some], GROUP_TRY_CAP, read=self.work)
+        out, open_ = [(0, 0)] * len(programs), range(len(programs))
+        for low, high in repeats:
+            many = dict(zip(open_, run([programs[i] for i in open_], high)))
+            ran = [i for i in open_ if many[i][0]]
+            for i, (ins, sent) in zip(ran, run([programs[i] for i in ran], low)):
+                work, size = many[i][0] - ins, many[i][1] - sent
+                out[i] = (work / (high - low), work / size if size >= high - low else 0) if ins else (0, 0)
+            open_ = [i for i in open_ if not many[i][0]]
+        return out
+
+    def possible(self, front, forms):
+        ran = lambda a: (a.get("ok") and not any(s["skipped"] for s in a["steps"][:-1]),)
+        return [f for f, (ok, *_) in zip(forms, self.values(forms, GROUP_TRY_CAP, front=front, read=ran)) if ok]
+
+    def starts(self, one):
+        own = [ins for ins, _ in self.growth([([], [x]) for x in one], START_REPEATS)]
+
+        def behind(i):
+            got = self.growth([([], [one[i], *[x] * n]) for n in (1, 2) for x in one], START_REPEATS) if own[i] else ()
+            return [(a - own[i], one[i], x) for x, alone, (a, _), (b, _) in zip(one, own, got, got[len(one):]) if a and b and a - own[i] >= max(LEAST_START_COST, START_GAIN * alone, SECOND_FALL * (b - a))]
+        best = {}
+        for _, setup, x in sorted((t for l in self.e.map(behind, range(len(one))) for t in l), key=lambda t: -t[0]):
+            best.setdefault(x["c"], (setup, x))
+        return list(best.values())
+
+    def groups(self, most, until, found, seed=0):
+        start, one = time.time(), self.every()
+        self.until = start + GROUP_TIME_SHARE * until
+        starts = self.starts(one)
+        jobs = [(setup, *f) for setup, x in starts for f in ([x], *self.possible([setup], [[z, x] for z in one]))]
+        random.Random(seed).shuffle(jobs)
+
+        def around(job):
+            setup, *form = job
+            forms = [form, *([*form, z] for z in one)]
+            got = [(v, setup, f) for (_, v), f in zip(self.growth([([setup], f) for f in forms], GROUP_REPEATS), forms) if v > 0]
+            return not self.late(), sorted(got, key=lambda t: -t[0])[:BEAM_WIDTH]
+        rows, kinds = self.e.map(around, jobs), {}
+        for v, setup, f in sorted((t for _, l in rows for t in l), key=lambda t: -t[0]):
+            kinds.setdefault(tuple(z["c"] for z in f), (v, setup, f))
+        self.e.log(f"groups: {len(one)} calls with options, {len(starts)} expensive ones used up by themselves, {sum(whole for whole, _ in rows)} of {len(jobs)} pairs of them with a call in front were tried with every call behind in {time.time() - start:.0f}s; best for each unit sent: " + (", ".join(f"{v:,.0f}" for v, *_ in list(kinds.values())[:STARTING_FORMS]) or "none"))
+        self.until, best = start + until, list(kinds.values())[:GROUPS_COMPARED]
+        whole = self.e.map(lambda t: self.lasting([t[1]], t[2]), best)
+        live = [[float("inf"), [(v, n, f)], set(), [(v, n, f)], [setup], REPEAT_COUNTS] for (v, n), (_, setup, f) in sorted(zip(whole, best), key=lambda t: -t[0][0])[:STARTING_FORMS] if v]
+        found([f for _, [(*_, f)], *_ in live], [[*x[4], {"n": x[1][0][1], "s": x[1][0][2]}] for x in live])
+        for path, front in self.climbed(live, start + until, until):
+            found([f for *_, f in path], [self.grown(lambda n: [*front, {"n": n, "s": f}], most, m) for _, m, f in path[-LATEST_FORMS:]])
+        self.front = []
