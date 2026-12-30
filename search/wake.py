@@ -15,7 +15,7 @@ sys.path.insert(0, str(HERE))
 import take
 from engine import COST_FIELDS, DEFAULT_BUDGET, TRY_SLACK, Budget, Engine, caller, in_turns
 from project import place
-from steps import bounds, default_step, finished, flat, is_object, maker_shapes, names, nodes, text, wait_steps
+from steps import bound, bounds, default_step, finished, flat, is_object, maker_shapes, names, nodes, text, wait_steps
 
 WAKE_TRY_CAP, WAKE_PER_ASK = 1e9, 16
 LONGEST_FORM, WRITTEN_OUT_STEPS = 40, 24
@@ -29,6 +29,10 @@ def unlike(forms):
 
 def one_by_one(form):
     return [{**z, "n": 1} for z in form for _ in range(z.get("n", 1))] if sum(z.get("n", 1) for z in form) <= WRITTEN_OUT_STEPS else form
+
+
+def written(steps):
+    return [l for s in steps for l in (written([bound(b, 0, 0) for b in s["s"]]) if "s" in s else [s])]
 
 
 def put(steps, i, step):
@@ -208,9 +212,12 @@ class Waker:
             return None
         args = {a["name"]: a for a in self.s.calls[c]["args"]}
         for k, v in raw.items():
-            if k not in args or isinstance(v, dict):
+            if k not in args or isinstance(v, dict) and args[k]["kind"] != "id":
                 return None
             a = args[k]
+            if isinstance(v, dict):
+                base[k] = v
+                continue
             lo, hi = bounds(a)
             if a["kind"] == "list":
                 if not isinstance(v, list) or not all(type(x) is int and (lo <= x <= hi or is_object(a)) for x in v):
@@ -223,8 +230,8 @@ class Waker:
         return {"c": c, "a": base, "n": n}
 
     def normalize_form(self, raw_steps):
-        steps = flat(raw_steps)
-        if not steps or len(steps) > LONGEST_FORM or any("s" in s or "c" not in s for s in steps):
+        steps = written(raw_steps)
+        if not steps or len(steps) > LONGEST_FORM or any("c" not in s for s in steps):
             return None
         norm = [self.normalize_step(z) for z in steps]
         return norm if all(norm) else None
