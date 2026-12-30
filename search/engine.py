@@ -43,6 +43,7 @@ CLEARLY_MORE, SLIGHTLY_MORE = 1.1, 1.05
 DEFAULT_BUDGET, UNLIMITED_BUDGET = 3e12, 1e18
 LARGEST_RUN_DIVISOR, LARGEST_BATCH_DIVISOR = 25, 10
 TRY_SLACK, STATE_SLACK = 1e7, 1e8
+READ_AT_ONCE = 1 << 20
 SHORT_RUN_CAP, ANY_RUN_CAP, MAKE_CAP = 1e9, 1e13, 1e10
 COST_MARGIN, CAP_MARGIN, LOOSE_CAP_MARGIN, COST_GUESS_MARGIN = 1.1, 1.3, 1.5, 1.5
 CONFIRM_SEEDS = 1, 2
@@ -481,6 +482,28 @@ def started(command, **how):
     return process
 
 
+def exchanged(process, text, lines, until):
+    into, out, left, got, there, ways = process.stdin.fileno(), process.stdout.fileno(), memoryview(text.encode()), [], 0, select.poll()
+    os.set_blocking(into, False)
+    ways.register(out, select.POLLIN)
+    ways.register(into, select.POLLOUT)
+    while there < lines:
+        ready = dict(ways.poll(1000 * max(0, until - time.time()) if until and not got else None))
+        if not ready:
+            return None
+        if out in ready:
+            part = os.read(out, READ_AT_ONCE)
+            if not part:
+                raise ConnectionError
+            got.append(part)
+            there += part.count(b"\n")
+        if into in ready:
+            left = left[os.write(into, left):]
+            if not left:
+                ways.unregister(into)
+    return b"".join(got).decode().split("\n")[:lines]
+
+
 def named(steps, seed=0):
     return hashlib.blake2b(json.dumps([steps, seed]).encode(), digest_size=8).hexdigest()
 
@@ -573,12 +596,11 @@ class Engine:
         for _ in range(2):
             try:
                 p = self.workers.get(exe) or self.workers.setdefault(exe, self.start(exe))
-                p.stdin.write(text)
-                p.stdin.flush()
-                if self.until and not select.select([p.stdout], [], [], max(0, self.until - time.time()))[0]:
+                got = exchanged(p, text, len(group or [program]), self.until)
+                if got is None:
                     self.renew(exe)
                     break
-                answers = [later(json.loads(p.stdout.readline()), self.setting) for _ in group or [program]]
+                answers = [later(json.loads(line), self.setting) for line in got]
                 return {"ok": True, "spent": sum(a["spent"] for a in answers), "group": answers} if group else answers[0]
             except (OSError, ValueError):
                 if p := self.workers.get(exe):
