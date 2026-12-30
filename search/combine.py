@@ -18,8 +18,8 @@ FORM_SIZES, FORMS_PER_CALL, SMALL_FORM_DIVISOR, GROWN_COST_SHARE = (4, 64, 512, 
 CLIMB_STEPS, JOBS_PER_WAVE = 5, 8
 MAKER_SHARE, LEAST_MAKER_SHARE, MAKER_VISITS, IDLE_TUNINGS = 0.3, 0.03, 3, 2
 TOGETHER_STEPS, TOGETHER_REPEATS, TOGETHER_DRAWS = 8, tuple(4 ** k for k in range(1, 8)), 6
-GROUP_SIZES, GROUP_ROUNDS, GROUPS_PER_ASK, GROUPS_GROWN, GROUPS_KEPT, NEAR_SHARE, GROUP_ASKS, LARGEST_GROUP = (2, 3, 4), (4, 16), 32, 3, 12, 0.5, 8, 1 << 20
-VISIT_PRIORS = {"group": 0.05, "visit": 0.1}
+GROUP_SIZES, GROUP_ROUNDS, GROUPS_PER_ASK, FIRST_GROUPS, GROUPS_GROWN, GROUPS_KEPT, NEAR_SHARE, GROUP_ASKS, LARGEST_GROUP = (2, 3, 4), (4, 16), 64, 4, 3, 12, 0.5, 8, 1 << 20
+VISIT_PRIORS, UNPROVED_SHARE, UNPROVED_LOOKS = {"group": 0.05, "visit": 0.1}, 0.1, 4
 
 
 def leaves(step):
@@ -71,7 +71,7 @@ def first(v):
 class Combine:
     def __init__(self, engine, seed):
         self.e, self.s, self.seed = engine, engine.schema, seed
-        self.sums, self.moves, self.tried = Shared({"turn": 0, "paid": 0, "tries": 0, "better": 0, "open": 0, "making": 0}), {}, set()
+        self.sums, self.moves, self.tried = Shared({"turn": 0, "paid": 0, "tries": 0, "better": 0, "open": 0, "making": 0, "groups": 0, "gained by group": 0, "gained by visit": 0}), {}, set()
         self.others, self.kept, self.purse, self.good, self.grown = collections.defaultdict(dict), {}, 0, [], {}
         engine.journal.on.update(edits=self.learn, other=self.another)
         self.options = {n: {a["name"] for a in c["args"] if a["kind"] == "choice"} for n, c in self.s.calls.items()}
@@ -607,6 +607,7 @@ class Combine:
                 self.pay(spent - more * (not maker), maker)
         self.sums.add("tries", len(rows))
         self.sums.add("better", sum(g > 0.02 for _, g in gains))
+        self.sums.add("gained by visit", 0 if maker else max(g for _, g in gains))
         self.e.journal.read()
         least_cost = EXPENSIVE_PART_SHARE * max(best.values())
         if any(l[0].cost > SLIGHTLY_MORE * max(least_cost, best.get(n, 0)) for n, l in self.e.finds().items()):
@@ -625,10 +626,11 @@ class Combine:
         return before, [*body[:i], *([step] if how < 3 else []), *body[i + (how > 1):]], last
 
     def groups(self, r, f, share, money):
-        steps, small = self.steps(f), share / GROUP_ASKS / GROUPS_PER_ASK / len(GROUP_ROUNDS)
+        steps, small = self.steps(f), share / GROUP_ASKS / GROUPS_PER_ASK
         best, spent, rated, known = {n: l[0].cost for n, l in self.e.finds().items()}, 0, [], set()
-        moved = False
+        moved, gain, drawn, size = False, 0, 0, FIRST_GROUPS
         if len({*self.calls, *self.s.build} - {leaves(steps[-1])[-1]["c"]}) < 2:
+            self.sums.add("groups", -share)
             return moved
 
         def ask(tails, cap, end):
@@ -644,18 +646,23 @@ class Combine:
         tries = lambda x, rounds: [*x[0], {"n": rounds, "s": x[1]}, x[2]]
         sent = lambda t: sum(z.get("sent", 0) or z.get("calls", 0) for z in t["steps"])
         for _ in range(GROUP_ASKS ** 2):
-            some = [x for x in (self.near(r, r.choice(self.good)[1]) if self.good and r.random() < NEAR_SHARE else self.group(r, steps) for _ in range(GROUPS_PER_ASK)) if 1 < len(x[1]) <= TOGETHER_STEPS and (text := json.dumps(x)) not in known and not known.add(text)]
-            got = ask([tries(x, n) for x in some for n in GROUP_ROUNDS], small, share / 2) if some else []
+            some = [x for x in (self.near(r, r.choice(self.good)[1]) if self.good and r.random() < NEAR_SHARE else self.group(r, steps) for _ in range(size)) if 1 < len(x[1]) <= TOGETHER_STEPS and (text := json.dumps(x)) not in known and not known.add(text)]
+            got = ask([tries(x, GROUP_ROUNDS[0]) for x in some], small, share / 2) if some else []
             if not got:
                 break
-            moved = True
-            for x, few, many in zip(some, got[::2], got[1::2]):
-                if few and many and not many[0].get("stopped"):
-                    size = max(1, sent(many[0]) - sent(few[0]))
+            moved, drawn = True, drawn + len(some)
+            size = max(1, min(GROUPS_PER_ASK, int((share / 2 - spent) / max(1, spent / drawn))))
+            looks, again = [(cost, cost / max(1, sent(t[0])), n, i) for i, t in enumerate(got) if t for n, cost in t[1].items() if n in best and caller(n) == some[i][2]["c"]], {}
+            for by in (0, 1):
+                for n in {t[2] for t in looks}:
+                    again |= dict.fromkeys(t[3] for t in sorted((t for t in looks if t[2] == n), key=lambda t: -t[by])[:GROUPS_GROWN])
+            for i, many in zip(again, ask([tries(some[i], GROUP_ROUNDS[1]) for i in again], small, share / 2) if again else ()):
+                x, few = some[i], got[i]
+                if many and not many[0].get("stopped"):
+                    each_sent = max(1, sent(many[0]) - sent(few[0]))
                     each = max(1, (many[0]["spent"] - few[0]["spent"]) / (GROUP_ROUNDS[1] - GROUP_ROUNDS[0]))
-                    ways = [(cost - few[1].get(n, 0), n) for n, cost in many[1].items() if n in best and cost > (1 + (GROUP_ROUNDS[1] / GROUP_ROUNDS[0] - 1) / 2) * few[1].get(n, 0) and few[1].get(n, 0)]
-                    ways = [(more, n) for more, n in ways if caller(n) == x[2]["c"]]
-                    rated += [(more / size * self.grown.get(json.dumps(x), 1), more / (GROUP_ROUNDS[1] - GROUP_ROUNDS[0]), each, n, x) for more, n in ways]
+                    ways = [(cost - few[1].get(n, 0), n) for n, cost in many[1].items() if n in best and cost > (1 + (GROUP_ROUNDS[1] / GROUP_ROUNDS[0] - 1) / 2) * few[1].get(n, 0) and few[1].get(n, 0) and caller(n) == x[2]["c"]]
+                    rated += [(more / each_sent * self.grown.get(json.dumps(x), 1), more / (GROUP_ROUNDS[1] - GROUP_ROUNDS[0]), each, n, x) for more, n in ways]
             for n in {t[3] for t in rated}:
                 self.good += [(t[0], t[4]) for t in sorted((t for t in rated if t[3] == n), key=lambda t: -t[0])[:GROUPS_GROWN]]
             self.good = list({json.dumps(t[1]): t for t in sorted(self.good, key=lambda t: t[0])}.values())[-GROUPS_KEPT:]
@@ -672,12 +679,21 @@ class Combine:
                 self.grown[json.dumps(x)] = min(1, cost / more / rounds)
                 self.good = sorted(((rate * self.grown[json.dumps(x)] if y == x else rate, y) for rate, y in self.good), key=lambda t: t[0])
                 self.sums.add("better", cost > SLIGHTLY_MORE * best[n])
+                gain = max(gain, min(1, math.log10(cost / best[n])) if cost > SLIGHTLY_MORE * best[n] else 0)
+        self.sums.add("groups", spent - share)
+        self.sums.add("gained by group", gain)
         self.e.journal.read()
         return moved
 
-    def often(self, kind):
-        n, gain = self.moves.get((kind,), (0, 0))
-        return (VISIT_PRIORS[kind] + gain) / (1 + n)
+    def allowed(self, held, money):
+        with self.sums.lock:
+            fits = self.sums["gained by group"] > 0 or self.sums["groups"] + held <= UNPROVED_SHARE * money
+            self.sums["groups"] += held * fits
+            return fits
+
+    def often(self, kind, share):
+        spent = self.sums["groups"] if kind == "group" else self.sums["paid"] - self.sums["groups"]
+        return (VISIT_PRIORS[kind] + self.sums["gained by " + kind]) / (1 + max(0, spent) / share)
 
     def work(self, money):
         idle, self.sums["open"] = 0, max(self.sums["open"], money * OPEN_MONEY_SHARE)
@@ -705,10 +721,10 @@ class Combine:
                 better = f.cost > SLIGHTLY_MORE * old.cost
                 tuned, gained, still = tuned + 1, gained + better, 0 if better else still + 1
             target = max(order, key=lambda t: worth[order.index(t)]) if turn == 1 else r.choices(order, worth)[0]
-            old = {n: l[0].cost for n, l in self.e.finds().items()}
-            kind = "group" if not tuned and turn > 1 and r.random() < self.often("group") / (self.often("group") + self.often("visit")) else "visit"
-            moved = not tuned and (self.groups if kind == "group" else self.visit)(r, cheapest(found[target]), *([] if kind == "group" else [finds]), share, money)
-            if moved:
-                now = max((l[0].cost / old[n] for n, l in self.e.finds().items() if n in old), default=1)
-                self.e.journal.tell("edits", (kind,), [((kind,), max(0, min(1, math.log10(now))))])
+            kind = "group" if not tuned and turn > 1 and r.random() < self.often("group", share) / (self.often("group", share) + self.often("visit", share)) else "visit"
+            proved = self.sums["gained by group"] > 0
+            held, kinds = share if proved else UNPROVED_SHARE * money / UNPROVED_LOOKS, [] if tuned else ["group"] if kind == "group" else ["visit", "group"]
+            moved = False
+            for kind in kinds:
+                moved = moved or (self.visit(r, cheapest(found[target]), finds, share, money) if kind == "visit" or not self.allowed(held, money) else self.groups(r, cheapest(found[target]), held, money))
             idle = 0 if gained or moved else idle + 1
