@@ -461,7 +461,7 @@ def carry_values(e, files, share=CARRY_SHARE, own=()):
 
     def fill_up(call, i, large, now):
         def fitting(k):
-            room = min(((of - now["room"].get(limit, (floor,))[-1]) / (top - floor) for limit, (floor, of, top) in growing(call, k).items()), default=0)
+            room = min(((of - now.get("room", {}).get(limit, (floor,))[-1]) / (top - floor) for limit, (floor, of, top) in growing(call, k).items()), default=0)
             return rows[k][3]["ins"] * room, k, rows[k][2] * room
 
         rows, left = judged[call], lambda: min(e.budget / LARGEST_BATCH_DIVISOR, start + paid + money - e.spent)
