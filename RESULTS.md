@@ -34,7 +34,7 @@ The file of `--out` has the same with the programs: in `results`, `target` is `c
 everything inside and `time:NAME` for the slowest by estimate. `claim` always counts instructions, `estimate` the estimated time in instructions;
 the `seeds` of a `time:NAME` are estimates. While a search runs, the most expensive calls so far are in `FILE.part`, not yet confirmed.
 
-With `--from FILES` a search also begins with what others found: results of `find.py` or `loops.py`, saved programs, or files of a memory, of components whose workers are built beside this one. States are carried over where a call of this component has the arguments of theirs. What their programs make for an argument of this one is tried in every call, a little of it first, then as much as a run may cost, the most work for each unit sent first. It takes at most a fifth of the budget; the lines `carried` and `values` of the log say what came of it.
+With `--from FILES` a search also begins with what others found: results of `find.py` or `loops.py`, saved programs, or files of a memory, of components whose workers are built beside this one. States are carried over where a call of this component has the arguments of theirs. What their programs make for an argument of this one is tried in every call, a little of it first, then as much as a run may cost, the most work for each unit sent first. If one value reaches a limit and leaves room under others, that room is filled with other values, as long as their costs add up. With a memory file of this component itself among the files, the values are also put in front of the programs that it knows already, cheap values first. Making and trying values, values in front of known programs, and states each get a tenth of the budget, so 0.3 of it together at most, and three times as much in a job of the kind `carry` of `rounds.py`; a run that has begun may go a little beyond its share. The lines with `carried`, `values` and `programs known` in the log say what came of it.
 
 A search finds what it finds: other seeds bring other things. That nothing was found does not show that nothing is there.
 
@@ -91,12 +91,17 @@ is a `loops.py` that starts from the finds and loops of the memory. Every kind i
 their time in others, then the next job is of the kind with the most gain for its time since it last gained, where one more doubling is hoped for: what brings nothing comes less and less often. If it is
 stopped, only the running jobs are lost: with the same `--log` it goes on. A job that ended with an error is `FAILED`. `--show` prints what it
 found and when.
+`left out` in the line of a job names what did not enter the memory, or left it: programs of 20,000 characters and more (`too long`, with the
+highest cost among them), which stay only if they cost at least a quarter more than what is known, and only up to 10,000,000 characters for all of a component together;
+finds below 1e5, or below a thousandth of the most expensive call if that costs less than 1e8 (`too cheap`); `states too long`; and finds that stood beside
+others and had to go, because another one with the same cause costs about as much or more, or because there were too many (`set aside before`).
 
 The gain of a job is in doublings: a find or a loop that is twice as expensive as the best one before it counts 1. The first loop of a call
 in a list (for each unit sent, in a second) counts 1 as well, but not if it only comes from a saved one. Less than 10% more counts nothing,
 nor does a loop below 10 instructions for each unit or half of the time.
-A new cause counts 10 more: work from 1e8 up in a part of a call that cost less before, and at least half of it at other places in the code than that of every known find
-(`causes` in the log, `--show` lists them). Only such finds are run again to see where their work is done, others cost nothing.
+A new cause counts 10 more: a find from 1e8 up with at least half of its work at other places in the code than every known find
+(`causes` in the log, `--show` lists them). If the most expensive call that is known of a component costs less than 1e8, a tenth of its cost is the limit instead,
+for causes and for gains. Every find above the limit that enters the memory is run once more to see where its work is done, whatever job it comes from; cheaper ones are not.
 Loops take `--loop-share` of the time of a component, a quarter without it: a job of them is as long as all before it together, from two
 to ten minutes, and the next one comes when the other jobs have made up for it. One comes early if a loop that is not confirmed yet would be the best, or if nothing else is left to do.
 
@@ -107,17 +112,17 @@ its kind have half as many processes.
 A kind of job rests for a component once more than half of its time there, and at least 5 minutes, brought no gain, after two jobs if it draws
 at random; an ordinary search, from which all others begin, has 20 minutes. Its time goes to what still gives. It wakes for one more job when
 there is something new for it: for `pairs` a new state, for `loops` a gain of another kind or a loop that waits and would be the best, for
-`carry` a gain of another component that is no loop, for all a new build of the worker. A kind that failed three times in a row is left out. When all kinds
+`carry` a gain, not of a loop, in a component whose states or values fit this one, for all a new build of the worker. A kind that failed three times in a row is left out. When all kinds
 rest for all components the run ends before `--hours` and says what each component brought last, what rests, and the last error. The log
 decides this: a run with the same `--log` ends at once, a new log begins again. A rest does not show that nothing is left: rare finds come
 late, mostly in large components.
 
-What one component finds is tried in the others by jobs of the kind `carry`: a `find.py` that begins with the most expensive states and with everything new that is made for arguments of its component, from all files of the memory whose workers are built beside its own, each find once, and that leaves out most of an ordinary search. There is one when others have found something new.
+What one component finds is tried in the others by jobs of the kind `carry`: a `find.py` that begins with the most expensive states and with everything new that is made for arguments of its component, from all files of the memory whose workers are built beside its own, and that leaves out most of an ordinary search. There is one when others have found something new. A component that takes values of others gets one, too, when it has found expensive programs of its own since the last one: then all known values are tried again, in front of these programs. Finds that came from such a job don't call for the next one. What was given counts as tried only if the job ended well.
 
 Jobs of the kind `compared` look for numbers that only work close to a value that the code compares them with: a `find.py --compared` that begins with such numbers in place of programs drawn at random, and that leaves out the rest of an ordinary search. The first one builds `worker_cmp` in the folder of the component; if that can't be done, or the folder is not up to date, the kind is left out like any other that keeps failing. A number without which a program doesn't get to a new place in the code, and that no usual number (the lowest, the next, the highest) can stand in for, is learned: the memory keeps it with its call and argument (`value`), and all later jobs of the component offer the four newest of each argument beside the limits of the schema. The log says how many each job learned.
 
 The memory (`--memory`) has a file for each component, a line for each find and each state with its program. Only the best for each place
-stays, for loops the best of each call, list and trigger; `open` are loops that were not confirmed in time, the next job of the kind `loops`
+stays, and beside it up to four finds for the same call or part whose work is done at other places in the code; for loops the best of each call, list and trigger; `open` are loops that were not confirmed in time, the next job of the kind `loops`
 begins with them. Of the states in which the same levels are high two stay: the cheapest, and the one in which the most light calls cost
 clearly more or less than there. Each state is asked for these costs (`light`) when it is checked. Finds by time have places of their own, and one counts as better or as a gain only if it is more than a quarter above
 what the memory knows for the same part or the same calling step, by time or by the estimate of an ordinary find.
