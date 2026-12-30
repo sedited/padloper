@@ -41,7 +41,11 @@ class MemoryTest(unittest.TestCase):
 
     def test_what_stays_out(self):
         long = {**find(9e9), "program": {"steps": [{"c": "Add", "a": {"x": i}} for i in range(2000)]}}
-        self.assertEqual(self.m.add([long, find(5e4)]), [])
+        self.m.add([find(8e9)])
+        left = []
+        self.assertEqual(self.m.add([long, find(5e4, "call:Small")], left), [])
+        self.assertEqual(left, [(5e4, False)])
+        self.assertEqual([g[3] for g in self.m.add([{**long, "cost": 2e10}])], [2e10])
         self.assertEqual([p.name for p in Path(self.folder.name).iterdir()], ["toy.jsonl"])
 
     def test_another_worker_makes_costs_old_and_states_new(self):

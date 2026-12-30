@@ -13,10 +13,11 @@ from types import SimpleNamespace
 
 import loops
 import replay
-from engine import CAUSE_COST, CLEARLY_MORE, COST_CLASS_FACTOR, HIGH_LEVEL_SHARE, LEAST_TIME_LEAD, PART_SEPARATOR, Schema, by_time, count, made_by, names
+from engine import CAUSE_COST, CLEARLY_MORE, COST_CLASS_FACTOR, HIGH_LEVEL_SHARE, LEAST_TIME_LEAD, PART_SEPARATOR, Schema, by_time, count, instructions, made_by, names
 from project import place
 
-REPLAY_CAP, LEAST_SAVED_COST, LONGEST_LINE = 2e11, 1e5, 20000
+REPLAY_CAP, LEAST_SAVED_COST, LONGEST_LINE, LONG_LINES = 2e11, 1e5, 20000, 1e7
+SMALL_CAUSE_SHARE = 0.1
 SAVED_VALUE_SHARE, NEAR_BEST_SHARE = 0.98, 0.9
 BEGUN_ROUNDS, SAVED_ROUNDS, WHOLE_PROGRAMS = (0, 2), 4, 20
 LEAST_RATES = loops.LEAST_RATE, loops.INSTRUCTIONS_PER_SECOND / 2
@@ -213,6 +214,18 @@ def built_differently(states):
     return groups
 
 
+def dearest(lines):
+    return max((instructions(d) for d in lines if d["what"] == "find"), default=0)
+
+
+def least_saved(most):
+    return LEAST_SAVED_COST * min(1, most / CAUSE_COST)
+
+
+def least_cause(most):
+    return CAUSE_COST if most >= CAUSE_COST else SMALL_CAUSE_SHARE * most
+
+
 def steady(d):
     return d["what"] == "loop" and "list" in d
 
@@ -226,6 +239,9 @@ class Memory:
 
     def of(self, what):
         return [d for d in self.lines() if d["what"] == what]
+
+    def dearest(self):
+        return dearest(self.lines())
 
     def learned(self):
         return [[d["call"], d["argument"], d["value"]] for d in self.of("value")]
@@ -257,8 +273,11 @@ class Memory:
             return bool(old)
         return self.change(f)
 
-    def add(self, new):
+    def add(self, new, left=None):
+        left = [] if left is None else left
+
         def f(lines):
+            least = least_saved(dearest([*lines, *new]))
             number, gains, places = max((d.get("n", 0) for d in lines), default=0), [], {}
             first = number
 
@@ -281,9 +300,14 @@ class Memory:
             for d in lines:
                 places.setdefault(self.place(d), d)
             for d in new:
-                if len(json.dumps(d)) >= LONGEST_LINE or d["what"] == "find" and d["cost"] < LEAST_SAVED_COST:
+                if d["what"] == "find" and d["cost"] < least:
+                    left.append((d["cost"], False))
                     continue
                 old = None if d["what"] == "state" else places.get(self.place(d))
+                if len(json.dumps(d)) >= LONGEST_LINE and not (d["what"] == "find" and d["cost"] > replay.SLOWER_FACTOR * known_for(d) and sum(n for n in (len(json.dumps(x)) for x in [d, *lines] if x is not old) if n >= LONGEST_LINE) <= LONG_LINES):
+                    if d["what"] == "find" and (old is None or self.better(d, old)):
+                        left.append((d["cost"], True))
+                    continue
                 if old is None and d["what"] == "find" and by_time(d["target"]) and d["cost"] <= LEAST_TIME_LEAD * known_for(d):
                     continue
                 if old is not None and not self.better(d, old):
@@ -366,8 +390,8 @@ def better_loops(gains):
     return out
 
 
-def doublings(gains):
-    return sum(math.log2(now / before) if before else 1 for before, now, _ in better_loops(gains)) + sum(math.log2(now / max(CAUSE_COST / 2, before or 0)) for what, _, before, now, line in gains if what == "find" and now >= CAUSE_COST and now > max(CAUSE_COST / 2, (LEAST_TIME_LEAD if by_time(line["target"]) else 1) * (before or 0)))
+def doublings(gains, least=CAUSE_COST):
+    return sum(math.log2(now / before) if before else 1 for before, now, _ in better_loops(gains)) + sum(math.log2(now / max(least / 2, before or 0)) for what, _, before, now, line in gains if what == "find" and now >= least and now > max(least / 2, (LEAST_TIME_LEAD if by_time(line["target"]) else 1) * (before or 0)))
 
 
 def branch(root, name, files, note):
