@@ -21,6 +21,8 @@ GROUP_REPEATS, GROUP_TRY_CAP, GROUP_TIME_SHARE = ((16, 64), (4, 16)), 1e9, 0.7
 SETUPS_DRAWN, OBJECTS_DRAWN, STARTS_PER_CALL, MOST_STARTS, GROUPS_COMPARED, MOST_WAYS = 128, 3, 3, 64, 48, 32
 # 46,000 tries took one process 34 seconds
 MOST_PAIRS = 60_000
+# 198,000 tries took 16 processes 17 seconds
+MOST_TRIES = 250_000
 FRONT_HEIGHTS, USUAL_FRONT_HEIGHT = (0.5, 0.75, 0.9, 0.97, 0.995), 0.97
 
 
@@ -419,19 +421,33 @@ class Parts:
         if len(setups) < len(one) or wide:
             self.e.log(f"groups: {len(setups)} of {len(one)} calls with options were tried in front of all others" + (f"; not every combination of arguments was tried of {', '.join(wide)}" if wide else ""))
 
+        return self.placed([[[z], *one] for z in setups] + ([[[self.drawn(r, r.choice(calls))], *(self.drawn(r, c) for c in calls)] for _ in range(SETUPS_DRAWN)] if calls else []), STARTS_PER_CALL)
+
+    def placed(self, tries, each):
         def behind(t):
             setup, *some = t
-            (own, size), *got = self.values([[setup], *([setup, x] for x in some)], GROUP_TRY_CAP, read=self.work)
+            (own, size), *got = self.values([setup, *([*setup, x] for x in some)], GROUP_TRY_CAP, read=self.work)
             return [((ins - own) / max(1, sent - size), setup, x) for x, (ins, sent) in zip(some, got) if own and ins > own]
-        tries = [[z, *one] for z in setups] + ([[self.drawn(r, r.choice(calls)), *(self.drawn(r, c) for c in calls)] for _ in range(SETUPS_DRAWN)] if calls else [])
         out, often = [], collections.Counter()
         for _, setup, x in sorted((t for l in self.e.map(behind, tries) for t in l), key=lambda t: -t[0]):
-            if often[x["c"]] < STARTS_PER_CALL and len(out) < MOST_STARTS:
+            if often[x["c"]] < each and len(out) < MOST_STARTS:
                 often[x["c"]] += 1
                 out.append((setup, x))
         return out
 
-    def groups(self, most, until, found, seed=0):
+    def further(self, r):
+        known, one = {x["c"] for _, x in self.starts(r)}, self.every()
+        calls, idle = sorted({z["c"] for z in one}), [z for z in one if z["c"] not in known]
+        both, whole = len(one) ** 2, len(one) ** 2 <= MOST_PAIRS
+        some = [[a, b] for a in one for b in one] if whole else [[self.drawn(r, a), self.drawn(r, b)] for a, b in itertools.islice(itertools.cycle(r.sample([(a, b) for a in calls for b in calls], len(calls) ** 2)), MOST_PAIRS)]
+        r.shuffle(some)
+        run = in_turns([s for s, (ins, _) in zip(some, self.values(some if idle else [], GROUP_TRY_CAP, read=self.work)) if ins], lambda s: (s[0]["c"], s[1]["c"]))
+        tried = run[:MOST_TRIES // max(1, len(idle))]
+        out = self.placed([[s, *idle] for s in tried], 1)
+        self.e.log(f"groups: of {both:,} setups of two calls {'all' if whole else f'{len(some):,}, drawn evenly over all pairs of calls and the values of their options,'} were tried, {len(run):,} run by themselves, {'all' if len(tried) == len(run) else f'{len(tried):,}, every pair of calls in turn,'} of them were tried in front of the {len(calls) - len(known)} calls without a place behind a single one: {', '.join(x['c'] for _, x in out) or 'none'} got one")
+        return out
+
+    def groups(self, most, until, found, seed=0, setups=1):
         total_s = self.budget.remaining_s()
         if self.budget.exhausted() or total_s <= 0:
             return
@@ -441,13 +457,13 @@ class Parts:
         group_s = GROUP_TIME_SHARE * search_s if search_s < math.inf else None
         starts, turns, rows, kinds = [], [], [], {}
         with self.budget.phase("", seconds=group_s):
-            starts = self.starts(r)
-            turns = [[[setup, x], *([setup, *f] for f in r.sample(l, len(l)))] for setup, x in starts for l in [self.possible([setup], [[z, x] for z in one])]]
+            starts = self.starts(r) if setups == 1 else self.further(r)
+            turns = [[(setup, [x]), *((setup, f) for f in r.sample(l, len(l)))] for setup, x in starts for l in [self.possible(setup, [[z, x] for z in one])]]
 
             def around(job):
-                setup, *form = job
+                setup, form = job
                 forms = [form, *([*form, z] for z in one)]
-                got = [(v, setup, f) for (_, v), f in zip(self.growth([([setup], f) for f in forms], GROUP_REPEATS), forms) if v > 0]
+                got = [(v, setup, f) for (_, v), f in zip(self.growth([(setup, f) for f in forms], GROUP_REPEATS), forms) if v > 0]
                 return not self.budget.exhausted(), sorted(got, key=lambda t: -t[0])[:BEAM_WIDTH]
             jobs = [t[k] for k in range(max(map(len, turns), default=0)) for t in turns if k < len(t)]
             rows += self.e.map(around, jobs)
@@ -459,8 +475,8 @@ class Parts:
         climb_end = start + share * search_s
         initial, top = [], []
         with self.budget.phase("", seconds=max(0.0, climb_end - self.budget.clock()) if search_s < math.inf else None):
-            whole = self.e.map(lambda t: self.lasting([t[1]], t[2]), best) if best and not self.budget.exhausted() else []
-            live = [[float("inf"), [(v, n, f)], set(), [(v, n, f)], [setup], REPEAT_COUNTS] for (v, n), (_, setup, f) in sorted(zip(whole, best), key=lambda t: -t[0][0])[:wake.STARTING_FORMS] if v]
+            whole = self.e.map(lambda t: self.lasting(t[1], t[2]), best) if best and not self.budget.exhausted() else []
+            live = [[float("inf"), [(v, n, f)], set(), [(v, n, f)], setup, REPEAT_COUNTS] for (v, n), (_, setup, f) in sorted(zip(whole, best), key=lambda t: -t[0][0])[:wake.STARTING_FORMS] if v]
             initial = [(f, [*setup, {"n": n, "s": f}]) for _, [(_, n, f)], _, _, setup, _ in live]
             top = self.climbed(live)
         with self.budget.phase("", seconds=max(0.0, start + share * total_s - self.budget.clock())):

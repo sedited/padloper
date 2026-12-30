@@ -1233,6 +1233,10 @@ class LoopsTest(unittest.TestCase):
         budget = engine.Budget(e)
         return parts.Parts(e, budget, loops.wake.Waker(e, budget))
 
+    def test_a_call_that_needs_two_others_in_front_becomes_a_start(self):
+        p = self.grouped(["First", "Second", "Dear", "Other"], lambda before, c: 10 if c != "Dear" else 9000 if {"First", "Second"} <= {*before} else None)
+        self.assertIn({"First", "Second"}, [{z["c"] for z in setup} for setup, x in p.further(random.Random(1)) if x["c"] == "Dear"])
+
     def test_a_start_that_is_cheap_without_a_call_in_front_is_tried_with_it(self):
         costs, found = {"Eval": 10, "Dear": 1, "Wake": 1, "Rest": 1}, []
         p = self.grouped(["Dear", "Wake", "Rest", "A", "B", "C", "D"], lambda before, c: 9000 if c == "Dear" and before[-2:] == ["Rest", "Wake"] else costs.get(c, 100))
@@ -1263,7 +1267,7 @@ class LoopsTest(unittest.TestCase):
         def fake_starts(self_p, r):
             seen_windows["around_rem"] = self_p.budget.remaining_s()
             now[0] = 105.0
-            return [(setup, base_form[0])]
+            return [([setup], base_form[0])]
 
         def fake_possible(self_p, front, forms):
             return []

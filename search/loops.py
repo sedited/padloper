@@ -1261,7 +1261,7 @@ class Loops:
         if left := sum(self.e.map(cut_off, enumerate(forms))):
             self.e.log(f"{left} of {len(forms)} groups were not judged to the end, their time was over")
 
-    def groups(self):
+    def groups(self, setups=1):
         self.first = 0
         waker = wake.Waker(self.e, self.budget)
         emitted = []
@@ -1274,7 +1274,7 @@ class Loops:
             with self.budget.phase("groups", seconds=total, workers=self.width):
                 inner = (1 - MIX_JUDGE_SHARE) * total
                 with self.budget.phase("", seconds=inner):
-                    parts.Parts(self.e, self.budget, waker).groups(self.cap / (2 * FIRST_ROUNDS), min(GROUPS_TIME_SHARE * self.seconds, inner), found, self.seed)
+                    parts.Parts(self.e, self.budget, waker).groups(self.cap / (2 * FIRST_ROUNDS), min(GROUPS_TIME_SHARE * self.seconds, inner), found, self.seed, setups)
                 with self.budget.phase("", seconds=(self.budget.clock() - self.start) * MIX_JUDGE_SHARE / (1 - MIX_JUDGE_SHARE)):
                     self.judge_all(emitted, waker)
         else:
@@ -1434,6 +1434,7 @@ def main():
     ap.add_argument("--forget", action="store_true", help="leave out saved programs and what the file of --out has")
     ap.add_argument("--untimed", action="store_true", help="instructions only, for development")
     ap.add_argument("--groups", action="store_true", help="only look for repeated groups around expensive calls, nothing given is used")
+    ap.add_argument("--setups", type=int, default=1, choices=(1, 2), help="calls in a setup of --groups; with 2 only calls that get no place behind a single one are looked at")
     ap.add_argument("--seed", type=int, default=0, help="what is drawn at random")
     ap.add_argument("--given", type=float, default=GIVEN_TIME_SHARE, help="share of the time for the programs that are given, while there is anything else to do")
     a = ap.parse_args()
@@ -1449,7 +1450,7 @@ def main():
         e.check_seeds()
         l = Loops(e, a.cap, a.seconds, a.out, a.seed, a.given, not a.untimed, a.budget)
         l.on = e.on
-        out = l.groups() if a.groups else l.search(programs, loops, inner, hand, saved, [] if a.forget else [d["program"]["steps"] for _, d in replay.load([]) if d["component"] != a.component], woken=woken)
+        out = l.groups(a.setups) if a.groups else l.search(programs, loops, inner, hand, saved, [] if a.forget else [d["program"]["steps"] for _, d in replay.load([]) if d["component"] != a.component], woken=woken)
     finally:
         e.close()
     print(f"{len(programs)} programs, {len(loops)} known loops, {len(saved[0])} saved programs, {len(saved[1])} saved loops, {l.sums['tried']:.0f} loops, {l.sums['steady']:.0f} steady, seed {l.seed}, {time.time() - l.begun:.0f}s, spent {e.spent:.3g}")
