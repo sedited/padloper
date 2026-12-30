@@ -30,7 +30,7 @@ def number(schema, r, a):
     return hi
 
 
-def value(schema, r, a, few, big):
+def value(schema, r, a, few, big, long=True):
     if a["kind"] == "id":
         return a["lo"] + r.randrange(few[a["of"]])
     if a["kind"] == "choice":
@@ -38,7 +38,7 @@ def value(schema, r, a, few, big):
     if a["kind"] == "int":
         v = number(schema, r, a)
         return v if big or v - a["lo"] <= 100 or v in a.get("learned", ()) else a["lo"]
-    if is_number_list(a) and r.random() < LONG_LIST_SHARE:
+    if long and is_number_list(a) and r.random() < LONG_LIST_SHARE:
         return schema.long_list(r, a)
     n = min(a["max_len"], r.choice([1, 1, 2, 3]))
     if a.get("options"):
@@ -60,7 +60,7 @@ def walk(schema, r, known=()):
             out += varied(schema, r, r.choice(known)[1], few, big)
             continue
         c = r.choices(calls, weight)[0]
-        out.append({"c": c["name"], "a": {a["name"]: value(schema, r, a, few, big) for a in c["args"]}})
+        out.append({"c": c["name"], "a": {a["name"]: value(schema, r, a, few, big, len(out) == WALK_STEPS - 1) for a in c["args"]}})
     return out[:WALK_STEPS]
 
 
@@ -70,7 +70,7 @@ def varied(schema, r, steps, few, big):
     for s in steps:
         for a in schema.calls[s["c"]]["args"]:
             if not is_object(a) and r.random() < 0.2:
-                s["a"][a["name"]] = value(schema, r, a, few, big)
+                s["a"][a["name"]] = value(schema, r, a, few, big, False)
     return steps
 
 
@@ -190,7 +190,7 @@ class Recipes:
         steps = copied(r.choice(self.by[r.choice(sorted(self.by))]))
         for _ in range(r.choice((0, 1, 1, 2))):
             c = r.choice([*calls, *(schema.calls[s["c"]] for s in steps)])
-            steps.insert(r.randrange(len(steps)), {"c": c["name"], "a": {a["name"]: value(schema, r, a, few, False) for a in c["args"]}})
+            steps.insert(r.randrange(len(steps)), {"c": c["name"], "a": {a["name"]: value(schema, r, a, few, False, False) for a in c["args"]}})
         return steps
 
     def usual(self, a):
