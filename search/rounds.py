@@ -25,7 +25,9 @@ from steps import count, finished, names, settings
 
 HERE = Path(__file__).resolve().parent
 FAILED_JOBS_IN_A_ROW, SHORTEST_LOOPS_S, LONGEST_LOOPS_S = 3, 120, 600
-WAITING_TURN_S, GROUPS_S, JOB_LIMIT_S = 120, 300, 3600
+WAITING_TURN_S, JOB_LIMIT_S = 120, 3600
+# never reached: such a job ends by itself when its pairs are tried, on eight components after 7e11 to 4e12
+GROUPS_BUDGET = 1e13
 STATE_RUN_CAP, LABEL_CAP, NEW_CAUSE_GAIN = 3e11, 1e11, 10
 CHEAP_STATE_EVERY, SETTING_STATE_EVERY = 6, 10
 KEY_PREFIX_LENGTH, CARRIED_STATES_PER_JOB, MEMORIES_READ, CARRY_SOURCE = 12, 8, 64, "finds of"
@@ -207,7 +209,7 @@ class Component:
 
     def groups(self, what, out):
         seed, learned = what
-        rows = self.call("loops", self.memory.path, "--groups", "--seconds", round(min(GROUPS_S, self.a.end - time.time())), "--seed", seed, "--untimed", "--forget", out=out)
+        rows = self.call("loops", self.memory.path, "--groups", "--budget", GROUPS_BUDGET, "--seconds", round(min(LONGEST_LOOPS_S, self.a.end - time.time())), "--seed", seed, "--untimed", "--forget", out=out)
         self.memory.change(lambda lines: next(d for d in lines if d["what"] == "worker").update(grouped=learned))
         return take.lines_of_loops(rows, f"groups {seed}")
 

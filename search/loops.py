@@ -1275,11 +1275,12 @@ class Loops:
                 inner = (1 - MIX_JUDGE_SHARE) * total
                 with self.budget.phase("", seconds=inner):
                     parts.Parts(self.e, self.budget, waker).groups(self.cap / (2 * FIRST_ROUNDS), min(GROUPS_TIME_SHARE * self.seconds, inner), found, self.seed)
-                self.judge_all(emitted, waker)
+                with self.budget.phase("", seconds=(self.budget.clock() - self.start) * MIX_JUDGE_SHARE / (1 - MIX_JUDGE_SHARE)):
+                    self.judge_all(emitted, waker)
         else:
             self.e.log("groups: no call ends a program here, nothing was tried")
         now = self.budget.clock()
-        self.seconds = max(0.0, self.seconds - (now - self.start))
+        self.seconds = max(0.0, min(self.seconds - (now - self.start), (now - self.start) * (1 / GROUPS_END - 1)))
         self.start = now
         return self.search_on() if self.pool else self.results()
 

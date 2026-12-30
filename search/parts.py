@@ -458,21 +458,23 @@ class Parts:
                     reached[i] = max([reached[i], *(v for v, *_ in row[1])])
                 at, width = at + width, 2 * width
                 live = [i for i in sorted(live, key=lambda i: -reached[i])[:len(live) // 2] if len(turns[i]) > at]
+        share = min(1, (self.budget.clock() - start) / group_s) if group_s else 1
         for v, setup, f in sorted((t for _, l in rows for t in l), key=lambda t: -t[0]):
             kinds.setdefault(tuple(z["c"] for z in f), (v, setup, f))
         self.e.log(f"groups: {len(one)} calls with options, {len(starts)} expensive ones behind a setup, {sum(whole for whole, _ in rows)} of {sum(map(len, turns))} pairs of them with a call in front were tried with every call behind in {self.budget.clock() - start:.0f}s, the better half of the setups again and again; best for each unit sent: " + (", ".join(f"{v:,.0f}" for v, *_ in list(kinds.values())[:wake.STARTING_FORMS]) or "none"))
         best = list(kinds.values())[:GROUPS_COMPARED]
-        climb_end = start + search_s
+        climb_end = start + share * search_s
         initial, top = [], []
         with self.budget.phase("", seconds=max(0.0, climb_end - self.budget.clock()) if search_s < math.inf else None):
             whole = self.e.map(lambda t: self.lasting([t[1]], t[2]), best) if best and not self.budget.exhausted() else []
             live = [[float("inf"), [(v, n, f)], set(), [(v, n, f)], [setup], REPEAT_COUNTS] for (v, n), (_, setup, f) in sorted(zip(whole, best), key=lambda t: -t[0][0])[:wake.STARTING_FORMS] if v]
             initial = [(f, [*setup, {"n": n, "s": f}]) for _, [(_, n, f)], _, _, setup, _ in live]
             top = self.climbed(live)
-        for path, front in top:
-            if self.budget.exhausted():
-                break
-            found([f for *_, f in path], [self.grown(lambda n: [*front, {"n": n, "s": f}], most, m) for _, m, f in reversed(path[-LATEST_FORMS:])])
+        with self.budget.phase("", seconds=max(0.0, start + share * total_s - self.budget.clock())):
+            for path, front in top:
+                if self.budget.exhausted():
+                    break
+                found([f for *_, f in path], [self.grown(lambda n: [*front, {"n": n, "s": f}], most, m) for _, m, f in reversed(path[-LATEST_FORMS:])])
         if initial:
             found([f for f, _ in initial], [form for _, form in initial])
         self.front = []
