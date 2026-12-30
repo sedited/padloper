@@ -181,9 +181,11 @@ class SettingTest(unittest.TestCase):
             calls = []
             outer.call = lambda prog, *more, out: calls.append((prog, more, out)) or {"results": []}
             outer.search(1, Path(d) / "s0")
+            self.assertNotIn("--groups", calls[-1][1])
             self.assertNotIn("--from", calls[-1][1])
             outer.add([{"what": "woken", "call": "Use", "cost": 8000, "program": {"steps": [{"c": "Use", "a": {}}]}}])
             outer.search(2, Path(d) / "s1")
+            self.assertIn("--groups", calls[-1][1])
             self.assertIn("--from", calls[-1][1])
             woken_path = Path(calls[-1][1][calls[-1][1].index("--from") + 1])
             self.assertTrue(woken_path.exists())

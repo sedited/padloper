@@ -123,6 +123,8 @@ class Component:
             path = Path(f"{out}.woken.json")
             path.write_text(json.dumps({"component": self.schema.raw["component"], "woken": woken}))
             extra = ["--from", str(path)]
+        if (seed - self.a.seed) % 2:
+            extra.append("--groups")
         return take.lines_of_result(self.call("find", "--seed", seed, "--budget", self.a.budget, *extra, out=out), f"search {seed}")
 
     def carry(self, given, out):
