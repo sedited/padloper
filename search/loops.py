@@ -322,10 +322,10 @@ class Loops:
         self.width, self.by_money = engine.jobs, bool(money)
         self.seconds = money / self.width / PROCESS_SPEED if money else seconds
         self.slack = seconds / self.seconds
-        self.aside, self.combs, self.pool, self.done, self.todo, self.lost, self.ways, self.old, self.hand, self.first, self.rest, self.failed, self.open = {}, {}, {}, {}, [], [], {}, {}, set(), None, [], set(), []
+        self.aside, self.combs, self.pool, self.done, self.todo, self.lost, self.ways, self.old, self.hand, self.first, self.rest, self.failed, self.open, self.waiting = {}, {}, {}, {}, [], [], {}, {}, set(), None, [], set(), [], {}
         self.sums, self.journal = Shared({"tried": 0, "steady": 0, "written": 0, "aside": 0, "second": 0, "given": 0, "busy": 0}), engine.journal
         self.budget = Budget(engine, money, deadline=self.start + self.seconds, clock=self.now, phases=(*TIMED_WORK, "groups", "wake", "search", "prove", "restart", "polish", "shake", "measure"))
-        self.journal.on.update({f.__name__: f for f in (self.plan, self.take, self.add, self.settle, self.note, self.comb_of, self.paid_for, self.fail)})
+        self.journal.on.update({f.__name__: f for f in (self.plan, self.take, self.add, self.settle, self.note, self.comb_of, self.paid_for, self.fail)}, judged=lambda steps: self.waiting.pop(steps, None))
         self.lock, self.tell = self.journal.lock, self.journal.tell
         self.calls = [n for n in self.s.calls if n not in self.s.outside and not self.s.calls[n].get("auto") and n not in self.s.build]
         self.rates, self.often = self.s.rates, [t for t, apart in self.s.triggers.items() if not apart]
@@ -373,6 +373,11 @@ class Loops:
 
     def note(self, key, more):
         self.done[key].rows[key[2]].update(more)
+
+    def cut_off(self, f, *args):
+        before = getattr(self.e, "not_run", 0)
+        out = f(*args)
+        return out, getattr(self.e, "not_run", 0) > before or self.budget.exhausted()
 
     def fail(self, x):
         self.failed.add(x)
@@ -1102,8 +1107,8 @@ class Loops:
     def tested(self, x):
         self.journal.read()
         if x.rows is None and x.value >= self.best(x.key)[x.key[2]]:
-            x.rows = self.proved(x, self.best(x.key))
-            if x.rows is None and self.money() >= x.setup + x.many(2 * LOOP_ROUNDS) * x.turn:
+            x.rows, cut = self.cut_off(self.proved, x, self.best(x.key))
+            if x.rows is None and not cut and self.money() >= x.setup + x.many(2 * LOOP_ROUNDS) * x.turn:
                 self.tell("fail", x.id)
         lives, x.lives = x.lives, set()
         good = self.place(x)
@@ -1255,7 +1260,9 @@ class Loops:
         return {k: True for k, by in (("hand", x.key[3][0] in self.hand), ("saved", x.key[3][0] == self.first)) if by}
 
     def saved(self, origin, before, tail):
-        self.judge(origin, before, [tail], cap=KNOWN_LOOP_CAP_FACTOR * self.cap)
+        _, cut = self.cut_off(lambda: self.judge(origin, before, [tail], cap=KNOWN_LOOP_CAP_FACTOR * self.cap))
+        if not cut:
+            self.tell("judged", json.dumps([*before, *tail]))
         self.soon(LAST_PRIORITY, origin, "known", (before, tail))
 
     def judge_all(self, forms, waker):
@@ -1308,7 +1315,8 @@ class Loops:
                 parts.Parts(self.e, self.budget, waker).search([flat(p) for p in programs], self.cap / (2 * FIRST_ROUNDS), found, woken=woken)
             self.judge_all(emitted, waker)
 
-    def search(self, programs, loops=(), inner=(), hand=(), saved=((), ()), others=(), woken=()):
+    def search(self, programs, loops=(), inner=(), hand=(), saved=((), ()), others=(), woken=(), waiting=()):
+        self.waiting = {steps: [{**{k: v for k, v in d.items() if k != "n"}, "unconfirmed": True} for d in waiting if json.dumps(d["program"]["steps"]) == steps] for steps in dict.fromkeys(json.dumps(p["steps"]) for p in saved[1])}
         self.hand, self.first = set(hand), len(programs) + len(loops) + 1
         self.todo = [(10 * share, (origin, share), "unfold", self.journal.put((p, share))) for origin, p in enumerate(programs) for share in UNFOLD_CAP_SHARES]
         for i, p in enumerate(loops):
@@ -1370,7 +1378,7 @@ class Loops:
                     best = sorted(self.done, key=lambda key: (key[2], -self.done[key].rows[key[2]][self.rates[key[2]]]))
                     for key, m in zip(best, measure.measured(self.e, [(key[1], self.done[key].rows[key[2]]["program"], self.money()) for key in best], math.inf)):
                         self.tell("note", key, {"measured": m} if m else {})
-        self.open, self.pool = self.unconfirmed(), {}
+        self.open, self.pool = [*self.unconfirmed(), *(d for l in self.waiting.values() for d in l)], {}
         self.write()
         return self.results()
 
@@ -1466,7 +1474,7 @@ def main():
         e.check_seeds()
         l = Loops(e, a.cap, a.seconds, a.out, a.seed, a.given, not a.untimed, a.budget)
         l.on = e.on
-        out = l.groups(a.setups, a.balance) if a.groups else l.search(programs, loops, inner, hand, saved, [] if a.forget else [d["program"]["steps"] for _, d in replay.load([]) if d["component"] != a.component], woken=woken)
+        out = l.groups(a.setups, a.balance) if a.groups else l.search(programs, loops, inner, hand, saved, [] if a.forget else [d["program"]["steps"] for _, d in replay.load([]) if d["component"] != a.component], woken=woken, waiting=[d for d in known if d["what"] == "open"])
     finally:
         e.close()
     print(f"{len(programs)} programs, {len(loops)} known loops, {len(saved[0])} saved programs, {len(saved[1])} saved loops, {l.sums['tried']:.0f} loops, {l.sums['steady']:.0f} steady, seed {l.seed}, {time.time() - l.begun:.0f}s, spent {e.spent:.3g}")

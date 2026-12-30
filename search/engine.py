@@ -688,7 +688,7 @@ def refused(engine):
 
 
 class Engine:
-    setting, folder, record_finds, budget_ctl = (), None, True, None
+    setting, folder, record_finds, budget_ctl, not_run = (), None, True, None, 0
 
     def __init__(self, folder, budget, jobs, log=print, setting=(), record=True):
         warn_of_other_processor()
@@ -783,6 +783,7 @@ class Engine:
         most = b.max_ins if limit is None and b and b.max_ins is not None else min(base, b.max_ins) if b and b.max_ins is not None else base
         if self.until and now > self.until or not self.hold(cap, most):
             refused(self)
+            self.not_run += 1
             return None
         a = {"ok": False, "spent": 0}
         program = {"only": ANSWER_FIELDS if exe != "worker" or "loop" in program else [*ANSWER_FIELDS, "max_l2"], **program, "max_ins": cap}
@@ -804,6 +805,7 @@ class Engine:
                 for sub in (a, *a.get("tries", ())):
                     self.sums["heap"] = max(self.sums["heap"], sub.get("heap", 0))
                     self.sums["full"] += sub.get("full", False)
+                    self.not_run += sub.get("full", False)
                     self.sums["lost"] += sub.get("err") == ENDED_BY_THE_KERNEL
         if not a.get("ok"):
             return None

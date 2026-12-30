@@ -1217,6 +1217,24 @@ class LoopsTest(unittest.TestCase):
             l.judge_all([form, form, [*form, *form]], waker)
         self.assertEqual(said, ["2 of 2 groups were not judged to the end, their time was over"])
 
+    def test_an_open_loop_that_could_not_be_judged_stays_open(self):
+        steps_ = lambda p: [{"c": "Give", "a": {"t": {"r": 1, "k": [1]}, "p": p}, "n": 1}]
+        lines = [{"what": "open", "n": i, "from": "loops 1", "list": "per_byte", "who": "person", "call": "Give", "cost": 50 * i, "per_byte": 50 * i, "per_second": 1, "program": loops.looped([], steps_(i), 30)} for i in (1, 2, 3)]
+        with tempfile.TemporaryDirectory() as d:
+            memory = Path(d) / "toy.jsonl"
+            memory.write_text("".join(json.dumps(x) + "\n" for x in lines))
+            _, known = loops.take.read_memory_inputs([str(memory)])
+
+        def work(l, _):
+            for i, short in ((0, 0), (1, 1)):
+                l.judge = lambda *a, short=short, **k: setattr(l.e, "not_run", getattr(l.e, "not_run", 0) + short)
+                l.saved((1, 0), [], known[i]["program"]["steps"])
+        l = loops.Loops(Toy(), 4e9, 5, None, timed=False)
+        with mock.patch.object(loops.Loops, "work", work):
+            l.search([], saved=([], [x["program"] for x in known]), waiting=known, woken=[{"call": "Give"}])
+        rows = loops.take.lines_of_loops(l.open, "loops 2")
+        self.assertEqual([(r["what"], r["cost"], r["program"]["steps"]) for r in rows], [("open", 100, steps_(2)), ("open", 150, steps_(3))])
+
     def grouped(self, names, one):
         schema = Schema({"component": "grouped", "meters": [], "limits": {}, "prices": [], "calls": [{"name": n, "trigger": ["person"], "args": [], **({"finish": True} if n == "Eval" else {})} for n in (*names, "Eval")]})
 

@@ -60,6 +60,7 @@ saved loop (`from a saved loop or program`) and one from this run are both good.
   the mean with such a call in between.
 - `mean of N rounds with the setup, not at its end`: the loop may use up what its setup built. How long it goes on is not known.
 - `size N doubled x0.7`: with this number doubled the value is 0.7 times as high.
+- An open loop of a memory that could not be judged, because time, money or memory ran out, is handed on as open.
 - `found but not confirmed in time`: these are no results. A further run with the same `--out`, or more `--seconds`, begins with them.
 - The `phases:` line lists time (`s` for wall seconds on outer phases `wake`, `mix`, `groups`, `search`, `prove`, `restart`, `polish`, `shake`, `measure`; `ps` for process seconds on search work slots `saved`, `unfold`, `known`, `carry`, `judge`, `cycles`, `wind`, `late`, `comb`, `climb`), instructions and runs, with `STARVED:` if an entered phase got no runs because time ran out or requests were rejected.
 
