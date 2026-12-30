@@ -241,12 +241,14 @@ def alike(a, b):
 def only_causes(lines):
     known, apart = [d for d in lines if d["what"] == "find" and d.get("places") and not d.get("beside")], collections.Counter()
     for d in sorted((d for d in lines if d.get("beside")), key=lambda d: -d["cost"]):
-        if apart[d["target"]] == CAUSES_BESIDE or any(alike(d, x) for x in known):
+        if apart[d["target"]] == CAUSES_BESIDE or any(x["cost"] >= replay.CHEAPER_FACTOR * d["cost"] and alike(d, x) for x in known):
             d["gone"] = True
         else:
             known.append(d)
             apart[d["target"]] += 1
+    gone = [(d["cost"], "beside") for d in lines if d.get("beside") and d.get("gone")]
     lines[:] = [d for d in lines if not d.get("gone")]
+    return gone
 
 
 class Memory:
@@ -366,7 +368,7 @@ class Memory:
                 for d in l[1:]:
                     d["gone"] = True
             lines[:] = [d for d in lines if not d.get("gone")]
-            only_causes(lines)
+            left.extend(only_causes(lines))
             return [g for g in gains if g[-1]["what"] != "find" or not g[-1].get("gone")]
         return self.change(f)
 

@@ -217,7 +217,7 @@ class Component:
             return [(d["n"], places.shares(x, str(exe))) for (d, *_), x in zip(at, b.get("places", ())) if x]
         with ThreadPoolExecutor(max(1, self.jobs // 2)) as pool:
             found = dict(x for l in pool.map(one, programs) for x in l)
-        self.memory.change(lambda lines: ([d.update(places=found[d["n"]]) for d in lines if d.get("n") in found], take.only_causes(lines)))
+        self.memory.change(lambda lines: ([d.update(places=found[d["n"]]) for d in lines if d.get("n") in found], self.left.extend(take.only_causes(lines))))
         found |= {d["n"]: d["places"] for d in rows if d.get("places")}
         new = [c[0] for c in places.causes([(d["cost"], found[d["n"]], d) for d in rows if d["n"] in found])]
         return [(d, where) for _, where, d in new if all(places.common(where, x) < places.SAME_CAUSE_SHARE for x in known)]
@@ -525,7 +525,7 @@ def main():
         return False
 
     def end(job, gains, states):
-        short, long, states_left = job.short_of_memory(), [cost for cost, is_long in job.left if is_long], sum(is_long is None for _, is_long in job.left)
+        short, long, states_left, aside = job.short_of_memory(), [cost for cost, why in job.left if why is True], sum(why is None for _, why in job.left), sum(why == "beside" for _, why in job.left)
         row = {"at": round(before + time.time() - start), "component": job.name, "kind": job.kind, "seconds": job.seconds(), "score": round(take.doublings(gains, job.least) + NEW_CAUSE_GAIN * len(job.new), 2), "states": len(states), "learned": sum(what == "value" for what, *_ in gains),
                "causes": [[d["target"], d["cost"], places.told(where)] for d, where in job.new],
                "gains": [[f"{line['target']} after {line.get('a') or 'nothing'}", old or 0, now] for what, _, old, now, line in gains if what == "find" and now >= job.least],
@@ -534,7 +534,7 @@ def main():
         log.append(row)
         with open(a.log, "a") as f:
             f.write(json.dumps(row) + "\n")
-        print(f"[{row['at']}s] {job.name} {job.kind}: {row['seconds']}s, {job.jobs} processes, {job.peak:.1f} GB, gain {row['score']}, {len(job.new)} new causes, {len(states)} new states" + f", {row['learned']} numbers learned" * bool(row["learned"]) + (f", left out: {len(long)} too long (up to {max(long, default=0):.3g}), {len(job.left) - len(long) - states_left} too cheap" + f", {states_left} states too long" * bool(states_left) if job.left else "") + ", lost processes to memory" * short + (f", FAILED {job.failed}" if job.failed else ""), flush=True)
+        print(f"[{row['at']}s] {job.name} {job.kind}: {row['seconds']}s, {job.jobs} processes, {job.peak:.1f} GB, gain {row['score']}, {len(job.new)} new causes, {len(states)} new states" + f", {row['learned']} numbers learned" * bool(row["learned"]) + (f", left out: {len(long)} too long (up to {max(long, default=0):.3g}), {sum(why is False for _, why in job.left)} too cheap" + f", {states_left} states too long" * bool(states_left) + f", {aside} set aside before" * bool(aside) if job.left else "") + ", lost processes to memory" * short + (f", FAILED {job.failed}" if job.failed else ""), flush=True)
 
     with ThreadPoolExecutor(a.processes) as pool:
         changed, told = True, False
