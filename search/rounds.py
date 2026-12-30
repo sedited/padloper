@@ -467,6 +467,9 @@ def main():
     keys = {n: c.key[:KEY_PREFIX_LENGTH] for n, c in components.items()}
     room = most * min(1, a.jobs / a.processes)
     print(f"{a.processes} processes and {most:.1f} GB for all jobs together", flush=True)
+    for n, c in components.items():
+        if len(components) > 1 and not any(k in transfer.makers(c.schema) or transfer.shares_objects(other.schema, c.schema) for k, other in components.items() if k != n):
+            print(f"{n}: no call of another component fits, nothing is carried into it", flush=True)
 
     def ways_now():
         mine = {n: of_this_worker([r for r in log if r["component"] == n], keys[n]) for n in components}

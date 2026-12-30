@@ -246,6 +246,8 @@ def states(e, files, fills, aside={}, share=CARRY_SHARE):
     for component, programs in found(files):
         inner = Schema(json.loads((e.folder.parent / component / "schema.json").read_text()))
         ways = pairs(inner, e.schema)
+        if not ways and component not in makers(e.schema):
+            e.log(f"no call of {component} fits one here, nothing is carried over from it")
         for claim, p, state in programs:
             head = state["steps"] if state else len(before(p["steps"]))
             steps = carried(p["steps"][:head], ways, e.schema) if "loop" not in p else []
