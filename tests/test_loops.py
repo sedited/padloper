@@ -1198,6 +1198,11 @@ class LoopsTest(unittest.TestCase):
         l.journal.read()
         self.assertTrue(l.pool)
         self.assertGreater(l._left(loops.SEARCH_END), 0)
+        said, form = [], [{"c": "Work", "a": {}, "n": 1}]
+        e.log = said.append
+        with l.budget.phase("mix", seconds=0):
+            l.judge_all([form, form, [*form, *form]], waker)
+        self.assertEqual(said, ["2 of 2 groups were not judged to the end, their time was over"])
 
     def test_groups_allocates_real_climb_window_and_preserves_best_first_judge_order(self):
         import types

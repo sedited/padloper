@@ -1232,6 +1232,15 @@ class Loops:
         self.judge(origin, before, [tail], cap=KNOWN_LOOP_CAP_FACTOR * self.cap)
         self.soon(LAST_PRIORITY, origin, "known", (before, tail))
 
+    def judge_all(self, forms, waker):
+        def cut_off(t):
+            if not self.budget.exhausted():
+                self.judge((self.first + 1, t[0]), [], [finished(self.s, waker.with_makers(t[1]))])
+            return self.budget.exhausted()
+        forms = wake.unlike(forms)
+        if left := sum(self.e.map(cut_off, enumerate(forms))):
+            self.e.log(f"{left} of {len(forms)} groups were not judged to the end, their time was over")
+
     def groups(self):
         self.first = 0
         waker = wake.Waker(self.e, self.budget)
@@ -1246,9 +1255,7 @@ class Loops:
                 inner = (1 - MIX_JUDGE_SHARE) * total
                 with self.budget.phase("", seconds=inner):
                     parts.Parts(self.e, self.budget, waker).groups(self.cap / (2 * FIRST_ROUNDS), min(GROUPS_TIME_SHARE * self.seconds, inner), found, self.seed)
-                if emitted:
-                    unique = wake.unlike(emitted)
-                    self.e.map(lambda t: self.judge((self.first + 1, t[0]), [], [finished(self.s, waker.with_makers(t[1]))]), enumerate(unique))
+                self.judge_all(emitted, waker)
         else:
             self.e.log("groups: no call ends a program here, nothing was tried")
         now = self.budget.clock()
@@ -1264,9 +1271,7 @@ class Loops:
         with self.budget.phase("mix", seconds=total, workers=self.width):
             with self.budget.phase("", seconds=(1 - MIX_JUDGE_SHARE) * total):
                 parts.Parts(self.e, self.budget, waker).search([flat(p) for p in programs], self.cap / (2 * FIRST_ROUNDS), found, woken=woken)
-            if emitted:
-                unique = wake.unlike(emitted)
-                self.e.map(lambda t: self.judge((self.first + 1, t[0]), [], [finished(self.s, waker.with_makers(t[1]))]), enumerate(unique))
+            self.judge_all(emitted, waker)
 
     def search(self, programs, loops=(), inner=(), hand=(), saved=((), ()), others=(), woken=()):
         self.hand, self.first = set(hand), len(programs) + len(loops) + 1
