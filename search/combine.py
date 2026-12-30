@@ -5,8 +5,8 @@ import json
 import math
 import random
 
-from engine import CAP_MARGIN, COST_FIELDS, EXPENSIVE_PART_SHARE, NEGLIGIBLE_COST, PART_SEPARATOR, SLIGHTLY_MORE, TRY_SLACK, Shared, bounds, caller, count, is_number_list, is_object, most_expensive, named, nearby_lists, until
-from loops import bound, split
+from engine import CAP_MARGIN, COST_FIELDS, EXPENSIVE_PART_SHARE, NEGLIGIBLE_COST, PART_SEPARATOR, SLIGHTLY_MORE, TRY_SLACK, Shared, bounds, caller, count, is_number_list, is_object, most_expensive, named, names, nearby_lists, until
+from loops import bound, deeper, split
 
 TRIES_PER_ASK, RERUN_CAP_FACTOR = 64, 5
 VISIT_DIVISOR, IDLE_VISITS, OPEN_MONEY_SHARE = 5, 20, 0.35
@@ -17,6 +17,9 @@ FITTING_DRAWS, PAIRED_CHANGES, REPEATED_CALLS = 12, 60, 1000
 FORM_SIZES, FORMS_PER_CALL, SMALL_FORM_DIVISOR, GROWN_COST_SHARE = (4, 64, 512, 2048), 2, 1000, 0.5
 CLIMB_STEPS, JOBS_PER_WAVE = 5, 8
 MAKER_SHARE, LEAST_MAKER_SHARE, MAKER_VISITS, IDLE_TUNINGS = 0.3, 0.03, 3, 2
+TOGETHER_STEPS, TOGETHER_REPEATS, TOGETHER_DRAWS = 8, tuple(4 ** k for k in range(1, 8)), 6
+GROUP_SIZES, GROUP_ROUNDS, GROUPS_PER_ASK, GROUPS_GROWN, GROUPS_KEPT, NEAR_SHARE, GROUP_ASKS, LARGEST_GROUP = (2, 3, 4), (4, 16), 32, 3, 12, 0.5, 8, 1 << 20
+VISIT_PRIORS = {"group": 0.05, "visit": 0.1}
 
 
 def leaves(step):
@@ -69,7 +72,7 @@ class Combine:
     def __init__(self, engine, seed):
         self.e, self.s, self.seed = engine, engine.schema, seed
         self.sums, self.moves, self.tried = Shared({"turn": 0, "paid": 0, "tries": 0, "better": 0, "open": 0, "making": 0}), {}, set()
-        self.others, self.kept, self.purse = collections.defaultdict(dict), {}, 0
+        self.others, self.kept, self.purse, self.good, self.grown = collections.defaultdict(dict), {}, 0, [], {}
         engine.journal.on.update(edits=self.learn, other=self.another)
         self.options = {n: {a["name"] for a in c["args"] if a["kind"] == "choice"} for n, c in self.s.calls.items()}
         self.calls = [n for n, c in self.s.calls.items() if not c.get("auto") and n not in self.s.build and n not in self.s.outside]
@@ -121,6 +124,39 @@ class Combine:
                     v = r.choice(near)
                 new, put[a["name"]] = [replaced(s, call, a["name"], v) for s in new], v
             yield ("fit", call, " ".join(sorted(put)), json.dumps(put, sort_keys=True)), new
+
+    def together(self, r, steps):
+        end = len(steps) - (names(steps[-1]) == {z["c"] for z in self.s.finish})
+        runs = [(i, j) for j in range(2, end + 1) for i in range(max(0, j - TOGETHER_STEPS), j - 1)]
+        for i, j in r.sample(runs, min(TOGETHER_DRAWS, len(runs))):
+            run = steps[i:j]
+            least = min(z.get("n", 1) for z in run)
+            if least > 1:
+                yield ("together", " ".join(sorted(set().union(*map(names, run)))), "in turn"), [*steps[:i], {"n": least, "s": [{**z, "n": 1} for z in run]}, *steps[j:]]
+            n = r.choice(TOGETHER_REPEATS)
+            yield ("together", " ".join(sorted(set().union(*map(names, run)))), "again", n), [*steps[:i], {"n": n, "s": [deeper(z, 0) for z in run]}, *steps[j:]]
+
+    def drawn(self, r, call, near, group):
+        step = {"c": call, "a": {}, "n": 1}
+        for a in self.s.calls[call]["args"]:
+            if is_object(a):
+                v = {"b": 0, "k": [1]} if group and near[a["of"]] else {"b": 0} if a["kind"] == "list" else 0
+                step["a"][a["name"]] = {**v, "n": 1, "e": 1} if a["kind"] == "list" else v
+            else:
+                step["a"][a["name"]] = r.choice(list(self.values(r, call, a, collections.defaultdict(list)))) if r.random() < 0.5 or a["kind"] == "list" else r.randrange(len(a["options"])) if a["kind"] == "choice" else bounds(a)[1]
+        return step
+
+    def group(self, r, steps):
+        last = split(steps[-1], count(steps[-1]) - 1)[1]
+        near = collections.defaultdict(lambda: r.random() < 0.7)
+        own = [n for n in dict.fromkeys(z["c"] for s in steps for z in leaves(s)) if n in self.calls or n in self.s.build]
+        pool = [n for n in (*self.calls, *self.s.build) if n != last["c"]]
+        chosen = []
+        for _ in range(min(r.choice(GROUP_SIZES), len(pool))):
+            left = [n for n in pool if n not in chosen]
+            chosen.append(r.choice([n for n in own if n in left] or left) if r.random() < 0.3 else r.choice(left))
+        before = [self.drawn(r, r.choice(pool), near, False)] if r.random() < 0.6 else []
+        return before, [self.drawn(r, call, near, True) for call in chosen], last
 
     def variants(self, r, step, seen):
         yield (), step
@@ -347,6 +383,7 @@ class Combine:
 
     def early(self, r, steps, seen):
         yield from self.largest(steps)
+        yield from self.together(r, steps)
         yield from self.fitting(r, steps, seen)
         modes, options = list(self.modes(r, seen)), list(self.everywhere(r, steps, seen, lambda a: a["kind"] == "choice"))
         for key, new in modes:
@@ -579,6 +616,69 @@ class Combine:
             self.e.journal.tell("edits", where, [(key, gain) for key, gain in gains if place(key) == where])
         return bool(a) or not maker
 
+    def near(self, r, group):
+        before, body, last = group
+        i, call = r.randrange(len(body)), r.choice([n for n in (*self.calls, *self.s.build) if n != last["c"]])
+        step, how = self.drawn(r, call, collections.defaultdict(lambda: True), True), r.randrange(4)
+        if how == 0:
+            return [step] if r.random() < 0.5 else [], body, last
+        return before, [*body[:i], *([step] if how < 3 else []), *body[i + (how > 1):]], last
+
+    def groups(self, r, f, share, money):
+        steps, small = self.steps(f), share / GROUP_ASKS / GROUPS_PER_ASK / len(GROUP_ROUNDS)
+        best, spent, rated, known = {n: l[0].cost for n, l in self.e.finds().items()}, 0, [], set()
+        moved = False
+        if len({*self.calls, *self.s.build} - {leaves(steps[-1])[-1]["c"]}) < 2:
+            return moved
+
+        def ask(tails, cap, end):
+            nonlocal spent
+            most = cap * len(tails) + TRY_SLACK
+            if spent + most > end or not self.reserve(most, money):
+                return []
+            a = self.e.ask({"steps": [], "digest": "none", "only": [*COST_FIELDS, "sent"], "tries": [{"steps": tail, "digest": "none", "max_ins": int(cap)} for tail in tails]}, most)
+            self.pay((a["spent"] if a else 0) - most, False)
+            spent += a["spent"] if a else 0
+            return [most_expensive(t) and (t, {n: c["max"] for n, c in most_expensive(t).items()}) if t.get("ok") else None for t in a["tries"]] if a and not a.get("stopped") else []
+
+        tries = lambda x, rounds: [*x[0], {"n": rounds, "s": x[1]}, x[2]]
+        sent = lambda t: sum(z.get("sent", 0) or z.get("calls", 0) for z in t["steps"])
+        for _ in range(GROUP_ASKS ** 2):
+            some = [x for x in (self.near(r, r.choice(self.good)[1]) if self.good and r.random() < NEAR_SHARE else self.group(r, steps) for _ in range(GROUPS_PER_ASK)) if 1 < len(x[1]) <= TOGETHER_STEPS and (text := json.dumps(x)) not in known and not known.add(text)]
+            got = ask([tries(x, n) for x in some for n in GROUP_ROUNDS], small, share / 2) if some else []
+            if not got:
+                break
+            moved = True
+            for x, few, many in zip(some, got[::2], got[1::2]):
+                if few and many and not many[0].get("stopped"):
+                    size = max(1, sent(many[0]) - sent(few[0]))
+                    each = max(1, (many[0]["spent"] - few[0]["spent"]) / (GROUP_ROUNDS[1] - GROUP_ROUNDS[0]))
+                    ways = [(cost - few[1].get(n, 0), n) for n, cost in many[1].items() if n in best and cost > (1 + (GROUP_ROUNDS[1] / GROUP_ROUNDS[0] - 1) / 2) * few[1].get(n, 0) and few[1].get(n, 0)]
+                    ways = [(more, n) for more, n in ways if caller(n) == x[2]["c"]]
+                    rated += [(more / size * self.grown.get(json.dumps(x), 1), more / (GROUP_ROUNDS[1] - GROUP_ROUNDS[0]), each, n, x) for more, n in ways]
+            for n in {t[3] for t in rated}:
+                self.good += [(t[0], t[4]) for t in sorted((t for t in rated if t[3] == n), key=lambda t: -t[0])[:GROUPS_GROWN]]
+            self.good = list({json.dumps(t[1]): t for t in sorted(self.good, key=lambda t: t[0])}.values())[-GROUPS_KEPT:]
+        chosen = {}
+        for by in (0, 1):
+            for n in dict.fromkeys(t[3] for t in rated):
+                for t in sorted((t for t in rated if t[3] == n and json.dumps(t[4]) not in self.grown), key=lambda t: -t[by])[:GROUPS_GROWN]:
+                    chosen.setdefault(json.dumps(t[4]), t)
+        for _, more, each, n, x in sorted(chosen.values(), key=lambda t: t[2] * best[t[3]] / t[1]):
+            most = min([LARGEST_GROUP, *(a["hi"] + 1 for z in x[1] for a in self.s.calls[z["c"]]["args"] if a["kind"] == "id" and isinstance(z["a"][a["name"]], dict))])
+            rounds = min(most, max(GROUP_ROUNDS[1], 2 ** math.ceil(math.log2(4 * best[n] / more))))
+            for t in ask([tries(x, rounds)], CAP_MARGIN * each * rounds + TRY_SLACK, share):
+                cost = t[1].get(n, 0) if t else 0
+                self.grown[json.dumps(x)] = min(1, cost / more / rounds)
+                self.good = sorted(((rate * self.grown[json.dumps(x)] if y == x else rate, y) for rate, y in self.good), key=lambda t: t[0])
+                self.sums.add("better", cost > SLIGHTLY_MORE * best[n])
+        self.e.journal.read()
+        return moved
+
+    def often(self, kind):
+        n, gain = self.moves.get((kind,), (0, 0))
+        return (VISIT_PRIORS[kind] + gain) / (1 + n)
+
     def work(self, money):
         idle, self.sums["open"] = 0, max(self.sums["open"], money * OPEN_MONEY_SHARE)
         self.purse = min(max(MAKER_SHARE * money, LEAST_MAKER_SHARE * self.e.budget), max(0, self.e.budget - self.e.spent))
@@ -603,4 +703,10 @@ class Combine:
                 better = f.cost > SLIGHTLY_MORE * old.cost
                 tuned, gained, still = tuned + 1, gained + better, 0 if better else still + 1
             target = max(order, key=lambda t: worth[order.index(t)]) if turn == 1 else r.choices(order, worth)[0]
-            idle = 0 if gained or not tuned and self.visit(r, cheapest(found[target]), finds, share, money) else idle + 1
+            old = {n: l[0].cost for n, l in self.e.finds().items()}
+            kind = "group" if not tuned and turn > 1 and r.random() < self.often("group") / (self.often("group") + self.often("visit")) else "visit"
+            moved = not tuned and (self.groups if kind == "group" else self.visit)(r, cheapest(found[target]), *([] if kind == "group" else [finds]), share, money)
+            if moved:
+                now = max((l[0].cost / old[n] for n, l in self.e.finds().items() if n in old), default=1)
+                self.e.journal.tell("edits", (kind,), [((kind,), max(0, min(1, math.log10(now))))])
+            idle = 0 if gained or moved else idle + 1

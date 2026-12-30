@@ -1251,8 +1251,8 @@ class FindTest(unittest.TestCase):
             def ask(self, program, cap, limit=1.0, exe="worker", state=None):
                 def run(steps, keys, first, sent):
                     calls, ins, sent = {}, [], set(sent)
-                    for i, z in enumerate(steps):
-                        a, cost = z["a"], 2000 if z["c"] == "Ask" else 10
+                    for i, z in ((i, z) for i, s in enumerate(steps) for z in combine.leaves(s)):
+                        a, cost = {k: combine.first(v) for k, v in z["a"].items()}, 2000 if z["c"] == "Ask" else 10
                         if z["c"] == "Mode":
                             keys = a["keys"]
                         elif z["c"] == "Send":
