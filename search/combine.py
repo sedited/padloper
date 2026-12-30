@@ -585,6 +585,7 @@ class Combine:
                         again.append((far, i, until({"steps": tail}, dict(zip(("max_step", "max_at"), t["cut"])))))
                 gains[i] = key, max(0, min(1, math.log10(rise))) if rise else 0
         self.pay(spent - cost, maker)
+        moved = spent > 0 and (bool(a) or not maker)
         again.sort(key=lambda x: -x[0])
         for _, i, tail in [x for k, x in enumerate(again) if not k or rows[x[1]][0][0] == "offer"]:
             more = min(again_cap, max(money - self.sums["paid"], self.purse - self.sums["making"] if maker else 0))
@@ -602,7 +603,7 @@ class Combine:
                 self.sums["open"] = max(self.sums["open"], self.sums["paid"] + money * OPEN_MONEY_SHARE)
         for where in {place(key) for key, _ in gains}:
             self.e.journal.tell("edits", where, [(key, gain) for key, gain in gains if place(key) == where])
-        return bool(a) or not maker
+        return moved
 
     def near(self, r, group):
         before, body, last = group

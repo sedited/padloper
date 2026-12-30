@@ -523,6 +523,32 @@ class FindTest(unittest.TestCase):
             c = types.SimpleNamespace(sums={"paid": 1e9}, limited=limited)
             self.assertEqual({*combine.Combine.within(c, {t: l[0].cost for t, l in finds.items()}, given[1])}, drawn)
 
+    def test_changes_end_when_nothing_is_paid_for(self):
+        size = {"name": "size", "kind": "int", "lo": 0, "hi": 10**6}
+        schema = Schema({"component": "still", "limits": {}, "meters": [], "calls": [{"name": n, "trigger": ["person"], "args": [{**size, "name": f"size{i}"} for i in range(9)]} for n in ("Add", "Look")]})
+        free = lambda steps: {"ok": True, "spent": 0, "calls": {"Look": {"max": 5, "max_step": 0, "max_at": 0}}, "steps": [{"ins": 0} for _ in steps]}
+        for answer in (lambda q: None, lambda q: {**free(q["steps"]), "tries": [free(t["steps"]) for t in q["tries"]]}):
+            for cost in (10**6, 10**13):
+                e, asked = Toy(1e12), []
+                e.schema, e.finds = schema, lambda odd=False: {"Look": [Find(cost, 2 * cost, {"steps": [{"c": c, "a": {f"size{i}": 9 for i in range(9)}, "n": 1} for c in ("Add", "Look")]}, at=(1, 0))]}
+
+                def ask(program, *a, **k):
+                    asked.append(program)
+                    self.assertLess(len(asked), 1000)
+                    return answer(program)
+
+                e.ask, c = ask, combine.Combine(e, 1)
+                c.limited = True
+                c.work(1e11)
+                self.assertEqual(bool(asked), cost < 1e11)
+
+    def test_changes_get_no_more_than_what_is_left(self):
+        given = []
+        e = types.SimpleNamespace(budget=1e12, spent=0, jobs=1, finds=lambda odd=False: {}, journal=types.SimpleNamespace(read=lambda: None), forget=lambda: None, log=lambda line: None, map=lambda f, items: [f(x) for x in items])
+        for e.spent in (0, 9.9e11, 1.1e12):
+            find.combine(e, types.SimpleNamespace(work=given.append, sums=collections.Counter()), least=find.COMBINE_SHARE)
+        self.assertEqual(given, [find.COMBINE_SHARE * 1e12, 1e10, -1e11])
+
     def test_cheap_finds_of_expensive_programs_do_not_tie_up_the_money(self):
         item = lambda n, cost, spent: [Find(cost, spent, {"steps": [{"c": "Make", "n": n, "a": {}}], "digest": "none"})]
         finds = {"Add": item(1, 1e9, 1e10)}
