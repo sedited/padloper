@@ -318,6 +318,7 @@ class Loops:
         self.timed = timed
         self.e, self.s, self.cap, self.out, self.seed, self.given = engine, engine.schema, cap, out, seed, given
         self.start = self.begun = time.time()
+        self.balanced = False
         self.width, self.by_money = engine.jobs, bool(money)
         self.seconds = money / self.width / PROCESS_SPEED if money else seconds
         self.slack = seconds / self.seconds
@@ -386,7 +387,12 @@ class Loops:
         return max(0.0, self.start + share * self.seconds - self.budget.clock())
 
     def money(self):
-        return max(1, int(INSTRUCTIONS_PER_SECOND * self.budget.remaining_s() / 2))
+        left = self.budget.remaining_s()
+        return max(1, int(min(self.budget.remaining_ins(), self.width * PROCESS_SPEED * left) / 2 if self.balanced and self.by_money else INSTRUCTIONS_PER_SECOND * left / 2))
+
+    def closing(self, name, share):
+        left = self._left(share)
+        return self.budget.phase(name, seconds=left, ins=self.width * PROCESS_SPEED * left if self.balanced and self.by_money else None)
 
     def run(self, before, tails, rounds=FIRST_ROUNDS, cap=None, life=None):
         cap = int(cap or self.cap)
@@ -1261,7 +1267,7 @@ class Loops:
         if left := sum(self.e.map(cut_off, enumerate(forms))):
             self.e.log(f"{left} of {len(forms)} groups were not judged to the end, their time was over")
 
-    def groups(self, setups=1):
+    def groups(self, setups=1, balance=False):
         self.first = 0
         waker = wake.Waker(self.e, self.budget)
         emitted = []
@@ -1274,14 +1280,19 @@ class Loops:
             with self.budget.phase("groups", seconds=total, workers=self.width):
                 inner = (1 - MIX_JUDGE_SHARE) * total
                 with self.budget.phase("", seconds=inner):
-                    parts.Parts(self.e, self.budget, waker).groups(self.cap / (2 * FIRST_ROUNDS), min(GROUPS_TIME_SHARE * self.seconds, inner), found, self.seed, setups)
+                    p = parts.Parts(self.e, self.budget, waker)
+                    p.balancing(found, self.seed) if balance else p.groups(self.cap / (2 * FIRST_ROUNDS), min(GROUPS_TIME_SHARE * self.seconds, inner), found, self.seed, setups)
                 with self.budget.phase("", seconds=(self.budget.clock() - self.start) * MIX_JUDGE_SHARE / (1 - MIX_JUDGE_SHARE)):
                     self.judge_all(emitted, waker)
         else:
             self.e.log("groups: no call ends a program here, nothing was tried")
         now = self.budget.clock()
-        self.seconds = max(0.0, min(self.seconds - (now - self.start), (now - self.start) * (1 / GROUPS_END - 1)))
+        self.seconds = max(0.0, min(self.seconds - (now - self.start), (now - self.start) * (1 if balance else 1 / GROUPS_END - 1)))
         self.start = now
+        if balance:
+            self.balanced = True
+            self.seconds /= 1 - SEARCH_END
+            self.start -= SEARCH_END * self.seconds
         if self.pool:
             return self.search_on()
         self.write()
@@ -1333,8 +1344,9 @@ class Loops:
         return self.search_on()
 
     def search_on(self):
-        with self.budget.phase("search", seconds=self._left(SEARCH_END)):
-            self.e.map(self.work, range(self.e.jobs))
+        if self._left(SEARCH_END):
+            with self.budget.phase("search", seconds=self._left(SEARCH_END)):
+                self.e.map(self.work, range(self.e.jobs))
         queue, seen = [], set()
         for key, found in self.ranked().items():
             near = sorted(found, key=lambda x: (0, x.weight) if x.value >= EQUAL_RATE_SHARE * found[0].value else (1, -x.value))
@@ -1342,16 +1354,16 @@ class Loops:
         queue = [x for *_, x in sorted(queue, key=lambda t: t[:3]) if (text := json.dumps([x.before, x.tail, self.listed(x.key)[3:]])) not in seen and not seen.add(text)]
         ends = []
         if queue:
-            with self.budget.phase("prove", seconds=self._left(PROVE_END)):
-                ends = [(x, lives) for x, (_, lives) in zip(queue, self.e.map(self.tested, queue, len(CONFIRM_SEEDS))) if lives]
+            with self.closing("prove", 1 if self.balanced else PROVE_END):
+                ends = [(x, lives) for x, (_, lives) in zip(queue, self.e.map(self.tested, queue, self.width if self.balanced else len(CONFIRM_SEEDS))) if lives]
         if ends:
-            with self.budget.phase("restart", seconds=self._left(RESTART_END)):
+            with self.closing("restart", RESTART_END):
                 self.e.map(lambda t: self.restarted(*t), ends, len(CONFIRM_SEEDS))
         self.lost = [f"{r['who']} {r['call']} {r[self.rates[0]]:,.0f}" for r in self.unconfirmed() if r["list"] == self.rates[0]]
         if self.done:
-            with self.budget.phase("polish", seconds=self._left(POLISH_END)):
+            with self.closing("polish", POLISH_END):
                 self.e.map(self.polish, sorted(self.done, key=lambda key: self.done[key].key[3][0] == self.first))
-            with self.budget.phase("shake", seconds=self._left(SHAKE_END)):
+            with self.closing("shake", SHAKE_END):
                 self.e.map(self.shake, self.done)
             if self.timed:
                 with self.budget.phase("measure", seconds=self._left(1)):
@@ -1438,6 +1450,7 @@ def main():
     ap.add_argument("--untimed", action="store_true", help="instructions only, for development")
     ap.add_argument("--groups", action="store_true", help="only look for repeated groups around expensive calls, nothing given is used")
     ap.add_argument("--setups", type=int, default=1, choices=(1, 2), help="calls in a setup of --groups; with 2 only calls that get no place behind a single one are looked at")
+    ap.add_argument("--balance", action="store_true", help="with --groups: put together groups that leave a level as it was, by how much each call moves it")
     ap.add_argument("--seed", type=int, default=0, help="what is drawn at random")
     ap.add_argument("--given", type=float, default=GIVEN_TIME_SHARE, help="share of the time for the programs that are given, while there is anything else to do")
     a = ap.parse_args()
@@ -1453,7 +1466,7 @@ def main():
         e.check_seeds()
         l = Loops(e, a.cap, a.seconds, a.out, a.seed, a.given, not a.untimed, a.budget)
         l.on = e.on
-        out = l.groups(a.setups) if a.groups else l.search(programs, loops, inner, hand, saved, [] if a.forget else [d["program"]["steps"] for _, d in replay.load([]) if d["component"] != a.component], woken=woken)
+        out = l.groups(a.setups, a.balance) if a.groups else l.search(programs, loops, inner, hand, saved, [] if a.forget else [d["program"]["steps"] for _, d in replay.load([]) if d["component"] != a.component], woken=woken)
     finally:
         e.close()
     print(f"{len(programs)} programs, {len(loops)} known loops, {len(saved[0])} saved programs, {len(saved[1])} saved loops, {l.sums['tried']:.0f} loops, {l.sums['steady']:.0f} steady, seed {l.seed}, {time.time() - l.begun:.0f}s, spent {e.spent:.3g}")

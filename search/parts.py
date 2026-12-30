@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import collections
 import functools
+import heapq
 import itertools
 import math
 import random
@@ -51,13 +52,13 @@ class Parts:
         cost = max((a.get("calls", {}).get(n, {}).get("max", 0) for n in (call, *self.waker.finish_names)), default=0) if call else ins
         return ins / sent, cost
 
-    def values(self, forms, cost=PART_TRY_CAP, group=PARTS_PER_ASK, call=None, front=None, each=1, read=None):
+    def values(self, forms, cost=PART_TRY_CAP, group=PARTS_PER_ASK, call=None, front=None, each=1, read=None, fields=PART_FIELDS):
         read = read or functools.partial(self.value, call=call)
         if not forms or self.budget.exhausted():
             return [(0, 0)] * len(forms)
         base = self.front if front is None else front
         step_lists = [finished(self.s, self.waker.with_makers([*base, *f])) for f in forms]
-        return [read(t) for t in wake.run_tries(self.e, self.budget, step_lists, PART_FIELDS, cost, group, each)]
+        return [read(t) for t in wake.run_tries(self.e, self.budget, step_lists, fields, cost, group, each)]
 
     def often(self, forms):
         if not forms or self.budget.exhausted():
@@ -372,8 +373,8 @@ class Parts:
                 else:
                     found(forms, self.wide(*path[-1], most))
 
-    def lasting(self, front, form):
-        return max((v, n) for (v, _), n in zip(self.values([[*front, {"n": n, "s": form}] for n in REPEAT_COUNTS]), REPEAT_COUNTS))
+    def lasting(self, front, form, times=REPEAT_COUNTS):
+        return max((v, n) for (v, _), n in zip(self.values([[*front, {"n": n, "s": form}] for n in times]), times))
 
     def ways(self, call):
         return {a["name"]: [*range(len(a["options"]))] if a.get("options") else sorted({a["lo"], a["hi"], *a.get("learned", ())}) for a in self.s.calls[call]["args"] if a["kind"] != "list" and (a.get("options") or a["kind"] == "int")}
@@ -446,6 +447,87 @@ class Parts:
         out = self.placed([[s, *idle] for s in tried], 1)
         self.e.log(f"groups: of {both:,} setups of two calls {'all' if whole else f'{len(some):,}, drawn evenly over all pairs of calls and the values of their options,'} were tried, {len(run):,} run by themselves, {'all' if len(tried) == len(run) else f'{len(tried):,}, every pair of calls in turn,'} of them were tried in front of the {len(calls) - len(known)} calls without a place behind a single one: {', '.join(x['c'] for _, x in out) or 'none'} got one")
         return out
+
+    def left(self, a):
+        work = self.work(a)
+        return (*work, a["steps"][-1 - len(self.s.finish)].get("meters", {})) if work[0] else (0, 0, {})
+
+    def moved(self, front, forms, n=1):
+        (own, size, now), *then = [(*x, {})[:3] for x in self.values([[], *([{"n": n, "s": f}] for f in forms)], GROUP_TRY_CAP, front=front, read=self.left, fields=[*PART_FIELDS, "meters"])]
+        return [own and ins and (max(0, ins - own), max(1, sent - size), {m: levels.get(m, 0) - now.get(m, 0) for m in self.s.maxima}) for ins, sent, levels in then]
+
+    def laid(self, start):
+        setup, x = start
+        one, front, parts = [x, *(z for z in self.every() if z != x)], None, []
+        for k in itertools.count():
+            higher = [{"n": 2 ** k, "s": setup}] if len(setup) > 1 else [{**setup[0], "n": 2 ** k}]
+            more = self.moved(higher, [[z] for z in one])
+            if sum(map(bool, more)) <= sum(map(bool, parts)):
+                break
+            front, parts = higher, more
+        if not parts or not parts[0]:
+            return []
+        seen = {}
+        for z, part in zip(one, parts):
+            if part and (any(part[2].values()) or not seen):
+                seen.setdefault(text([z["c"] if seen else "", *part[1:]]), (z, *part))
+        parts = list(seen.values())
+        return [(front, m, parts) for m in self.s.maxima if any(moves[m] > 0 for *_, moves in parts) and any(moves[m] < 0 for *_, moves in parts)]
+
+    def balances(self, parts, m, most, r):
+        def sums():
+            growers = [(i, p[3][m], p[2]) for i, p in enumerate(parts) if p[3][m] > 0]
+            for times in (1, 2):
+                for others in itertools.chain.from_iterable(itertools.combinations_with_replacement(range(1, len(parts)), k) for k in range(3)):
+                    form = [0] * times + [*others]
+                    level, work, size = sum(parts[i][3][m] for i in form), times * parts[0][1], sum(parts[i][2] for i in form)
+                    ways = [(work / size, 0, 0, 1)] if not level else []
+                    for g, up, more in growers if level < 0 else ():
+                        both = math.gcd(up, level)
+                        a, b = -level // both, up // both
+                        if 1 + b * len(form) <= wake.LONGEST_FORM:
+                            ways.append((b * work / (b * size + a * more), g, a, b))
+                    if ways:
+                        value, g, a, b = max(ways)
+                        yield value, r.random(), g, a, b, form
+        some = [([*([{**parts[g][0], "n": a}] if a else [])], b, r.sample(orders, len(orders))) for _, _, g, a, b, form in heapq.nlargest(most, sums()) for orders in [list(dict.fromkeys(itertools.permutations(form)))]]
+        for turn in range(math.factorial(4) + len(some).bit_length()):
+            for i, (first, b, orders) in enumerate(some[:BEAM_WIDTH ** 2 * 2 ** turn]):
+                at = turn - max(0, (i // BEAM_WIDTH ** 2).bit_length())
+                if at < len(orders):
+                    yield [*first, *(parts[k][0] for k in orders[at] * b)]
+
+    def balancing(self, found, seed=0):
+        r = random.Random(seed)
+        begun, starts = self.budget.clock(), self.starts(r)
+        jobs = [job for l in self.e.map(self.laid, starts) for job in l]
+        best, done, turns, first = {}, 0, max(1, len(jobs).bit_length()), len(jobs)
+        for _ in range(turns if jobs else 0):
+            each = max(1, MOST_PAIRS // turns // len(jobs))
+
+            def look(job):
+                front, m, parts = job
+                forms = list(itertools.islice(self.balances(parts, m, done + each, random.Random(text([front, m]))), done, done + each))
+                some = {}
+                for v, i in sorted(((x[0] / x[1], i) for i, x in enumerate(self.moved(front, forms, GROUP_REPEATS[-1][0])) if x and not x[2][m]), key=lambda t: -t[0]):
+                    some.setdefault(tuple(sorted(z["c"] for z in forms[i])), forms[i])
+                some = list(some.values())[:BEAM_WIDTH ** 2]
+                lower = [[{**front[0], "n": n}] for n in range(1, front[0]["n"] + 1)]
+                works = iter(self.values([[*f, {"n": GROUP_REPEATS[-1][0], "s": form}] for form in some for f in lower]))
+                some = [(good[0], form) for form in some for good in [[f for f, (v, _) in zip(lower, itertools.islice(works, len(lower))) if v]] if good]
+                whole = self.values([[*f, {"n": n, "s": form}] for f, form in some for n in (ROUGH_REPEATS, MIDDLE_REPEATS)])
+                return sorted(((max(v for v, _ in whole[2 * i:2 * i + 2]), f, form) for i, (f, form) in enumerate(some)), key=lambda t: -t[0])[:BEAM_WIDTH]
+            got = self.e.map(look, jobs)
+            done += each
+            for (*_, parts), l in zip(jobs, got):
+                for row in l[:1]:
+                    best[parts[0][0]["c"]] = max(best.get(parts[0][0]["c"], row), row, key=lambda t: t[0])
+            jobs = [job for _, job in sorted(((-l[0][0] if l else 0, i), job) for i, (l, job) in enumerate(zip(got, jobs)))][:(len(jobs) + 1) // 2]
+        rows, times = sorted(best.values(), key=lambda t: -t[0])[:wake.STARTING_FORMS], (*REPEAT_COUNTS, MIDDLE_REPEATS)
+        self.e.log(f"groups: behind {len(starts)} setups {first} times a level goes up with some calls and down with others; the calls that bring it back to where it was were put together in {self.budget.clock() - begun:.0f}s; best for each unit sent: " + (", ".join(f"{v:,.0f}" for v, *_ in rows) or "none"))
+        if rows:
+            counts = self.e.map(lambda t: self.lasting(*t[1:], times), rows)
+            found([f for *_, f in rows], [[*front, {"n": n, "s": f}] for (_, n), (_, front, f) in zip(counts, rows)])
 
     def groups(self, most, until, found, seed=0, setups=1):
         total_s = self.budget.remaining_s()

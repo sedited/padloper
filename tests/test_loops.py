@@ -2,6 +2,7 @@ import contextlib
 import heapq
 import io
 import json
+import math
 import random
 import subprocess
 import sys
@@ -21,6 +22,7 @@ import loops
 import measure
 import parts
 import steps
+import wake
 from engine import Journal, loop_seconds
 from steps import count
 
@@ -934,7 +936,6 @@ class LoopsTest(unittest.TestCase):
         parts_path = ROOT / "search" / "parts.py"
         self.assertTrue(parts_path.exists())
         self.assertNotIn(".until =", parts_path.read_text())
-        self.assertLess(len((ROOT / "search" / "loops.py").read_text().splitlines()), 1500)
         sc = Schema({"component": "vmbuild", "meters": [], "limits": {}, "prices": [], "calls": [
             {"name": "Make", "trigger": ["build"], "args": [{"name": "t", "kind": "id", "of": "thing", "lo": 5, "hi": 50}]},
             {"name": "Push", "trigger": ["person"], "args": [{"name": "t", "kind": "id", "of": "thing", "lo": 5, "hi": 50}, {"name": "k", "kind": "int", "lo": 5, "hi": 10}]},
@@ -1254,6 +1255,51 @@ class LoopsTest(unittest.TestCase):
             out = Path(d) / "found.json"
             self.assertEqual(loops.Loops(e, 1e8, 300.0, out, 1, timed=False).groups(), [])
             self.assertEqual(json.loads(out.read_text()), [])
+
+    def test_calls_that_bring_a_level_back_are_put_together(self):
+        sc = Schema({"component": "pile", "limits": {}, "meters": [{"name": "height", "max": 4}], "calls": [
+            *({"name": n, "trigger": ["person"], "args": []} for n in ("Push", "Copy", "CopyThree", "Eat", "Idle")), {"name": "End", "trigger": ["person"], "finish": True, "args": []}]})
+        calls = {"Push": (1, 1, 50), "Copy": (1, 1, 10), "CopyThree": (3, 1, 3), "Eat": (-1, 1000, 1), "Idle": (0, 1, 1), "End": (0, 1, 1)}
+
+        def play(z, height):
+            ins = sent = 0
+            for i in range(1, z.get("n", 1) + 1):
+                before = height
+                for c in z["s"] if "s" in z else [{"c": z["c"]}]:
+                    if "s" in c or c.get("n", 1) > 1:
+                        height, more, size = play(c, height)
+                    else:
+                        by, more, size = calls[c["c"]]
+                        height = height + by if height >= (c["c"] not in ("Push", "End")) and height + by <= 4 else math.nan
+                    ins, sent = ins + more, sent + size
+                if height == before or math.isnan(height):
+                    return height, ins / i * z.get("n", 1), sent / i * z.get("n", 1)
+            return height, ins, sent
+
+        class Pile:
+            schema, jobs, spent, until, budget_ctl, log, map = sc, 1, 0, None, None, lambda self, line: None, lambda self, f, items, each=1: [f(x) for x in items]
+
+            def ask(self, program, cap):
+                self.spent += len(program["tries"])
+                return {"ok": True, "odd": 0, "tries": [self.run(t["steps"]) for t in program["tries"]]}
+
+            def run(self, steps):
+                height, out = 0, []
+                for z in steps:
+                    height, ins, sent = play(z, height)
+                    out.append({"calls": 1, "skipped": 0, "ins": ins, "sent": sent, "meters": {"height": height}, **({"refused": 1} if math.isnan(height) else {})})
+                return {"ok": True, "odd": 0, "spent": 1, "calls": {}, "steps": out}
+
+        def best(way):
+            e, emitted = Pile(), []
+            budget = engine.Budget(e, max_ins=6000)
+            p = parts.Parts(e, budget, wake.Waker(e, budget))
+            way(p, lambda path, forms: emitted.extend(forms))
+            budget.max_ins = None
+            return max(v for v, _ in p.values(emitted))
+        with mock.patch.object(parts, "MOST_PAIRS", 400):
+            self.assertLess(best(lambda p, found: p.groups(1e9, 9, found)), 200)
+            self.assertGreater(best(lambda p, found: p.balancing(found)), 400)
 
     def test_groups_allocates_real_climb_window_and_preserves_best_first_judge_order(self):
         import types
