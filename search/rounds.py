@@ -105,15 +105,14 @@ class Component:
         if self.schema.taken:
             files = [*(f for f in files if f.stem != self.name), Path(f"{out}.from") / f"{self.name}.jsonl"]
         due = {d["n"] for d in given.get(self.name, ())}
-        known = [d if not due or d["n"] in due else {**d, "settings": True} for d in self.memory.of("find")]
+        known = [d if not due or d["n"] in due else {**d, "met": True} for d in self.memory.of("find")]
         for file in files:
             file.parent.mkdir(exist_ok=True)
             file.write_text("".join(json.dumps(d) + "\n" for d in (known if file.stem == self.name else given[file.stem])))
-        try:
-            return take.lines_of_result(self.call("find", "--seed", self.a.seed, "--budget", self.a.budget, "--pairs", 0, "--leave", "begin", "alone", "changes", "levels", "--from", *files, out=out), f"{CARRY_SOURCE} {', '.join(name for name in given if name != self.name)}")
-        finally:
-            if not self.short_of_memory():
-                self.memory.change(lambda lines: [d.setdefault("carried", {}).update({name: sorted({*d["carried"].get(name, ()), *(x["n"] for x in l)})}) for d in lines if d["what"] == "worker" for name, l in given.items()])
+        lines = take.lines_of_result(self.call("find", "--seed", self.a.seed, "--budget", self.a.budget, "--pairs", 0, "--leave", "begin", "alone", "changes", "levels", "--from", *files, out=out), f"{CARRY_SOURCE} {', '.join(name for name in given if name != self.name)}")
+        if not self.short_of_memory():
+            self.memory.change(lambda lines: [d.setdefault("carried", {}).update({name: sorted({*d["carried"].get(name, ()), *(x["n"] for x in l)})}) for d in lines if d["what"] == "worker" for name, l in given.items()])
+        return lines
 
     def of_others(self, own):
         done, turns, given, values, makers = next((d.get("carried", {}) for d in own if d["what"] == "worker"), {}), [], {}, {}, transfer.makers(self.schema)
@@ -129,7 +128,7 @@ class Component:
                 turns.append([(name, l) for l in groups if any(d["n"] not in old for d in l)])
         for name, l in [x for turn in itertools.zip_longest(*turns) for x in turn if x][:CARRIED_STATES_PER_JOB]:
             given.setdefault(name, []).extend(l)
-        finds = [d for d in own if d["what"] == "find" and not d.get("old") and not d.get("settings") and not made_by(d["program"]) and not d.get("from", "").startswith(CARRY_SOURCE)] if any(values.values()) else []
+        finds = [d for d in own if d["what"] == "find" and not d.get("old") and not d.get("settings") and not by_time(d["target"]) and not made_by(d["program"]) and not d.get("from", "").startswith(CARRY_SOURCE)] if any(values.values()) else []
         if not any(given.get(name) for name in values):
             finds = [d for d in finds if d["n"] not in done.get(self.name, ())]
             given |= {**values, self.name: finds} if finds else {}

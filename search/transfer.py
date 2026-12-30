@@ -363,7 +363,7 @@ def handled(step):
 def carry_into_finds(e, rows, finds, share=CARRY_SHARE):
     start, money, cap, known, programs = e.spent, share * e.budget, e.budget / LARGEST_BATCH_DIVISOR, known_costs(finds), {}
     for d in sorted((d for d in finds if d["what"] == "find" and not d.get("old") and not by_time(d["target"])), key=lambda d: -d["cost"]):
-        if not d.get("settings") and '"made_by"' not in json.dumps(d["program"]):
+        if not d.get("settings") and not d.get("met") and '"made_by"' not in json.dumps(d["program"]):
             programs.setdefault(json.dumps(d["program"]["steps"]), d)
     objects = {text: sum(map(handled, d["program"]["steps"])) for text, d in programs.items()}
     prices = {text: max(d["cost"], d.get("price") or 0) + min(USUAL_OBJECT_COST * objects[text], e.budget / LARGEST_RUN_DIVISOR) for text, d in programs.items()}
