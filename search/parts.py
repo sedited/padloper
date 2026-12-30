@@ -19,6 +19,8 @@ MIX_SEED_SHARE, MIX_FRONT_SHARE, MIX_ENDING_SHARE = 0.15, 0.15, 0.28
 DROPPED_STEPS, PAIRWISE_FORM_LENGTH, NUMBER_REACH, RAISERS_PER_METER, MIXED_PARTS = 3, 14, 3, 3, 3
 GROUP_REPEATS, GROUP_TRY_CAP, GROUP_TIME_SHARE = ((16, 64), (4, 16)), 1e9, 0.7
 SETUPS_DRAWN, OBJECTS_DRAWN, STARTS_PER_CALL, MOST_STARTS, GROUPS_COMPARED, MOST_WAYS = 128, 3, 3, 64, 48, 32
+# 46,000 tries took one process 34 seconds
+MOST_PAIRS = 60_000
 FRONT_HEIGHTS, USUAL_FRONT_HEIGHT = (0.5, 0.75, 0.9, 0.97, 0.995), 0.97
 
 
@@ -372,10 +374,13 @@ class Parts:
     def lasting(self, front, form):
         return max((v, n) for (v, _), n in zip(self.values([[*front, {"n": n, "s": form}] for n in REPEAT_COUNTS]), REPEAT_COUNTS))
 
+    def ways(self, call):
+        return {a["name"]: [*range(len(a["options"]))] if a.get("options") else sorted({a["lo"], a["hi"], *a.get("learned", ())}) for a in self.s.calls[call]["args"] if a["kind"] != "list" and (a.get("options") or a["kind"] == "int")}
+
     def every(self):
         out = []
         for c in (c for c in self.waker.calls if not self.s.calls[c].get("auto")):
-            ways = {a["name"]: [*range(len(a["options"]))] if a.get("options") else sorted({a["lo"], a["hi"], *a.get("learned", ())}) for a in self.s.calls[c]["args"] if a["kind"] != "list" and (a.get("options") or a["kind"] == "int")}
+            ways = self.ways(c)
             some = [dict(zip(ways, v)) for v in itertools.product(*ways.values())] if math.prod(map(len, ways.values())) <= MOST_WAYS else [{}, *({name: v} for name, l in ways.items() for v in l[1:])]
             out += [{"c": c, "a": a, "n": 1} for a in some]
         return out
@@ -409,13 +414,17 @@ class Parts:
         return {"c": call, "a": out, "n": 1}
 
     def starts(self, r):
-        calls = [c for c in self.waker.calls if not self.s.calls[c].get("auto")]
+        calls, one = [c for c in self.waker.calls if not self.s.calls[c].get("auto")], self.every()
+        setups = one if len(one) ** 2 <= MOST_PAIRS else r.sample(one, max(1, MOST_PAIRS // len(one)))
+        wide = [c for c in calls if len(l := self.ways(c)) > 1 and math.prod(map(len, l.values())) > MOST_WAYS]
+        if len(setups) < len(one) or wide:
+            self.e.log(f"groups: {len(setups)} of {len(one)} calls with options were tried in front of all others" + (f"; not every combination of arguments was tried of {', '.join(wide)}" if wide else ""))
 
         def behind(t):
             setup, *some = t
             (own, size), *got = self.values([[setup], *([setup, x] for x in some)], GROUP_TRY_CAP, read=self.work)
             return [((ins - own) / max(1, sent - size), setup, x) for x, (ins, sent) in zip(some, got) if own and ins > own]
-        tries = [[self.drawn(r, r.choice(calls)), *(self.drawn(r, c) for c in calls)] for _ in range(SETUPS_DRAWN)] if calls else []
+        tries = [[z, *one] for z in setups] + ([[self.drawn(r, r.choice(calls)), *(self.drawn(r, c) for c in calls)] for _ in range(SETUPS_DRAWN)] if calls else [])
         out, often = [], collections.Counter()
         for _, setup, x in sorted((t for l in self.e.map(behind, tries) for t in l), key=lambda t: -t[0]):
             if often[x["c"]] < STARTS_PER_CALL and len(out) < MOST_STARTS:
