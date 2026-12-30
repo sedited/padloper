@@ -295,6 +295,26 @@ class TransferTest(unittest.TestCase):
             e.journal.read()
             self.assertEqual({*e.finds()}, kept)
 
+    def test_a_call_that_there_is_no_answer_about_gets_its_values_in_front(self):
+        put = {"c": "put", "a": {"v": {"made_by": "maker", "program": {}, "at": 0}}}
+        state = [{"c": "do", "a": {}, "n": 3}]
+        s = schema("outer", [("put", "person", [{"name": "v", "kind": "list", "of": "int", "lo": 0, "hi": 9, "max_len": 9}]), ("do", "person", [])])
+        ran = lambda **more: {"ok": True, "spent": 1, "steps": [{"ins": 1, "sent": 1, **more}]}
+        for answer, front in ((None, True), (ran(), True), (ran(skipped=1), False), (ran(refused=1), False)):
+            asked, lines = [], []
+
+            class Engine:
+                budget, jobs, schema, spent = 1e12, 1, s, 0
+                finds, map, log = lambda self: {}, lambda self, f, items: [f(x) for x in items], lambda self, line: lines.append(line)
+
+                def ask(self, program, cap):
+                    asked.append(program["steps"])
+                    return answer if len(asked) == 1 else None
+
+            with mock.patch.object(transfer, "made_values", lambda *_: [[(1, 10, put)]]):
+                transfer.carry_values(Engine(), [], own=[{"what": "find", "target": "call:do", "cost": 1e6, "program": {"steps": state}}])
+            self.assertEqual((asked[0], asked[-1]), ([put], [put, *state] if front else [*state, put]))
+
     def test_programs_that_cost_more_than_the_job_has_make_no_values(self):
         s = schema("outer", [("put", "person", [{"name": "v", "kind": "list", "of": "int", "lo": 0, "hi": 9, "max_len": 9, "made_by": ["maker"]}])])
         ran, lines = [], []

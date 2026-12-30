@@ -353,7 +353,7 @@ def with_value(schema, steps, put, behind):
 
 def runs_alone(e, put):
     a = e.ask({"steps": [put], "digest": "none"}, e.budget / LARGEST_BATCH_DIVISOR)
-    return bool(a) and not a["steps"][0].get("skipped") and not a["steps"][0].get("refused")
+    return not a or not a["steps"][0].get("skipped") and not a["steps"][0].get("refused")
 
 
 def known_costs(finds):
