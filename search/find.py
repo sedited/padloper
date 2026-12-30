@@ -1238,7 +1238,8 @@ def shared_first(finds):
 
 
 def known_finds(own):
-    return [d for d in json.loads(os.environ.get("PADLOPER_KNOWN", "[]")) if d["settings"] == own]
+    path = os.environ.get("PADLOPER_KNOWN")
+    return [d for d in json.loads(Path(path).read_text()) if d["settings"] == own] if path else []
 
 
 def is_new(engine, target, f):
@@ -1290,6 +1291,8 @@ def lowest(runs, target):
 
 
 class Finish:
+    known = {}
+
     def __init__(self, engine):
         self.e, self.end, self.once = engine, max(engine.budget, engine.spent + max(CONFIRM_SHARE * engine.budget, closing(engine))), {}
 
@@ -1486,12 +1489,14 @@ class Finish:
         self.e.log(f"{len(found)} of {sum(map(len, wanted.values()))} results have their places, spent {self.e.spent - start:.3g} more")
         return found
 
-    def beside(self, rows, where):
-        mine = collections.defaultdict(list)
+    def beside(self, rows, where, listed=(), known=()):
+        mine, names = collections.defaultdict(list), {(f.text, f.cost): t for t, f in self.known.items()}
+        for d in known:
+            mine[caller(untimed(d["target"]).split(":", 1)[-1])].append(d.get("places") or {})
         for t, f in rows:
             mine[caller(untimed(t))].append(where.get((t, f.text), {}))
         more = []
-        for (t, before, *_), f in sorted(self.e.seen.items(), key=lambda x: -x[1].cost):
+        for (t, before, *_), f in sorted([*(((t, ""), f) for t, f in dict(listed).items()), *self.e.seen.items()], key=lambda x: -x[1].cost):
             w = where.get((t, f.text))
             if w and all(places.common(w, x) < places.SAME_CAUSE_SHARE for x in mine[caller(t)]):
                 mine[caller(t)].append(w)
@@ -1499,7 +1504,7 @@ class Finish:
         runs = self.again(together([f for _, _, f, _ in more], BESIDE_SHARE * self.e.budget)[0].values()) if more else {}
         out = []
         for t, before, f, w in more:
-            again = lowest(runs.get(f.text, ()), t)
+            again = lowest(runs.get(f.text, ()), names.get((f.text, f.cost), t))
             if f.text in runs and again["max"] >= HOLDING_SHARE * f.cost:
                 out.append((t, before, f.again(again), w))
         self.e.log(f"{len(self.e.seen)} finds seen, {len(more)} of them with a cause that the results of their call do not have, {len(out)} held")
@@ -1669,8 +1674,9 @@ def search(folder, seed, budget, jobs, log, groups=False, save=lambda best: None
         rows = sorted([*out.items(), *slow], key=lambda t: -t[1].ins)
         where, others = {}, []
         if label:
-            where = f.label([*rows, *((t, x) for (t, *_), x in e.seen.items())])
-            others = f.beside(rows, where)
+            where = f.label([*rows, *known.items(), *((t, x) for (t, *_), x in e.seen.items())])
+            others = f.beside(rows, where, known, known_finds(bool(setting)))
+            known = {t: x for t, x in known.items() if (t, x.text) not in {(t, x.text) for t, _, x, _ in others}}
         rows = [*((t, "", x) for t, x in rows), *((t, before, x) for t, before, x, _ in others)]
         spent = e.spent
         some = sorted((i for i, (*_, x) in enumerate(rows) if x.ins >= NEGLIGIBLE_COST), key=lambda i: -rows[i][2].time) if timed else []
