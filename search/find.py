@@ -1238,7 +1238,7 @@ def shared_first(finds):
 
 
 def known_costs(own):
-    return {target: cost for target, settings, cost in json.loads(os.environ.get("PADLOPER_KNOWN", "[]")) if settings == own}
+    return {target: cost for target, settings, cost, _ in sorted(json.loads(os.environ.get("PADLOPER_KNOWN", "[]")), key=lambda row: row[2]) if settings == own}
 
 
 def is_new(engine, target, f):
@@ -1632,17 +1632,19 @@ def search(folder, seed, budget, jobs, log, groups=False, save=lambda best: None
         claims = f.confirm()
         out, done = dict(claims), []
         f.shorter(out)
-        first = most_expensive_steps(out)
+        every = {**f.known, **out}
+        programs = {row[3] for row in json.loads(os.environ.get("PADLOPER_KNOWN", "[]"))}
+        first = sorted((t for t in most_expensive_steps(every) if t in out or named(every[t].program["steps"]) not in programs), key=lambda t: t not in out)
         for i, target in enumerate(first):
-            old, left = out[target], 0.98 * budget - e.spent
-            if old.cost > NEGLIGIBLE_COST and left > 0 and old.text not in done and (target != caller(target) + PART_SEPARATOR + caller(target) or old.cost > out.get(caller(target), NO_FIND).cost):
+            old, left = every[target], 0.98 * budget - e.spent
+            if old.cost > NEGLIGIBLE_COST and left > 0 and old.text not in done and (target != caller(target) + PART_SEPARATOR + caller(target) or old.cost > every.get(caller(target), NO_FIND).cost):
                 new = f.improve(target, old, left / (len(first) - i))
-                if new.cost > SLIGHTLY_MORE * old.cost:
+                if new.cost > SLIGHTLY_MORE * old.cost and (target in out or is_new(e, target if PART_SEPARATOR not in target else caller(target) + PART_SEPARATOR, new)):
                     (again,) = f.again(together([new])[0].values()).values()
-                    for t, c in [(t, lowest(again, t)) for t in out if t == target or all(t in a for a in again)]:
-                        if c["max"] > max(out[t].cost, HOLDING_SHARE * new.cost * (t == target)):
-                            out[t] = new._replace(cost=c["max"], inner=c.get("with"), seeds=[new.cost if t == target else c["max"], *c["seeds"]], at=c.get("at", ()), other=c.get("other"))
-                done.append(out[target].text)
+                    for t, c in [(t, lowest(again, t)) for t in every if (t in out or t == target) and (t == target or all(t in a for a in again))]:
+                        if c["max"] > max(every[t].cost, HOLDING_SHARE * new.cost * (t == target)):
+                            every[t] = out[t] = new._replace(cost=c["max"], inner=c.get("with"), seeds=[new.cost if t == target else c["max"], *c["seeds"]], at=c.get("at", ()), other=c.get("other"))
+                done.append(every[target].text)
         listed = {**f.known, **out}
         out = by_step(listed)
         known, out = {t: x for t, x in out.items() if not x.seeds}, {t: x for t, x in out.items() if x.seeds}

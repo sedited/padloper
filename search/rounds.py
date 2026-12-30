@@ -20,7 +20,7 @@ import places
 import replay
 import take
 import transfer
-from engine import CAUSE_COST, CLEARLY_MORE, COST_FIELDS, DEFAULT_BUDGET, ENDED_BY_THE_KERNEL, LARGE_STATE_CALLS, LOST_TO_MEMORY, PART_SEPARATOR, Schema, by_time, caller, count, finished, instructions, made_by, memory_left, names, same_execution, settings, taken_by_the_kernel, times, warn_of_other_processor
+from engine import CAUSE_COST, CLEARLY_MORE, COST_FIELDS, DEFAULT_BUDGET, ENDED_BY_THE_KERNEL, LARGE_STATE_CALLS, LOST_TO_MEMORY, PART_SEPARATOR, Schema, by_time, caller, count, finished, instructions, made_by, memory_left, named, names, same_execution, settings, taken_by_the_kernel, times, warn_of_other_processor
 
 HERE = Path(__file__).resolve().parent
 FAILED_JOBS_IN_A_ROW, SHORTEST_LOOPS_S, LONGEST_LOOPS_S = 3, 120, 600
@@ -93,7 +93,7 @@ class Component:
         return json.loads(Path(f"{out}.json").read_text())
 
     def known_costs(self):
-        return [[d["target"], bool(d.get("settings")), d["cost"]] for d in self.memory.of("find") if not (d.get("a") or d.get("operator") or d.get("old"))]
+        return [[d["target"], bool(d.get("settings")), d["cost"], named(d["program"]["steps"])] for d in self.memory.of("find") if not (d.get("a") or d.get("operator") or d.get("old"))]
 
     def forms(self, _, out):
         d = self.call("shapes", out=out)
