@@ -29,7 +29,7 @@ from engine import (
     CAP_MARGIN, CAUSE_COST, CLEARLY_MORE, CONFIRM_SEEDS, COST_FIELDS, COST_GUESS_MARGIN, COST_MARGIN, DEFAULT_BUDGET, HIGH_LEVEL_SHARE,
     LARGEST_BATCH_DIVISOR, LARGEST_RUN_DIVISOR, LEAST_FIND_COST, LEAST_TIME_LEAD, LOOSE_CAP_MARGIN, NEGLIGIBLE_COST, ODD_COST_WEIGHT, PART_SEPARATOR,
     SHARED_SLOTS, SLIGHTLY_MORE, STATE_SLACK, TRY_SLACK, USUAL_COST, Engine, Find, Schema, Shared, bounds, by_time, caller, causes, count, finished,
-    is_object, least_time, most_expensive, named, names, shown, until, untimed, weighed, whole,
+    is_number_list, is_object, least_time, long_lists, most_expensive, named, names, shown, until, untimed, weighed, whole,
 )
 from project import place
 from recipes import Recipes, copied, objects, rename
@@ -415,6 +415,8 @@ class Search:
         for a in args:
             if not is_object(a) and not a.get("options") and a["hi"] > a["lo"]:
                 out.append({**base, "a": {**base["a"], a["name"]: [a["hi"]] if a["kind"] == "list" else a["hi"]}})
+        for a in filter(is_number_list, args):
+            out += [{**base, "a": {**base["a"], a["name"]: v}} for v in long_lists(a)]
         for a in args:
             if a.get("options") and high:
                 for v in range(1, len(a["options"])):
@@ -740,7 +742,7 @@ class Search:
                 a = r.choice(args)
                 lo, hi = bounds(a)
                 v = r.choice([lo, hi, min(hi, lo + 1), self.s.limit(r, a, lo), r.randint(lo, hi)])
-                s["a"][a["name"]] = [v] if a["kind"] == "list" else v
+                s["a"][a["name"]] = self.s.long_list(r, a, s["a"].get(a["name"])) if is_number_list(a) and r.random() < 0.5 else [v] if a["kind"] == "list" else v
         elif q < 0.88 and len(x.steps) > 1:
             x.steps.pop(r.randrange(len(x.steps) - 1))
         elif q < 0.95:

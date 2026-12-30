@@ -5,13 +5,13 @@ import json
 import math
 import random
 
-from engine import CAP_MARGIN, COST_FIELDS, EXPENSIVE_PART_SHARE, NEGLIGIBLE_COST, PART_SEPARATOR, SLIGHTLY_MORE, TRY_SLACK, Shared, bounds, caller, count, is_object, most_expensive, named, until
+from engine import CAP_MARGIN, COST_FIELDS, EXPENSIVE_PART_SHARE, NEGLIGIBLE_COST, PART_SEPARATOR, SLIGHTLY_MORE, TRY_SLACK, Shared, bounds, caller, count, is_number_list, is_object, most_expensive, named, nearby_lists, until
 from loops import bound, split
 
 TRIES_PER_ASK, RERUN_CAP_FACTOR = 64, 5
 VISIT_DIVISOR, IDLE_VISITS, OPEN_MONEY_SHARE = 5, 20, 0.35
 ALTERNATIVE_TARGETS, ALTERNATIVES_PER_TARGET, ALTERNATIVE_COST_SHARE = 8, 3, 0.5
-SEEN_VALUES, SAMPLED_VALUES = 8, 2
+SEEN_VALUES, SAMPLED_VALUES, LONG_LISTS_DRAWN = 8, 2, 2
 MOVE_KEY_LENGTH, MOVE_PRIORS = 3, {"make": 0.5, "offer": 1, "top": 0.3, "front": 0.2, "before": 0.2, "both": 0.2, "all": 0.05, "next": 0.05}
 FITTING_DRAWS, PAIRED_CHANGES, REPEATED_CALLS = 12, 60, 1000
 FORM_SIZES, FORMS_PER_CALL, SMALL_FORM_DIVISOR, GROWN_COST_SHARE = (4, 64, 512, 2048), 2, 1000, 0.5
@@ -101,7 +101,7 @@ class Combine:
         if a.get("options"):
             return [[v] for v in range(len(a["options"]))]
         if a["kind"] == "list":
-            return [[], *some(r, seen[call, a["name"]])]
+            return [[], *some(r, seen[call, a["name"]]), *([self.s.long_list(r, a) for _ in range(LONG_LISTS_DRAWN)] if is_number_list(a) else ())]
         lo, hi = bounds(a)
         return list(dict.fromkeys([lo, min(hi, lo + 1), hi, *some(r, [v for v in self.s.limits if lo < v < hi]), *some(r, a.get("learned", ())), *some(r, seen[call, a["name"]])]))
 
@@ -126,7 +126,8 @@ class Combine:
         yield (), step
         for a in self.s.calls[step["c"]]["args"]:
             if not is_object(a):
-                for v in self.values(r, step["c"], a, seen):
+                old = step["a"].get(a["name"])
+                for v in [*self.values(r, step["c"], a, seen), *(nearby_lists(a, old) if is_number_list(a) and isinstance(old, dict) else ())]:
                     if step["a"].get(a["name"]) != v:
                         yield (a["name"], json.dumps(v)), {**step, "a": {**step["a"], a["name"]: v}}
 

@@ -6,12 +6,12 @@ import json
 import math
 import random
 
-from engine import LARGEST_RUN_DIVISOR, LEARNED_PER_ARGUMENT, PLACES_PER_CALL, Shared, bounds, is_object, whole
+from engine import LARGEST_RUN_DIVISOR, LEARNED_PER_ARGUMENT, PLACES_PER_CALL, Shared, bounds, is_number_list, is_object, whole
 
 WALK_STEPS, WALK_SHARE = 60, 0.35
 PROGRAMS_PER_GROUP, COVERAGE_RUN_CAP = 16, 30_000_000
 NEXT_COUNT_FACTOR, COUNTED_METER_TOP = 4, 1000
-LEAST_PAYMENT_DIVISOR = 1000
+LEAST_PAYMENT_DIVISOR, LONG_LIST_SHARE = 1000, 0.3
 FITTED_STEPS, FITTED_FORMS, FITTED_VALUES, FITTED_RUN_CAP = 3, 4, 8, 1e9
 CELL_NEED, CELL_LENGTH, CELL_SEEN, CELL_TAKEN = range(4)
 
@@ -38,6 +38,8 @@ def value(schema, r, a, few, big):
     if a["kind"] == "int":
         v = number(schema, r, a)
         return v if big or v - a["lo"] <= 100 or v in a.get("learned", ()) else a["lo"]
+    if is_number_list(a) and r.random() < LONG_LIST_SHARE:
+        return schema.long_list(r, a)
     n = min(a["max_len"], r.choice([1, 1, 2, 3]))
     if a.get("options"):
         return [r.randrange(len(a["options"]))] * n
@@ -305,6 +307,8 @@ class Recipes:
                     simpler = list(itertools.takewhile(lambda w: w != v, self.usual(a) if self.compared else [a["lo"]]))
                 elif isinstance(v, list) and len(v) > 1:
                     simpler = [v[:1]]
+                elif isinstance(v, dict):
+                    simpler = [[v["b"]]]
                 for w in simpler:
                     n = copied(steps)
                     n[i]["a"][a["name"]] = w

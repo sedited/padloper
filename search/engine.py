@@ -47,7 +47,7 @@ SHORT_RUN_CAP, ANY_RUN_CAP, MAKE_CAP = 1e9, 1e13, 1e10
 COST_MARGIN, CAP_MARGIN, LOOSE_CAP_MARGIN, COST_GUESS_MARGIN = 1.1, 1.3, 1.5, 1.5
 CONFIRM_SEEDS = 1, 2
 HIGH_LEVEL_SHARE, LARGE_STATE_CALLS = 0.5, 100
-LEARNED_PER_ARGUMENT = 4
+LEARNED_PER_ARGUMENT, LIST_LENGTHS = 4, 3
 PR_SET_PDEATHSIG = 1
 
 
@@ -113,6 +113,13 @@ class Schema:
         lo, hi = bounds(a)
         return r.choice([*(v for v in (self.limits if numbers is None else numbers) if lo <= v <= hi), *a.get("learned", ())] or [usual])
 
+    def long_list(self, r, a, old=None):
+        lo, hi = bounds(a)
+        if isinstance(old, dict) and r.random() < 0.5:
+            return r.choice([*nearby_lists(a, old), pattern(r.randint(lo, hi - old.get("m", 1) + 1), old["n"], old.get("m", 1))])
+        size = min(hi - lo + 1, r.choice([1, 1, 2, 3, hi - lo + 1]))
+        return pattern(r.choice([lo, hi - size + 1, r.randint(lo, hi - size + 1), min(hi - size + 1, self.limit(r, a, lo))]), r.choice(list_lengths(a)), size)
+
     def apart(self, call):
         return min(self.triggers[t] for t in self.calls[call]["trigger"] if t in self.triggers)
 
@@ -158,6 +165,29 @@ def is_object(a):
 
 def bounds(a):
     return (0, len(a["options"]) - 1) if a.get("options") else (a["lo"], a["hi"])
+
+
+def is_number_list(a):
+    return a["kind"] == "list" and a["of"] == "int" and not a.get("options") and a["max_len"] > 1
+
+
+def list_lengths(a):
+    return sorted({max(2, round(a["max_len"] ** (i / LIST_LENGTHS))) for i in range(1, LIST_LENGTHS + 1)})
+
+
+def pattern(first, length, size=1):
+    return {"b": first, "n": length, **({"e": 1, "m": size} if size > 1 else {})}
+
+
+def long_lists(a):
+    lo, hi = bounds(a)
+    return [v for n in list_lengths(a) for v in (pattern(hi, n), *([pattern(lo, n, hi - lo + 1)] if hi > lo else ()))]
+
+
+def nearby_lists(a, old):
+    n, size = old["n"], old.get("m", 1)
+    half = (size + 1) // 2
+    return [pattern(old["b"] + first, n, half) for first in ({0, size - half} if size > 1 else ())] + [pattern(old["b"], longer, size) for longer in {min(a["max_len"], 4 * n), a["max_len"]} - {n}]
 
 
 def names(step):
