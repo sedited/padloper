@@ -19,7 +19,7 @@ LEARN_SHARE, LEARN_BUDGET_CAP, FURTHER_SHARE, FILL_ROUNDS = 0.015, 3e12, 0.03, 2
 # just below 1 / LARGEST_RUN_DIVISOR: the search leaves out states that cost more
 STATE_SHARE = 0.039
 PHASES_PER_BATCH, PHASES_BEHIND_STATE, PHASES_PER_KIND, DRAWS_PER_PHASE = 64, 8, 6, 8
-LEAST_SEVERAL_SHARE, MOST_SEVERAL_SHARE, CALLS_IN_TURN = 0.02, 0.5, (2, 3, 4)
+LEAST_SEVERAL_SHARE, MOST_SEVERAL_SHARE, IDLE_SEVERAL_BATCHES, FURTHER_CALL_SHARE = 0.02, 0.5, 4, 0.5
 CAP_STAGES, PHASE_TRY_COST, ROUND_DOUBLINGS = (1, 8), 1e7, 20
 NEW_LEVEL_GAIN, NOTICED_LEVEL, NEARLY_FULL_LEVEL = 0.04, 0.05, 0.9
 SLIGHT_LEVEL_GAIN = NEW_LEVEL_GAIN / 5
@@ -187,7 +187,7 @@ class Climb:
         self.s, self.weight = s, {m: math.log2(x) for m, x in s.maxima.items()}
         self.full = dict.fromkeys(s.maxima, 0) if base is None else self.levels(base)
         self.r, self.table = random.Random(f"fill/{seed}/{json.dumps(self.before)}"), {m: {} for m, v in self.full.items() if v < 0.95}
-        self.calls = [n for n, c in s.calls.items() if not c.get("auto") and n not in s.build and n not in s.outside]
+        self.calls, self.idle = [n for n, c in s.calls.items() if not c.get("auto") and n not in s.build and n not in s.outside], 0
         self.numbers = sorted({1, *s.maxima.values(), *s.limits})
 
     def levels(self, meters):
@@ -215,9 +215,12 @@ class Climb:
         return [int(self.r.random() < 0.5), call, {k: v for k, v in args.items() if v is not None}]
 
     def start(self):
-        if self.r.random() < max(LEAST_SEVERAL_SHARE, MOST_SEVERAL_SHARE * sum(not l for l in self.table.values()) / max(1, len(self.table))):
-            calls = self.r.sample(self.calls, min(self.r.choice(CALLS_IN_TURN), len(self.calls)))
-            return self.plain({"parts": [[0, *self.part(call)[1:]] for call in calls], "inner": 1, "shape": self.r.choice(self.shapes)})
+        share = MOST_SEVERAL_SHARE * sum(not l for l in self.table.values()) / max(1, len(self.table)) / 2 ** (self.idle / IDLE_SEVERAL_BATCHES / PHASES_PER_BATCH)
+        if self.r.random() < max(LEAST_SEVERAL_SHARE, share):
+            n, self.idle = 2, self.idle + 1
+            while n < len(self.calls) and self.r.random() < FURTHER_CALL_SHARE:
+                n += 1
+            return self.plain({"parts": [[0, *self.part(call)[1:]] for call in self.r.sample(self.calls, min(n, len(self.calls)))], "inner": 1, "shape": self.r.choice(self.shapes)})
         return self.plain({"parts": [self.part()], "inner": self.r.choice([1, self.r.choice(self.numbers)]), "shape": self.r.choice(self.shapes)})
 
     def plain(self, phase):
@@ -390,6 +393,7 @@ class Climb:
                     if k in l and l[k][4][0] < cap:
                         del l[k]
                 for m, t in self.rate(*x).items() if x else ():
+                    self.idle *= len(x[0]["parts"]) < 2 or bool(self.table[m])
                     if (cap, t[0]) > self.table[m].get(k, (0, 0, 0, 0, (0, 0)))[4]:
                         self.table[m][k] = *t, (cap, t[0])
         for m, l in self.table.items():
