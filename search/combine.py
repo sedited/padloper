@@ -62,7 +62,7 @@ def some(r, l):
 def first(v):
     if not isinstance(v, dict) or "made_by" in v:
         return v
-    return {k: x for k, x in v.items() if k in ("b", "n", "e")} if "n" in v else v.get("b", 0)
+    return {k: x for k, x in v.items() if k in ("b", "n", "e", "m")} if "n" in v else v.get("b", 0)
 
 
 class Combine:
