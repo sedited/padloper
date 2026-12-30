@@ -114,6 +114,11 @@ class Component:
             self.memory.change(lambda lines: [d.setdefault("carried", {}).update({name: sorted({*d["carried"].get(name, ()), *(x["n"] for x in l)})}) for d in lines if d["what"] == "worker" for name, l in given.items()])
         return lines
 
+    @functools.cached_property
+    def givers(self):
+        schemas = {path.parent.name: Schema(json.loads(path.read_text())) for path in self.folder.parent.glob("*/schema.json")}
+        return {name for name, schema in schemas.items() if name != self.name and (name in transfer.makers(self.schema) or transfer.shares_objects(schema, self.schema))}
+
     def of_others(self, own):
         done, turns, given, values, makers = next((d.get("carried", {}) for d in own if d["what"] == "worker"), {}), [], {}, {}, transfer.makers(self.schema)
         for path in sorted(self.memory.path.parent.glob("*.jsonl")):
@@ -128,7 +133,8 @@ class Component:
                 turns.append([(name, l) for l in groups if any(d["n"] not in old for d in l)])
         for name, l in [x for turn in itertools.zip_longest(*turns) for x in turn if x][:CARRIED_STATES_PER_JOB]:
             given.setdefault(name, []).extend(l)
-        finds = [d for d in own if d["what"] == "find" and not d.get("old") and not d.get("settings") and not by_time(d["target"]) and not made_by(d["program"]) and not d.get("from", "").startswith(CARRY_SOURCE)] if any(values.values()) else []
+        least = take.least_cause(take.dearest(own))
+        finds = [d for d in own if d["what"] == "find" and d["cost"] >= least and not d.get("old") and not d.get("settings") and not by_time(d["target"]) and not made_by(d["program"]) and not d.get("from", "").startswith(CARRY_SOURCE)] if any(values.values()) else []
         if not any(given.get(name) for name in values):
             finds = [d for d in finds if d["n"] not in done.get(self.name, ())]
             given |= {**values, self.name: finds} if finds else {}
@@ -347,16 +353,17 @@ def is_dry(rows, kind):
     return len(idle) > (kind in DRAWN_AT_RANDOM) and seconds(idle) > max(patience, RESTING_TIME_SHARE * seconds(rows))
 
 
-def something_new(log, component, kind):
+def something_new(log, component, kind, givers=None):
     last = [r for r in log if (r["component"], r["kind"]) == (component, kind)][-1]
     since = [r for r in log if r["at"] > last["at"] - last["seconds"] and r is not last]
     if kind == "pairs":
         return any(r["states"] for r in since if r["component"] == component)
-    return kind in ("loops", "carry") and any(r["score"] > 0 for r in since if r["kind"] != "loops" and (r["component"] == component) == (kind == "loops"))
+    others = {r["component"] for r in since} - {component} if givers is None else givers
+    return kind in ("loops", "carry") and any(r["score"] > 0 for r in since if r["kind"] != "loops" and r["component"] in ({component} if kind == "loops" else others))
 
 
-def resting(log, rows, component):
-    return [k for k in dict.fromkeys(r["kind"] for r in rows) if is_dry(rows, k) and not something_new(log, component, k)]
+def resting(log, rows, component, givers=None):
+    return [k for k in dict.fromkeys(r["kind"] for r in rows) if is_dry(rows, k) and not something_new(log, component, k, givers)]
 
 
 def brought_last(rows, component):
@@ -368,10 +375,10 @@ def brought_last(rows, component):
     return f"{component}: {', '.join([*best, f'gain {r['score']}'])} by {r['kind']} after {r['at'] / 60:.0f} minutes, then {seconds(idle) / 60:.0f} minutes of its own without anything"
 
 
-def outcome(log, rows, component):
+def outcome(log, rows, component, givers=None):
     last = {r["kind"]: r for r in rows}
     failing = [f"{k} {'keeps failing' if keeps_failing(rows, k) else 'failed'}, last with: {r['failed']}" for k, r in last.items() if r.get("failed")]
-    return "; ".join([brought_last(rows, component), *[f"at rest: {', '.join(l)}" for l in [resting(log, rows, component)] if l], *failing])
+    return "; ".join([brought_last(rows, component), *[f"at rest: {', '.join(l)}" for l in [resting(log, rows, component, givers)] if l], *failing])
 
 
 def next_job(ways, log):
@@ -495,7 +502,7 @@ def main():
             for n, c in components.items():
                 better_waits, dry = kind == "loops" and c.better_loop_waits(), is_dry(mine[n], kind)
                 unproved = dry or kind not in DRAWN_AT_RANDOM and not any(r["score"] > 0 for r in mine[n] if r["kind"] == kind)
-                if keeps_failing(mine[n], kind) or active[n, kind] and (unproved or kind in ONE_AT_A_TIME) or dry and not better_waits and not something_new(log, n, kind):
+                if keeps_failing(mine[n], kind) or active[n, kind] and (unproved or kind in ONE_AT_A_TIME) or dry and not better_waits and not something_new(log, n, kind, c.givers):
                     continue
                 if (what := c.candidate(kind, done[n, kind], crossing[n], dry)) is not None:
                     due, turn = turn_of_loops(mine[n], a.loop_share)
@@ -553,7 +560,7 @@ def main():
             for f in done or ():
                 end(running.pop(f), *f.result())
             changed = bool(done) or not running
-    print("what each component brought last:", *(outcome(log, of_this_worker([r for r in log if r["component"] == n], keys[n]), n) for n in components), sep="\n  ", flush=True)
+    print("what each component brought last:", *(outcome(log, of_this_worker([r for r in log if r["component"] == n], keys[n]), n, c.givers) for n, c in components.items()), sep="\n  ", flush=True)
 
 
 if __name__ == "__main__":
