@@ -62,6 +62,7 @@ saved loop (`from a saved loop or program`) and one from this run are both good.
 - The `phases:` line lists time (`s` for wall seconds on outer phases `wake`, `mix`, `groups`, `search`, `prove`, `restart`, `polish`, `shake`, `measure`; `ps` for process seconds on search work slots `saved`, `unfold`, `known`, `carry`, `judge`, `cycles`, `wind`, `late`, `comb`, `climb`), instructions and runs, with `STARVED:` if an entered phase got no runs because time ran out or requests were rejected.
 
 One run is a start. The best loops come from giving results to further runs, also with other seeds.
+With `--budget INSTRUCTIONS` a run ends its phases by what all processes have spent, so that it finds about the same on a busy machine, and `--seconds` is only the most time that it may take. The seconds in its log are then what this work takes at an ordinary speed.
 
 ## wake.py
 Looks for short prefixes and coupled arguments that make dormant calls run when they are skipped alone: `wake.py COMPONENT [RESULTS...] --out FILE`.

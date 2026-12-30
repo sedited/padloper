@@ -55,6 +55,10 @@ PASS_S = 22, 0
 # the last one only if a loop does not last without time going by
 PROOF_PASS_S = 0, 60, 1
 WRITE_PAUSE_S = 5
+# what a process did in a second of ordinary runs (5e9 to 1.5e10), so that slices and single runs of a budget are as large as by seconds
+PROCESS_SPEED = 1e10
+# starting copies and judging in Python took 2.5 to 7 ms for each request, or a search with many small tries would get far more than its share
+REQUEST_COST = 4e7
 
 
 def placed(step, depth=0):
@@ -304,13 +308,16 @@ class Loop:
 class Loops:
     on = ()
 
-    def __init__(self, engine, cap, seconds, out=None, seed=0, given=GIVEN_TIME_SHARE, timed=True):
+    def __init__(self, engine, cap, seconds, out=None, seed=0, given=GIVEN_TIME_SHARE, timed=True, money=None):
         self.timed = timed
         self.e, self.s, self.cap, self.out, self.seed, self.given = engine, engine.schema, cap, out, seed, given
-        self.start, self.seconds, self.width = time.time(), seconds, engine.jobs
+        self.start = self.begun = time.time()
+        self.width, self.by_money = engine.jobs, bool(money)
+        self.seconds = money / self.width / PROCESS_SPEED if money else seconds
+        self.slack = seconds / self.seconds
         self.aside, self.combs, self.pool, self.done, self.todo, self.lost, self.ways, self.old, self.hand, self.first, self.rest, self.failed, self.open = {}, {}, {}, {}, [], [], {}, {}, set(), None, [], set(), []
-        self.sums, self.journal = Shared({"tried": 0, "steady": 0, "written": 0, "aside": 0, "second": 0, "given": 0}), engine.journal
-        self.budget = Budget(engine, deadline=self.start + seconds, clock=lambda: time.time(), phases=(*TIMED_WORK, "groups", "wake", "search", "prove", "restart", "polish", "shake", "measure"))
+        self.sums, self.journal = Shared({"tried": 0, "steady": 0, "written": 0, "aside": 0, "second": 0, "given": 0, "busy": 0}), engine.journal
+        self.budget = Budget(engine, deadline=self.start + self.seconds, clock=self.now, phases=(*TIMED_WORK, "groups", "wake", "search", "prove", "restart", "polish", "shake", "measure"))
         self.journal.on.update({f.__name__: f for f in (self.plan, self.take, self.add, self.settle, self.note, self.comb_of, self.paid_for, self.fail)})
         self.lock, self.tell = self.journal.lock, self.journal.tell
         self.calls = [n for n in self.s.calls if n not in self.s.outside and not self.s.calls[n].get("auto") and n not in self.s.build]
@@ -362,6 +369,9 @@ class Loops:
 
     def fail(self, x):
         self.failed.add(x)
+
+    def now(self):
+        return self.begun + max((time.time() - self.begun) / self.slack, (self.e.spent + REQUEST_COST * self.e.runs) / self.width / PROCESS_SPEED) if self.by_money else time.time()
 
     def late(self, share):
         return self.budget.clock() - self.start > share * self.seconds
@@ -714,11 +724,11 @@ class Loops:
         size = TAILS_PER_RUN * (8 if part else 1)
         ways = list(itertools.islice(ways, COMBED_WAYS * SOME_CHOICES))
         random.Random(f"{x.id}/{path}/{j}").shuffle(ways)
-        ways, end = ways[:max(size * FEW_CHOICES, int(COMB_RUNS * self.cap / max(1, x.weight)))], time.time() + COMB_SLICE_S
+        ways, end = ways[:max(size * FEW_CHOICES, int(COMB_RUNS * self.cap / max(1, x.weight)))], self.budget.clock() + COMB_SLICE_S
         for i in range(at, len(ways), size):
             if self.late(SEARCH_END) or self.budget.exhausted():
                 return
-            if i > at and time.time() > end:
+            if i > at and self.budget.clock() > end:
                 return self.soon((turns + 1) * price, origin, "comb", (x, part, path, j, price, i, turns + 1), (*x.key[:3], *sorted(x.calls)))
             some = ways[i:i + size]
             if part:
@@ -876,9 +886,9 @@ class Loops:
             self.journal.read()
             with self.lock:
                 self.journal.read()
-                spent = (time.time() - self.start) * self.width
+                spent = (self.budget.clock() - self.start) * self.width
                 if not self.todo and not self.sums["second"]:
-                    self.sums["second"] = time.time() - self.start
+                    self.sums["second"] = self.budget.clock() - self.start
                 ahead = self.ahead(spent)
                 how, kind = self.turn() if not ahead and self.sums["aside"] < COMB_TIME_SHARE * (spent - self.sums["given"]) else (None, None)
                 pool = {k: l for k, l in self.pool.items() if k[3][0] != self.first} if ahead else self.pool
@@ -886,20 +896,24 @@ class Loops:
                 if kind is not None or line and (not pool or r.random() < 0.7):
                     job = (self.aside[kind] if kind is not None else line)[0]
                     self.tell("take", kind, ahead)
-            begun = time.time()
+                    self.sums.add("busy", 1)
+                elif self.by_money and not pool and not self.sums["busy"]:
+                    return
+            begun = self.budget.clock()
             if job:
                 slot = "comb" if kind is not None else job[2] if ahead else "late"
                 with self.budget.account(slot):
                     getattr(self, job[2])(job[1], *self.journal.get(job[3]))
                     if kind is not None:
-                        self.sums.add("aside", time.time() - begun)
-                        self.tell("paid_for", how, kind, time.time() - begun)
+                        self.sums.add("aside", self.budget.clock() - begun)
+                        self.tell("paid_for", how, kind, self.budget.clock() - begun)
             elif pool:
                 with self.budget.account("climb"):
                     self.climb(r, pool)
             else:
                 time.sleep(0.05)
-            self.sums.add("given", (time.time() - begun) * bool(job and ahead))
+            self.sums.add("given", (self.budget.clock() - begun) * bool(job and ahead))
+            self.sums.add("busy", -bool(job))
 
     def ahead(self, spent):
         return bool(self.todo) and (self.sums["given"] <= self.given * spent or not (self.pool or self.rest))
@@ -953,10 +967,10 @@ class Loops:
                         yield steps[:len(before)], steps[len(before):]
 
     def walked(self, steps, ways, good):
-        at, end = 0, time.time() + SHRINK_TIME_SHARE * self.seconds
+        at, end = 0, self.budget.clock() + SHRINK_TIME_SHARE * self.seconds
         while True:
             for at, way in itertools.chain(itertools.islice(enumerate(ways(*steps)), at, None), itertools.islice(enumerate(ways(*steps)), at)):
-                if time.time() > end or self.budget.exhausted():
+                if self.budget.clock() > end or self.budget.exhausted():
                     return steps
                 if good(*way):
                     steps = way
@@ -1407,6 +1421,7 @@ def main():
     ap.add_argument("--from-cost", type=float, default=1e5, help="leave out results below this cost")
     ap.add_argument("--cap", type=float, default=4e10, help="instructions that one try may normally cost")
     ap.add_argument("--seconds", type=float, default=780, help="time for the whole run")
+    ap.add_argument("--budget", type=float, help=f"instructions for the whole run, all processes together, with {REQUEST_COST:.0e} for each request; --seconds is then only the most time that it may take")
     ap.add_argument("--jobs", type=int, default=os.cpu_count() or 1, help="processes")
     ap.add_argument("--out", help="file for the results; a further run with the same file goes on from it")
     ap.add_argument("--forget", action="store_true", help="leave out saved programs and what the file of --out has")
@@ -1425,12 +1440,12 @@ def main():
     saved = remembered(e.schema, [*(() if a.forget else (d for _, d in replay.load([a.component]))), *known], before, loops)
     try:
         e.check_seeds()
-        l = Loops(e, a.cap, a.seconds, a.out, a.seed, a.given, not a.untimed)
+        l = Loops(e, a.cap, a.seconds, a.out, a.seed, a.given, not a.untimed, a.budget)
         l.on = e.on
         out = l.groups() if a.groups else l.search(programs, loops, inner, hand, saved, [] if a.forget else [d["program"]["steps"] for _, d in replay.load([]) if d["component"] != a.component], woken=woken)
     finally:
         e.close()
-    print(f"{len(programs)} programs, {len(loops)} known loops, {len(saved[0])} saved programs, {len(saved[1])} saved loops, {l.sums['tried']:.0f} loops, {l.sums['steady']:.0f} steady, seed {l.seed}, {time.time() - l.start:.0f}s, spent {e.spent:.3g}")
+    print(f"{len(programs)} programs, {len(loops)} known loops, {len(saved[0])} saved programs, {len(saved[1])} saved loops, {l.sums['tried']:.0f} loops, {l.sums['steady']:.0f} steady, seed {l.seed}, {time.time() - l.begun:.0f}s, spent {e.spent:.3g}")
     print("time of the processes in the search: " + ", ".join(f"{k} {l.budget.proc_s(k):.0f}s" for k in TIMED_WORK) + (f"; the jobs from the results ended after {l.sums['second']:.0f}s" if l.sums["second"] else f"; {len(l.todo)} JOBS FROM THE RESULTS WERE LEFT OVER, they had {l.sums['given']:.0f}s"))
     print(l.budget.summary())
     print(e.told())

@@ -526,8 +526,10 @@ def exchanged(process, text, lines, until, clock=time.time):
     ways.register(out, select.POLLIN)
     ways.register(into, select.POLLOUT)
     while there < lines:
-        ready = dict(ways.poll(1000 * max(0, until - clock()) if until and not got else None))
+        ready = dict(ways.poll(1000 * max(0.01, until - clock()) if until and not got else None))
         if not ready:
+            if clock() < until:
+                continue
             return None
         if out in ready:
             part = os.read(out, READ_AT_ONCE)
