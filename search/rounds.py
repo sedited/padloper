@@ -24,13 +24,13 @@ from engine import CAUSE_COST, CLEARLY_MORE, COST_FIELDS, DEFAULT_BUDGET, ENDED_
 
 HERE = Path(__file__).resolve().parent
 FAILED_JOBS_IN_A_ROW, SHORTEST_LOOPS_S, LONGEST_LOOPS_S = 3, 120, 600
-WAITING_TURN_S, JOB_LIMIT_S = 120, 3600
+WAITING_TURN_S, GROUPS_S, JOB_LIMIT_S = 120, 300, 3600
 STATE_RUN_CAP, LABEL_CAP, NEW_CAUSE_GAIN = 3e11, 1e11, 10
 CHEAP_STATE_EVERY, SETTING_STATE_EVERY = 6, 10
 KEY_PREFIX_LENGTH, CARRIED_STATES_PER_JOB, MEMORIES_READ, CARRY_SOURCE = 12, 8, 64, "finds of"
-ONE_AT_A_TIME = "forms", "carry", "waiting", "loops", "compared"
+ONE_AT_A_TIME = "forms", "carry", "waiting", "loops", "compared", "groups"
 GUESSED_GB_PER_PROCESS, MEMORY_MARGIN, FREE_MEMORY_SHARE, WATCH_EVERY_S = 0.5, 1.2, 0.9, 3
-JOB_KINDS = "forms", "search", "carry", "pairs", "waiting", "loops", "compared", "without"
+JOB_KINDS = "forms", "search", "carry", "pairs", "waiting", "loops", "compared", "groups", "without"
 DRAWN_AT_RANDOM = "search", "without"
 RESTING_TIME_SHARE, USUAL_PATIENCE_S = 0.5, 300
 # replayed on logs of 43 hours: 20 minutes keep 88% of the gain in 17 hours, 25 minutes 91% in 20
@@ -75,11 +75,14 @@ class Component:
             return min(states, key=lambda d: -d["n"] if newest else d.get("spent", 0) if done % CHEAP_STATE_EVERY == CHEAP_STATE_EVERY - 1 else (-value(d), -d.get("spent", 0)) if done % 2 == 0 else -d["n"], default=None)
         if kind == "loops":
             return self.a.seed + done if any(d["what"] in ("find", "loop") for d in lines) else None
+        if kind == "groups":
+            learned = sum(d["what"] == "value" for d in lines)
+            return None if not self.schema.finish or any(d["what"] == "worker" and d.get("grouped") == learned for d in lines) else (self.a.seed + done, learned)
         some = [d for d in lines if d["what"] == "later" or d["what"] == "find" and d.get("old")]
         return sorted(some, key=lambda d: -instructions(d) / max(1e9, d.get("price") or instructions(d))) or None
 
     def run(self, kind, what, out):
-        return {"forms": self.forms, "search": self.search, "carry": self.carry, "pairs": self.crossing, "waiting": self.waiting, "loops": self.loops, "compared": self.compared, "without": self.without}[kind](what, out)
+        return {"forms": self.forms, "search": self.search, "carry": self.carry, "pairs": self.crossing, "waiting": self.waiting, "loops": self.loops, "compared": self.compared, "groups": self.groups, "without": self.without}[kind](what, out)
 
     def call(self, program, *more, out):
         command = [sys.executable, "-B", str(HERE / f"{program}.py"), self.name, *map(str, more), *["--places"] * (program == "find"), "--adapter", str(self.folder), "--jobs", str(self.jobs), "--out", f"{out}.json"]
@@ -185,6 +188,12 @@ class Component:
             raise
         self.memory.drop(open_before)
         return lines(rows)
+
+    def groups(self, what, out):
+        seed, learned = what
+        rows = self.call("loops", self.memory.path, "--groups", "--seconds", GROUPS_S, "--seed", seed, "--untimed", "--forget", out=out)
+        self.memory.change(lambda lines: next(d for d in lines if d["what"] == "worker").update(grouped=learned))
+        return take.lines_of_loops(rows, f"groups {seed}")
 
     def waiting(self, some, out, turn=WAITING_TURN_S):
         end, new, gone, again = time.time() + turn, [], [], {}
