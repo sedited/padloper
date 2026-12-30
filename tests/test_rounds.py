@@ -145,6 +145,14 @@ class SettingTest(unittest.TestCase):
         self.assertTrue(rounds.something_new(log, "a", "loops"))
         self.assertEqual(rounds.next_job([("b", "wake"), ("b", "search")], [{"component": "a", "kind": "wake", "seconds": 50, "score": 0}, {"component": "a", "kind": "search", "seconds": 50, "score": 5}]), ("b", "wake"))
 
+    def test_an_open_loop_keeps_its_line_in_both_lists(self):
+        loop = {"what": "open", "who": "person", "call": "Add", "program": {"steps": [{"c": "Add", "a": {}, "n": 1}], "loop": {"from": 0, "to": 0, "rounds": 30}}}
+        with tempfile.TemporaryDirectory() as d:
+            m = take.Memory(Path(d), "c")
+            m.worker("v1")
+            m.add([{**loop, "list": "per_byte", "cost": 20}, {**loop, "list": "per_second", "cost": 3e9}])
+            self.assertEqual(sorted(l["list"] for l in m.of("open")), ["per_byte", "per_second"])
+
     def test_groups_count_as_done_only_if_every_run_had_its_time(self):
         for left, done in ((1000, True), (-1, False)):
             with self.subTest(left=left), tempfile.TemporaryDirectory() as d:

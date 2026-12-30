@@ -384,6 +384,7 @@ class Memory:
                 "woken": lambda: json.dumps(["woken", d["call"], [s["c"] if "c" in s else sorted(names(s)) for s in d["program"]["steps"]], *own]),
                 "form": lambda: json.dumps([d["form"]["call"], d["form"]["name"]]),
                 "later": lambda: json.dumps([d["target"], d.get("a", ""), d.get("operator", False), "later", *own]),
+                "open": lambda: json.dumps(["open", d["list"], d["program"]]),
                 "value": lambda: json.dumps([d["call"], d["argument"], d["value"]])}.get(d["what"], lambda: json.dumps(d.get("program", d["what"])))()
 
     @staticmethod
