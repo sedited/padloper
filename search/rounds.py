@@ -20,14 +20,14 @@ import places
 import replay
 import take
 import transfer
-from engine import CAUSE_COST, CLEARLY_MORE, COST_FIELDS, DEFAULT_BUDGET, ENDED_BY_THE_KERNEL, LARGE_STATE_CALLS, LOST_TO_MEMORY, PART_SEPARATOR, Schema, by_time, caller, count, finished, instructions, memory_left, names, same_execution, settings, taken_by_the_kernel, times, warn_of_other_processor
+from engine import CAUSE_COST, CLEARLY_MORE, COST_FIELDS, DEFAULT_BUDGET, ENDED_BY_THE_KERNEL, LARGE_STATE_CALLS, LOST_TO_MEMORY, PART_SEPARATOR, Schema, by_time, caller, count, finished, instructions, made_by, memory_left, names, same_execution, settings, taken_by_the_kernel, times, warn_of_other_processor
 
 HERE = Path(__file__).resolve().parent
 FAILED_JOBS_IN_A_ROW, SHORTEST_LOOPS_S, LONGEST_LOOPS_S = 3, 120, 600
 WAITING_TURN_S, JOB_LIMIT_S = 120, 3600
 STATE_RUN_CAP, LABEL_CAP, NEW_CAUSE_GAIN = 3e11, 1e11, 10
 CHEAP_STATE_EVERY, SETTING_STATE_EVERY = 6, 10
-KEY_PREFIX_LENGTH, CARRIED_STATES_PER_JOB, MEMORIES_READ = 12, 8, 64
+KEY_PREFIX_LENGTH, CARRIED_STATES_PER_JOB, MEMORIES_READ, CARRY_SOURCE = 12, 8, 64, "finds of"
 ONE_AT_A_TIME = "forms", "carry", "waiting", "loops", "compared"
 GUESSED_GB_PER_PROCESS, MEMORY_MARGIN, FREE_MEMORY_SHARE, WATCH_EVERY_S = 0.5, 1.2, 0.9, 3
 JOB_KINDS = "forms", "search", "carry", "pairs", "waiting", "loops", "compared", "without"
@@ -103,29 +103,38 @@ class Component:
     def carry(self, given, out):
         files = [Path(f"{out}.from") / f"{name}.jsonl" for name in given]
         if self.schema.taken:
-            files.append(Path(f"{out}.from") / f"{self.name}.jsonl")
+            files = [*(f for f in files if f.stem != self.name), Path(f"{out}.from") / f"{self.name}.jsonl"]
+        due = {d["n"] for d in given.get(self.name, ())}
+        known = [d if not due or d["n"] in due else {**d, "settings": True} for d in self.memory.of("find")]
         for file in files:
             file.parent.mkdir(exist_ok=True)
-            file.write_text("".join(json.dumps(d) + "\n" for d in given.get(file.stem) or self.memory.of("find")))
+            file.write_text("".join(json.dumps(d) + "\n" for d in (known if file.stem == self.name else given[file.stem])))
         try:
-            return take.lines_of_result(self.call("find", "--seed", self.a.seed, "--budget", self.a.budget, "--pairs", 0, "--leave", "begin", "alone", "changes", "levels", "--from", *files, out=out), f"finds of {', '.join(given)}")
+            return take.lines_of_result(self.call("find", "--seed", self.a.seed, "--budget", self.a.budget, "--pairs", 0, "--leave", "begin", "alone", "changes", "levels", "--from", *files, out=out), f"{CARRY_SOURCE} {', '.join(name for name in given if name != self.name)}")
         finally:
             if not self.short_of_memory():
-                self.memory.change(lambda lines: [d.setdefault("carried", {}).setdefault(name, []).extend(x["n"] for x in l) for d in lines if d["what"] == "worker" for name, l in given.items()])
+                self.memory.change(lambda lines: [d.setdefault("carried", {}).update({name: sorted({*d["carried"].get(name, ()), *(x["n"] for x in l)})}) for d in lines if d["what"] == "worker" for name, l in given.items()])
 
     def of_others(self, own):
-        done, turns, given, makers = next((d.get("carried", {}) for d in own if d["what"] == "worker"), {}), [], {}, transfer.makers(self.schema)
+        done, turns, given, values, makers = next((d.get("carried", {}) for d in own if d["what"] == "worker"), {}), [], {}, {}, transfer.makers(self.schema)
         for path in sorted(self.memory.path.parent.glob("*.jsonl")):
             name, folder = path.stem, self.folder.parent / path.stem
             if name == self.name or not (folder / "schema.json").exists():
                 continue
             (lines, groups), old = remembered(path, path.stat().st_mtime_ns), {*done.get(name, ())}
             if name in makers:
-                given[name] = [d for d in lines if d["what"] in ("find", "loop", "open") and d["n"] not in old]
+                values[name] = [d for d in lines if d["what"] in ("find", "loop", "open")]
+                given[name] = [d for d in values[name] if d["n"] not in old]
             elif transfer.shares_objects(Schema(json.loads((folder / "schema.json").read_text())), self.schema):
                 turns.append([(name, l) for l in groups if any(d["n"] not in old for d in l)])
         for name, l in [x for turn in itertools.zip_longest(*turns) for x in turn if x][:CARRIED_STATES_PER_JOB]:
             given.setdefault(name, []).extend(l)
+        finds = [d for d in own if d["what"] == "find" and not d.get("old") and not d.get("settings") and not made_by(d["program"]) and not d.get("from", "").startswith(CARRY_SOURCE)] if any(values.values()) else []
+        if not any(given.get(name) for name in values):
+            finds = [d for d in finds if d["n"] not in done.get(self.name, ())]
+            given |= {**values, self.name: finds} if finds else {}
+        elif all(len(given[name]) == len(values[name]) for name in values):
+            given[self.name] = finds
         return {name: lines for name, lines in given.items() if lines}
 
     def without(self, seed, out):
