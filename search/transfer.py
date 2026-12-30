@@ -418,7 +418,7 @@ def carry_values(e, files, share=CARRY_SHARE, own=()):
         return
 
     def use(put, ways, cap):
-        a = whole(e.ask({"steps": [put], "digest": "none", "tries": [{"steps": finished(e.schema, [z]), "digest": "none", "max_ins": int(cap)} for z in ways]}, cap * len(ways) + TRY_SLACK))
+        a = ways and whole(e.ask({"steps": [put], "digest": "none", "tries": [{"steps": finished(e.schema, [z]), "digest": "none", "max_ins": int(cap)} for z in ways]}, cap * len(ways) + TRY_SLACK))
         return [{**t["steps"][-1], "spent": t["spent"]} if t.get("ok") and not t.get("stopped") and t["steps"][-1]["sent"] else {} for t in a["tries"]] if a else [{}] * len(ways)
 
     def judge(value, known=None):
