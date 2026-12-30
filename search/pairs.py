@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 
 import shapes
-from engine import COST_FIELDS, COST_GUESS_MARGIN, COST_MARGIN, LARGEST_BATCH_DIVISOR, PART_SEPARATOR, SHORT_RUN_CAP, TRY_SLACK, UNLIMITED_BUDGET, Engine, caller, causes, in_turns, is_plain_list, long_lists, named
+from engine import COST_FIELDS, COST_GUESS_MARGIN, COST_MARGIN, LARGEST_BATCH_DIVISOR, PART_SEPARATOR, SHORT_RUN_CAP, TRY_SLACK, UNLIMITED_BUDGET, Engine, caller, causes, in_turns, is_plain_list, long_lists, named, refused
 from steps import arg_variants, count, finished, is_object, maker_shapes, settings, text, wait_steps
 
 PAIR_FIELDS = [*COST_FIELDS, "sent", "ret"]
@@ -388,6 +388,7 @@ class PairsBehindState:
 
     def tries(self, jobs, only=COST_FIELDS, force_setup=False):
         if self.e.spent >= self.stop:
+            refused(self.e)
             return [{} for _ in jobs]
         state = named(self.steps)
         keeper = getattr(self.e, "keeper", None)
@@ -398,6 +399,7 @@ class PairsBehindState:
             room = self._room()
             avail = room - setup - TRY_SLACK
             if self.e.spent >= self.stop or avail < max([1, *(j["max_ins"] for j in jobs if "tries" in j)]):
+                refused(self.e)
                 return [{} for _ in jobs]
             some = [within(j, avail) for j in jobs]
             cap = int(min(room, setup + max(map(most_spent, jobs), default=0) + TRY_SLACK))
@@ -638,6 +640,8 @@ def cross_states(engine, states, money, log, found=(), include_pairs=True):
         if share > 2 * price:
             p = PairsBehindState(engine, steps, said, found=found, money=share, price=price, include_pairs=include_pairs).run()
             done = bool(p.tried if include_pairs else p.ran)
+        else:
+            refused(engine)
         any_work |= done
         if done or share <= 2 * price:
             taken.append(kind)

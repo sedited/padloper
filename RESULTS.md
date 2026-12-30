@@ -32,7 +32,7 @@ Add                       97,800,512  in one step: Add 93,201,400, Sort 4,599,11
 - With `--places` the finds come a second time, grouped by cause. Two finds have the same cause if at least half of their work is in the
   same functions. The number of causes says more about a search than its most expensive find.
 - The `phases:` line in the log lists wall seconds, instructions and runs for each phase. `STARVED:` names any entered phase that got no
-  runs because its budget ran out or its requests did not fit.
+  runs because its budget ran out, its requests did not fit, or what was left was too little to begin.
 
 The file of `--out` has the same with the programs: in `results`, `target` is `call:NAME` for a call alone, `step:NAME` for one with
 everything inside and `time:NAME` for the slowest by estimate. `claim` always counts instructions, `estimate` the estimated time in instructions;

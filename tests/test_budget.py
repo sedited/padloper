@@ -63,6 +63,13 @@ class BudgetTest(unittest.TestCase):
         self.assertEqual(b.slots["outer", "spent"], 25)
         self.assertIn("STARVED: zero, rejected", b.summary())
 
+    def test_a_phase_whose_state_is_too_expensive_to_begin_is_named(self):
+        fake = types.SimpleNamespace(spent=0, until=None, budget=1000)
+        b = engine.Budget(fake, phases=("pairs",))
+        with b.phase("pairs", ins=100):
+            self.assertFalse(pairs.cross_states(fake, [(frozenset("a"), [], 60)], 100, None))
+        self.assertEqual(b.starved(), ["pairs"])
+
     def test_engine_ask_enforces_budget_ceilings_rejects_and_record_flag(self):
         e = mock_engine(budget=100, record=False)
         b = engine.Budget(e, max_ins=None, phases=("search", "finish", "improve", "measure", "starved"))

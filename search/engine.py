@@ -670,6 +670,11 @@ class Budget:
         return "phases: " + ", ".join(parts) + (f"; STARVED: {', '.join(miss)}" if miss else "")
 
 
+def refused(engine):
+    if budget := getattr(engine, "budget_ctl", None):
+        budget.record_reject()
+
+
 class Engine:
     setting, folder, record_finds, budget_ctl = (), None, True, None
 
@@ -765,8 +770,7 @@ class Engine:
         base = round(raw) if math.isfinite(raw) else raw
         most = b.max_ins if limit is None and b and b.max_ins is not None else min(base, b.max_ins) if b and b.max_ins is not None else base
         if self.until and now > self.until or not self.hold(cap, most):
-            if b:
-                b.record_reject()
+            refused(self)
             return None
         a = {"ok": False, "spent": 0}
         program = {"only": ANSWER_FIELDS if exe != "worker" or "loop" in program else [*ANSWER_FIELDS, "max_l2"], **program, "max_ins": cap}

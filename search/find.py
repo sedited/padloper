@@ -31,7 +31,7 @@ from engine import (
     CAP_MARGIN, CAUSE_COST, CLEARLY_MORE, CONFIRM_SEEDS, COST_FIELDS, COST_GUESS_MARGIN, COST_MARGIN, DEFAULT_BUDGET, HIGH_LEVEL_SHARE,
     LARGEST_BATCH_DIVISOR, LARGEST_RUN_DIVISOR, LEAST_FIND_COST, LEAST_TIME_LEAD, LOOSE_CAP_MARGIN, NEGLIGIBLE_COST, ODD_COST_WEIGHT, PART_SEPARATOR,
     SHARED_SLOTS, SLIGHTLY_MORE, STATE_SLACK, TRY_SLACK, USUAL_COST, Budget, Engine, Find, Schema, Shared, by_time, caller, causes,
-    is_plain_list, least_time, most_expensive, named, shown, target_name, untimed, weighed, whole,
+    is_plain_list, least_time, most_expensive, named, refused, shown, target_name, untimed, weighed, whole,
 )
 from project import place
 from recipes import Recipes
@@ -956,6 +956,7 @@ class Search:
                 others()
             end, left, self.searched = self.journal.once(("level", level), lambda: self.begin(level))
             if left <= 0:
+                refused(self.e)
                 break
             self.source.learn(level, lambda: (self.share(end), self.left(end)))
             old, new, money, price, self.call = self.journal.once(("first", level), lambda: self.fresh_ones(level, end))
@@ -1122,6 +1123,8 @@ def combine(engine, c, initial_finds=(), leave=()):
             engine.note(call, f)
     engine.journal.read()
     money = min(COMBINE_SHARE * engine.budget, engine.budget - engine.spent - closing(engine, most=CLOSING_SHARE * engine.budget))
+    if money <= 0:
+        refused(engine)
     if "combine" not in leave:
         engine.map(lambda _: c.work(money), range(engine.jobs))
     engine.log(f"{c.sums['tries']:.0f} changes of the most expensive programs, {c.sums['better']:.0f} made something more expensive, {c.sums['making']:.3g} went to steps that make an object, spent {engine.spent:.3g}")
