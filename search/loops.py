@@ -621,6 +621,8 @@ class Loops:
                 tails += [[undo, *some, one]] if undo else []
                 tails += [[one, *cheap]] if all(cheap) else []
         some = [[one], [*leaves(whole)][-1:] + refill, *(parts[-2 ** k:] for k in range(1, len(parts).bit_length() + 1))]
+        groups = [i for i, s in enumerate(before) if len([*leaves(s)]) > 1]
+        some += [[*before[-2 ** k:], one] for k in range(max(0, len(before) - 1).bit_length() + 1) if any(i >= len(before) - 2 ** k for i in groups)]
         tails += some + [moved(self.s, t, k, self.s.top[k] // (2 * LOOP_ROUNDS)) for t in some for k in self.kinds(parts)]
         return [(before, tails[i:i + TAILS_PER_RUN]) for i in range(0, len(tails), TAILS_PER_RUN)]
 
