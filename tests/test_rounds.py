@@ -1,6 +1,7 @@
 import json
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -143,6 +144,19 @@ class SettingTest(unittest.TestCase):
         ]
         self.assertTrue(rounds.something_new(log, "a", "loops"))
         self.assertEqual(rounds.next_job([("b", "wake"), ("b", "search")], [{"component": "a", "kind": "wake", "seconds": 50, "score": 0}, {"component": "a", "kind": "search", "seconds": 50, "score": 5}]), ("b", "wake"))
+
+    def test_groups_count_as_done_only_if_every_run_had_its_time(self):
+        for left, done in ((1000, True), (-1, False)):
+            with self.subTest(left=left), tempfile.TemporaryDirectory() as d:
+                (Path(d) / "schema.json").write_text(json.dumps({"sent": {"name": "bytes", "speed": 1}, "prices": [], "triggers": {"person": 0}, "component": "c", "meters": [], "calls": [{"name": "Eval", "trigger": ["person"], "finish": True, "args": []}]}))
+                c = rounds.Component("c", Path(d), SimpleNamespace(memory=Path(d), seed=1, budget=1e10, end=time.time() + left))
+                c.memory.worker("v1")
+                ways = []
+                c.call = lambda prog, *more, out: ways.append(more) or []
+                c.groups((1, 7), Path(d) / "g")
+                self.assertEqual(len(ways), 3)
+                self.assertIn("--balance", ways[0])
+                self.assertEqual(any(l.get("grouped") == 7 for l in c.memory.lines()), done)
 
     def test_woken_wiring_in_take_rounds_search_and_carry(self):
         with tempfile.TemporaryDirectory() as d:

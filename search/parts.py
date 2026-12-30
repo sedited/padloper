@@ -27,6 +27,10 @@ MOST_TRIES = 250_000
 FRONT_HEIGHTS, USUAL_FRONT_HEIGHT = (0.5, 0.75, 0.9, 0.97, 0.995), 0.97
 
 
+def fewer(n):
+    return sorted({m for k in range(n.bit_length()) for m in (2 ** k, 3 * 2 ** k) if m < n} | {n})
+
+
 class Parts:
     def __init__(self, engine, budget, waker):
         self.e, self.s, self.budget, self.waker = engine, engine.schema, budget, waker
@@ -512,7 +516,7 @@ class Parts:
                 for v, i in sorted(((x[0] / x[1], i) for i, x in enumerate(self.moved(front, forms, GROUP_REPEATS[-1][0])) if x and not x[2][m]), key=lambda t: -t[0]):
                     some.setdefault(tuple(sorted(z["c"] for z in forms[i])), forms[i])
                 some = list(some.values())[:BEAM_WIDTH ** 2]
-                lower = [[{**front[0], "n": n}] for n in range(1, front[0]["n"] + 1)]
+                lower = [[{**front[0], "n": n}] for n in fewer(front[0]["n"])]
                 works = iter(self.values([[*f, {"n": GROUP_REPEATS[-1][0], "s": form}] for form in some for f in lower]))
                 some = [(good[0], form) for form in some for good in [[f for f, (v, _) in zip(lower, itertools.islice(works, len(lower))) if v]] if good]
                 whole = self.values([[*f, {"n": n, "s": form}] for f, form in some for n in (ROUGH_REPEATS, MIDDLE_REPEATS)])

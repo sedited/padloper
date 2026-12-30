@@ -211,8 +211,9 @@ class Component:
 
     def groups(self, what, out):
         seed, learned = what
-        rows = [row for name, way in (("", ("--setups", 1)), (".two", ("--setups", 2)), (".balance", ("--balance",))) for row in self.call("loops", self.memory.path, "--groups", *way, "--budget", GROUPS_BUDGET, "--seconds", max(1, round(min(LONGEST_LOOPS_S, self.a.end - time.time()))), "--seed", seed, "--untimed", "--forget", out=f"{out}{name}")]
-        self.memory.change(lambda lines: next(d for d in lines if d["what"] == "worker").update(grouped=learned))
+        rows = [row for name, way in ((".balance", ("--balance",)), ("", ("--setups", 1)), (".two", ("--setups", 2))) for row in self.call("loops", self.memory.path, "--groups", *way, "--budget", GROUPS_BUDGET, "--seconds", max(1, round(min(LONGEST_LOOPS_S, self.a.end - time.time()))), "--seed", seed, "--untimed", "--forget", out=f"{out}{name}")]
+        if time.time() < self.a.end:
+            self.memory.change(lambda lines: next(d for d in lines if d["what"] == "worker").update(grouped=learned))
         return take.lines_of_loops(rows, f"groups {seed}")
 
     def waiting(self, some, out, turn=WAITING_TURN_S):

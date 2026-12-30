@@ -1245,6 +1245,12 @@ class LoopsTest(unittest.TestCase):
             p.groups(1e9, float("inf"), lambda _, forms: found.extend(forms), 1)
         self.assertIn({"Dear", "Wake", "Rest"}, [{z["c"] for z in form[-1]["s"]} for form in found])
 
+    def test_a_long_front_is_made_shorter_in_few_steps(self):
+        self.assertEqual(parts.fewer(4), [1, 2, 3, 4])
+        self.assertEqual(parts.fewer(8), [1, 2, 3, 4, 6, 8])
+        self.assertEqual(parts.fewer(1000)[-1], 1000)
+        self.assertLess(len(parts.fewer(1 << 20)), 45)
+
     def test_groups_that_find_nothing_leave_an_empty_result(self):
         import types
         sc = Schema({"component": "none", "meters": [], "limits": {}, "prices": [], "calls": [{"name": "Work", "trigger": ["person"], "args": []}]})
