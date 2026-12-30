@@ -14,6 +14,8 @@ Add                       97,800,512  in one step: Add 93,201,400, Sort 4,599,11
   several such lines, one for each part that can be the most expensive.
 - Every find ran again with two other seeds. The number is the smallest of the three. A line `does not count` names a call that was expensive
   with one seed only.
+- `NAME N  known M  not confirmed` stands behind the finds of a search that `rounds.py` started. N isn't clearly more expensive than the M that its
+  memory has for the same target, so it was neither confirmed nor made shorter, and it isn't stored. In the file these are in `unconfirmed`.
 - `the program costs` is the price of everything that has to be sent, the way to the state included.
 - `NAME N by time M the slowest` is a second find for the same call: not the most instructions, but the longest estimated time. The estimate is the
   instructions of the call, those of the kernel for it and a price for each cache miss (`search/price.json`). It is listed only from 1e8 up, or from
