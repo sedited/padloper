@@ -42,6 +42,12 @@ def put(steps, i, step):
     return [*steps[:i], step, *steps[i + 1:]]
 
 
+def as_costly(rows, built):
+    cost, ran = built
+    least = HELD_COST_SHARE * (min(cost, rows[0][0]) if ran else rows[0][0])
+    return [r for r in rows if r[0] >= least]
+
+
 def booked(a, finish):
     return [part["with"] for name in finish for part in a.get("whole", {}).get(name, {}).values() if "with" in part]
 
@@ -484,8 +490,7 @@ class Waker:
                 key=lambda t: (-t[0], self._raised_count(t[1]), len(t[1])),
             )
             if rows and rows[0][0] > 0:
-                least = HELD_COST_SHARE * (min(scores[0][0], rows[0][0]) if c in working else rows[0][0])
-                rows = [r for r in rows if r[0] >= least]
+                rows = as_costly(rows, scores[0] if c in working else (0, False))
             for cost, f in rows[:STARTING_FORMS if c in solved else 1]:
                 moving = sorted({(z["c"], name) for z in f if z["c"] in self.calls for name in self.raised_numbers(z)})
                 results.append({"call": c, "cost": int(cost), "program": {"steps": f}, **({"moving": [list(m) for m in moving]} if moving else {})})

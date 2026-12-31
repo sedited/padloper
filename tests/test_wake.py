@@ -335,6 +335,11 @@ class WakeTest(unittest.TestCase):
             clean = [w for w in woken(programs, covered) if [z["c"] for z in w["program"]["steps"]] == ["Mark", "Num", "Part", "Num", "Work"]]
             self.assertTrue(clean and clean[0]["cost"] >= 50000 and ["Num", "v"] in clean[0]["moving"])
 
+    def test_a_built_form_is_kept_beside_costlier_ones_only_if_it_ran(self):
+        rows = [(1000, "found"), (500, "built"), (10, "cheap")]
+        self.assertEqual(wake.as_costly(rows, (500, True)), rows[:2])
+        self.assertEqual(wake.as_costly(rows, (0, False)), rows[:1])
+
     def test_dag_non_zero_lo_and_multi_id_calls_avoid_self_cycles(self):
         sc = Schema({"component": "dag", "meters": [], "limits": {}, "calls": [
             {"name": "Add", "trigger": ["person"], "args": [
