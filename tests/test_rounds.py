@@ -157,6 +157,7 @@ class SettingTest(unittest.TestCase):
 
             def stopped(*more, out):
                 finder.in_one_piece(Path(f"{out}.json.part"), json.dumps({"Add": [5e9, steps(7)], "Add+Look": [4e9, steps(6)], "Look": [8e8, steps(1)]}))
+                Path(f"{out}.2.json.part").write_text("{")
                 raise subprocess.TimeoutExpired("find", 1)
             c.call = stopped
             job = c.begin("search", 1, Path(d) / "job", 2, 4)

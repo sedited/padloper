@@ -278,9 +278,10 @@ class Component:
     def left_behind(self):
         known, out = transfer.known_costs(self.memory.of("find")), []
         for file in Path(self.out).parent.glob(f"{Path(self.out).name}*.json.part"):
-            for name, (cost, program) in json.loads(file.read_text()).items():
-                if cost > CLEARLY_MORE * known.get(target_name(name), 0):
-                    out.append({"what": "later", "target": target_name(name), "a": "", "operator": False, "cost": cost, "program": {"steps": program["steps"]}, "from": f"a {self.kind} job that did not end"})
+            with contextlib.suppress(OSError, ValueError):
+                for name, (cost, program) in json.loads(file.read_text()).items():
+                    if cost > CLEARLY_MORE * known.get(target_name(name), 0):
+                        out.append({"what": "later", "target": target_name(name), "a": "", "operator": False, "cost": cost, "program": {"steps": program["steps"]}, "from": f"a {self.kind} job that did not end"})
         return out
 
     def short_of_memory(self):
