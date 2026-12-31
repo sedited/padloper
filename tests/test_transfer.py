@@ -2,7 +2,9 @@ import json
 import math
 import sys
 import tempfile
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 from pathlib import Path
 
@@ -292,6 +294,37 @@ class TransferTest(unittest.TestCase):
         cost, name = self.growing_values([value], lambda folder, text, cap: ([{"value": [1], "ins": 3e6, "sent": 1e3}], 1))
         self.assertIn('"steep": 1', name)
         self.assertGreater(cost, 1.1e12)
+
+    def test_known_programs_that_use_a_value_often_are_priced_by_that(self):
+        s = schema("outer", [("put", "person", [{"name": "v", "kind": "list", "of": "int", "lo": 0, "hi": 9, "max_len": 9}]), ("use", "person", [{"name": "size", "kind": "int", "lo": 1, "hi": 10 ** 5}]), ("look", "person", [SIZE])])
+        value = lambda ins: (ins / 1e3, ins, {"c": "put", "a": {"v": {"made_by": "maker", "program": {}, "at": ins}}})
+
+        class Engine:
+            budget, jobs, schema, spent, folder = 1e13, 8, s, 0, Path("nowhere")
+            log, finds = lambda self, line: None, lambda self: {}
+
+            def map(self, f, items):
+                with ThreadPoolExecutor(8) as pool:
+                    return list(pool.map(f, items))
+
+            def run(self, steps):
+                each = next((z["a"]["v"]["at"] for z in steps if z["c"] == "put"), 0)
+                out = [{"ins": 1e6 if z["c"] == "look" else each * z["a"].get("size", 0), "sent": z["a"].get("size", 1), "part": z["c"]} for z in steps]
+                return {"ok": True, "odd": 0, "spent": sum(z["ins"] for z in out) + 1, "calls": {z["part"]: {"max": z["ins"], "max_step": i, "max_at": 0} for i, z in enumerate(out)}, "steps": out}
+
+            def ask(self, program, cap):
+                a = {**self.run(program["steps"]), "tries": [self.run([*program["steps"], *t["steps"]]) for t in program.get("tries", ())]}
+                time.sleep(0.02)
+                self.spent += a["spent"] + sum(t["spent"] for t in a["tries"])
+                self.seen = max(getattr(self, "seen", 0), *(z["ins"] for z in a["steps"] if program["steps"][-1]["c"] == "look"), 0)
+                return a
+
+        known = [{"what": "find", "target": "call:look", "cost": 1e6 + i, "program": {"steps": [{"c": "use", "a": {"size": size}}, {"c": "look", "a": {"size": i}}]}} for i, size in enumerate([10 ** 5] * 8 + [50])]
+        e = Engine()
+        with mock.patch.object(transfer, "made_values", lambda *_: [[value(5 * 10 ** 7)]]), mock.patch.object(transfer, "LARGE_USE_SHARES", ()):
+            transfer.carry_values(e, [], transfer.CARRY_ALONE_SHARE, own=known)
+        self.assertEqual(e.seen, 50 * 5 * 10 ** 7)
+        self.assertLess(e.spent, transfer.CARRY_ALONE_SHARE * e.budget)
 
     def test_a_value_goes_behind_the_state_that_its_call_needs(self):
         s = schema("outer", [("make", "person", []), ("search", "person", [{"name": "v", "kind": "list", "of": "int", "lo": 0, "hi": 9, "max_len": 9}, SIZE])])

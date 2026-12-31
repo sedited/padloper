@@ -373,6 +373,11 @@ def handled(step):
     return step.get("n", 1) * (sum(map(handled, step["s"])) if "s" in step else 1 + sum(v.get("n", 0) for v in step["a"].values() if isinstance(v, dict)))
 
 
+def cost_in_use(steps, call, arg, cost):
+    size = lambda v: v.get("n", 1) if isinstance(v, dict) else len(v) if isinstance(v, list) else v
+    return sum(s.get("n", 1) * (cost_in_use(s["s"], call, arg, cost) if "s" in s else cost(size(s["a"].get(arg, 0))) if s["c"] == call else 0) for s in steps)
+
+
 def priced(ran, ins, most_uses=math.inf):
     some = sorted(ran)
     rises = [(spent - less) / (more - few) for (few, less, _), (more, spent, _) in itertools.combinations(some, 2) if more >= VALUE_STEP_FACTOR * few and spent > less]
@@ -390,7 +395,7 @@ def answers(runs, value):
     return {t: c * min(value[0] / dense, value[1] / more) for t, c in cost.items() if c > CLEARLY_MORE * less.get(t, 0)}
 
 
-def carry_into_finds(e, groups, finds, share=CARRY_SHARE, behind=frozenset()):
+def carry_into_finds(e, groups, finds, share=CARRY_SHARE, behind=frozenset(), costs=None):
     start, money, cap, programs = e.spent, share * e.budget, e.budget / LARGEST_BATCH_DIVISOR, {}
     for d in sorted((d for d in finds if d["what"] == "find" and not d.get("old") and not by_time(d["target"])), key=lambda d: -d["cost"]):
         if not d.get("settings") and not d.get("met") and ('"made_by"' not in json.dumps(d["program"]) or caller(d["target"]).split(":")[-1] in behind):
@@ -406,17 +411,21 @@ def carry_into_finds(e, groups, finds, share=CARRY_SHARE, behind=frozenset()):
         if d["what"] == "find" and json.dumps(d["program"]["steps"]) in programs:
             itself[json.dumps(d["program"]["steps"])] |= collections.Counter({d["target"]: d["cost"]})
 
-    def price(text, group, ins, now=()):
+    @functools.lru_cache(None)
+    def in_use(text, put):
+        return sum(cost_in_use(programs[text]["program"]["steps"], *x) for x in (costs or {}).get(put, ()))
+
+    def price(text, group, ins, now=(), put=None):
         runs = [*ran.get(text, {}).get(group, ()), *now] or [x for some in ran.get(text, {}).values() for x in some]
         most_uses = 1 if len(runs) < 2 and group & behind else objects[text]
-        return priced(runs, ins, most_uses) if runs else prices[text] + ins * most_uses
+        return priced(runs, ins, most_uses) if runs else prices[text] + max(ins * most_uses, in_use(text, json.dumps(put)) if put else 0)
 
     def look(ways, limit):
         def one(way):
             text, group, some = way
             out, e.bar = [], lambda target: max(known[target], itself[text][caller(target)])
             for dense, ins, put in some:
-                cost = price(text, group, ins, out)
+                cost = price(text, group, ins, out, put)
                 while True:
                     with gate:
                         most = limit + start - e.spent - running["money"]
@@ -441,7 +450,7 @@ def carry_into_finds(e, groups, finds, share=CARRY_SHARE, behind=frozenset()):
         return got
 
     small = {group: telling_values(sorted(some, key=lambda x: x[1])) for group, some in groups.items()}
-    planned = [(text, group, some) for text in sorted(programs, key=prices.get) for group, some in small.items() if price(text, group, max(x[1] for x in some)) <= min(cap, LOOK_SHARE * money)]
+    planned = [(text, group, some) for text in sorted(programs, key=prices.get) for group, some in small.items() if max(price(text, group, x[1], put=x[2]) for x in some) <= min(cap, LOOK_SHARE * money)]
     look(planned, 2 * LOOK_SHARE * money)
     left = {(text, group): [x for x in groups[group] if x not in small[group]] for text, runs in ran.items() for group in runs if len(runs[group]) == 2}
     looked, given, dense, part = sum(len(l) for runs in ran.values() for l in runs.values()), collections.Counter(), 0, DENSE_SHARE
@@ -593,6 +602,10 @@ def carry_values(e, files, share=CARRY_SHARE, own=()):
         halves.update({(json.dumps(row[4]), row[1], row[2]): less for row, less in answers if less is not None})
         return sorted((row for row, _ in answers if row), key=promise, reverse=True)
 
+    def halved(rows):
+        new = [row for row in rows if (json.dumps(row[4]), row[1], row[2]) not in halves]
+        remember(zip(new, e.map(half, new)))
+
     def larger(rows, each):
         def one(row):
             _, way, size, t, put = row
@@ -601,8 +614,7 @@ def carry_values(e, files, share=CARRY_SHARE, own=()):
                 return row, None
             now, less = at_size(put, way, n, 4 * each)
             return (now, less) if now and now[3]["ins"] > t["ins"] else (row, None)
-        new = [row for row in rows if (json.dumps(row[4]), row[1], row[2]) not in halves]
-        remember(zip(new, e.map(half, new)))
+        halved(rows)
         return remember(e.map(one, rows))
 
     def better(row, money):
@@ -688,4 +700,10 @@ def carry_values(e, files, share=CARRY_SHARE, own=()):
             fill_up(call, i, large, now)
     if len(groups) > 1 and (alone := groups.pop(frozenset(), None)):
         e.log(f"{len(alone)} values that no call takes alone are left out of the known programs")
-    carry_into_finds(e, groups, own, money / e.budget, behind)
+    costs = collections.defaultdict(list)
+    halved([row for rows in judged.values() for row in rows])
+    for row in (row for rows in judged.values() for row in rows):
+        _, (call, arg), size, t, put = row
+        room, growth = rise(row)
+        costs[json.dumps(put)].append((call, arg, lambda n, ins=t["ins"], size=size, room=room, growth=growth: ins * math.exp(min(99, growth * math.log(min(n / size, room)))) if n else 0))
+    carry_into_finds(e, groups, own, max(start + paid + money - e.spent, DENSE_SHARE * money) / e.budget, behind, costs)
