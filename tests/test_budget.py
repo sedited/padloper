@@ -108,6 +108,74 @@ class BudgetTest(unittest.TestCase):
         self.assertEqual(b.slots["work", "spent"], 42)
         self.assertEqual(b.starved(), [])
 
+    def test_a_keeper_that_ended_is_started_again_once_for_a_request(self):
+        text = """#!/usr/bin/env python3
+import os, socket
+door, there = socket.socket(fileno=0), []
+while True:
+    s = door.accept()[0]
+    name = s.recv(16).decode()
+    new = name and name not in there
+    if name == "e" * 16:
+        os._exit(1)
+    s.sendall(" ".join(["01"[bool(new)], *there]).encode() + b"\\n")
+    there += [name] * bool(new)
+    while name and s.recv(4096):
+        pass
+    if name:
+        s.sendall(b'{"ok":true,"spent":%d}' % os.getpid())
+    s.close()
+"""
+        with tempfile.TemporaryDirectory() as folder:
+            worker = Path(folder) / "worker"
+            worker.write_text(text)
+            worker.chmod(0o755)
+            k, (answers, tell), (go, held) = engine.Keeper(worker), os.pipe(), os.pipe()
+            ask = lambda state: k.ask(state, {"steps": []}, {"tries": []})
+
+            def end():
+                k.process.kill()
+                k.process.wait()
+            try:
+                first = ask("a" * 16)
+                k.ask()
+                self.assertTrue(k.has("a" * 16))
+                end()
+                k.ask()
+                self.assertFalse(k.has("a" * 16))
+                self.assertNotEqual(ask("b" * 16)["spent"], first["spent"])
+                self.assertEqual(k.ended[0], 1)
+                self.assertEqual(ask("e" * 16), {"ok": False, "spent": 0})
+                self.assertEqual(k.there, set())
+                self.assertTrue(ask("a" * 16)["ok"])
+                end()
+                before = k.ended[0]
+                pids = []
+                for _ in range(4):
+                    pids.append(os.fork())
+                    if not pids[-1]:
+                        try:
+                            os.close(held)
+                            os.write(tell, b"%d\n" % ask("a" * 16)["spent"])
+                            os.read(go, 1)
+                            k.close()
+                        finally:
+                            os._exit(0)
+                os.close(tell)
+                got = b""
+                while got.count(b"\n") < 4 and (part := os.read(answers, 100)):
+                    got += part
+                os.close(held)
+                for pid in pids:
+                    os.waitpid(pid, 0)
+                self.assertEqual((len(got.split()), len(set(got.split())), k.ended[0]), (4, 1, before + 1))
+                self.assertTrue(ask("a" * 16)["ok"])
+                self.assertEqual(k.ended[0], before + 2)
+            finally:
+                k.close()
+                os.close(answers)
+                os.close(go)
+
     def test_recipes_keep_propagates_learned_ints_via_journal(self):
         s = Schema({"component": "cmp", "meters": [], "limits": {}, "calls": [
             {"name": "Go", "trigger": ["person"], "args": [{"name": "k", "kind": "int", "lo": 0, "hi": 10000}]},

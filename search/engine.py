@@ -13,6 +13,7 @@ import mmap
 import multiprocessing
 import os
 import pickle
+import secrets
 import select
 import signal
 import socket
@@ -564,31 +565,52 @@ def named(steps, seed=0):
 
 class Keeper:
     def __init__(self, worker):
+        self.worker, self.at, self.ended, self.lock = Path(worker), f"\0padloper-{secrets.token_hex(8)}", shared(1), multiprocessing.get_context("fork").Lock()
+        self.begin()
+
+    def begin(self):
         with socket.socket(socket.AF_UNIX) as door:
-            door.bind("")
+            door.bind(self.at)
             door.listen(4096)
-            self.at, self.folder = door.getsockname(), Path(worker).parent
-            self.process = started([str(worker)], stdin=door, env=room(3))
+            self.process = started([str(self.worker)], stdin=door, env=room(3))
         self.there, self.owner = set(), os.getpid()
 
+    def connect(self, s):
+        with contextlib.suppress(ConnectionRefusedError):
+            return s.connect(self.at)
+        with self.lock:
+            try:
+                s.connect(self.at)
+            except ConnectionRefusedError:
+                self.close()
+                self.begin()
+                self.ended[0] += 1
+                s.connect(self.at)
+
     def ask(self, state=None, reach=None, tries=None):
-        with socket.socket(socket.AF_UNIX) as s:
-            s.connect(self.at)
-            s.sendall(state.encode() if tries else b"")
-            if not tries:
-                s.shutdown(socket.SHUT_WR)
-            with s.makefile("rb") as answer:
-                new, *there = answer.readline().split()
-                self.there = set(map(bytes.decode, there))
-                if tries:
+        for _ in range(2):
+            self.there = set()
+            with contextlib.suppress(ConnectionError), socket.socket(socket.AF_UNIX) as s:
+                self.connect(s)
+                s.sendall(state.encode() if tries else b"")
+                if not tries:
+                    s.shutdown(socket.SHUT_WR)
+                with s.makefile("rb") as answer:
+                    if not (first := answer.readline().split()):
+                        continue
+                    new, *there = first
+                    self.there = set(map(bytes.decode, there))
+                    if not tries:
+                        return None
                     a = {"ok": True, "stopped": True, "calls": {}, "spent": 0}
                     with contextlib.suppress(ConnectionError, ValueError):
                         for program in [reach, tries] if new == b"1" else [tries]:
-                            s.sendall(spelled(self.folder, program).encode() + b"\n")
+                            s.sendall(spelled(self.worker.parent, program).encode() + b"\n")
                         s.shutdown(socket.SHUT_WR)
                         a = json.loads(answer.read())
                     (self.there.discard if a.get("stopped") or not a["ok"] else self.there.add)(state)
                     return a
+        return {"ok": False, "spent": 0} if tries else None
 
     def has(self, state):
         return state in self.there
@@ -718,7 +740,7 @@ class Engine:
 
     def forget(self):
         self.keeper.close()
-        self.keeper = Keeper(self.folder / "worker")
+        self.keeper.begin()
 
     def check_seeds(self):
         if not self.ask({"steps": [], "seed": 1}, SHORT_RUN_CAP):
@@ -947,7 +969,7 @@ class Engine:
         return self.map(one, items)
 
     def told(self):
-        return f"highest heap of one run {self.sums['heap'] / 1e6:,.0f} MB" + (f"; {self.sums['full']:.0f} RUNS WERE STOPPED BECAUSE THE UNIT HAD HARDLY ANY MEMORY LEFT" if self.sums["full"] else "") + (f"; {self.sums['lost']:.0f} runs lost: {LOST_TO_MEMORY}" if self.sums["lost"] else "")
+        return f"highest heap of one run {self.sums['heap'] / 1e6:,.0f} MB" + (f"; {self.sums['full']:.0f} RUNS WERE STOPPED BECAUSE THE UNIT HAD HARDLY ANY MEMORY LEFT" if self.sums["full"] else "") + (f"; {self.sums['lost']:.0f} runs lost: {LOST_TO_MEMORY}" if self.sums["lost"] else "") + (f"; the states were lost {self.keeper.ended[0]:.0f} times because the process that keeps them ended" if self.keeper.ended[0] else "")
 
     def close(self):
         for self.workers in (*self.slots, self.workers):
