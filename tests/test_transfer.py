@@ -273,6 +273,12 @@ class TransferTest(unittest.TestCase):
         self.assertGreater(cost, 1.1e12)
         self.assertIn("plain", name)
 
+    def test_only_an_object_of_a_step_that_runs_again_can_be_another_each_time(self):
+        s = schema("maker", [("make", "person", [THING])])
+        z = {"c": "make", "a": {"thing": 5}}
+        self.assertEqual([p[0]["a"]["thing"] for p in transfer.one_changed(s, [z])], [0])
+        self.assertEqual([p[0]["s"][0]["a"]["thing"] for p in transfer.one_changed(s, [{"n": 4, "s": [{**z, "n": 3}]}])], [0, {"b": 0, "k": [3, 1], "m": 1000}])
+
     def test_one_change_in_what_makes_a_value_is_tried_where_the_value_is_used(self):
         value = (3e3, 3e6, {"c": "put", "a": {"v": {"made_by": "maker", "at": 0, "program": {"steps": [{"c": "plain", "a": {"steep": 0}}]}}}})
         cost, name = self.growing_values([value], lambda folder, text, cap: ([{"value": [1], "ins": 3e6, "sent": 1e3}], 1))

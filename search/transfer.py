@@ -485,7 +485,7 @@ def one_changed(schema, steps, levels=()):
         for a in schema.calls[z["c"]]["args"]:
             old, (lo, hi) = z["a"].get(a["name"]), bounds(a) if a["kind"] in ("id", "int") else (0, 0)
             each_its_own = {"b": lo, "k": [math.prod(deep[j + 1:]) for j in range(len(deep))], "m": hi - lo + 1}
-            for v in range(len(a["options"])) if a["kind"] == "choice" else (lo, each_its_own) if a["kind"] == "id" else (lo, hi) if a["kind"] == "int" else ():
+            for v in range(len(a["options"])) if a["kind"] == "choice" else (lo, *[each_its_own] * (math.prod(deep) > 1)) if a["kind"] == "id" else (lo, hi) if a["kind"] == "int" else ():
                 if v != (0 if old is None and a["kind"] == "choice" else lo if old is None else old):
                     yield [*steps[:i], {**z, "a": {**z["a"], a["name"]: v}}, *steps[i + 1:]]
 
@@ -658,6 +658,8 @@ def carry_values(e, files, share=CARRY_SHARE, own=()):
             rows[i], = larger([rows[i]], LARGER_SHARE * left)
             _, way, size, t, put = rows[i]
             cap = start + paid + money - e.spent
+            if cap <= 2 * t["spent"]:
+                continue
             room, growth = rise(rows[i])
             reach = min((cap / t["spent"]) ** (1 / growth), room)
             likely = t["ins"] * reach ** growth > max(best.get(target_name(call + PART_SEPARATOR + t["part"]), 0), best.get("call:" + t["part"], 0))
