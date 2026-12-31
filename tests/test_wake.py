@@ -279,6 +279,61 @@ class WakeTest(unittest.TestCase):
             forms = {w["call"]: [z["c"] for z in w["program"]["steps"]] for w in wake.wake(e, ctl)}
         self.assertEqual(sorted(set(forms["Use"])), ["Lay", "Put", "Use"])
 
+    def test_an_accepted_form_that_does_nothing_is_developed_until_the_call_works(self):
+        plain = [{"name": f"Plain{i}", "trigger": ["person"], "args": []} for i in range(8)]
+        sc = Schema({"component": "counted", "meters": [], "limits": {}, "calls": [
+            {"name": "Num", "trigger": ["person"], "args": [{"name": "v", "kind": "int", "lo": 0, "hi": 100}]},
+            {"name": "Part", "trigger": ["person"], "args": []},
+            {"name": "Mark", "trigger": ["person"], "args": []},
+            {"name": "Again", "trigger": ["person"], "args": []},
+            *plain,
+            {"name": "Work", "trigger": ["person"], "args": []},
+            {"name": "End", "trigger": ["person"], "finish": True, "args": []},
+        ]})
+
+        def run(steps):
+            stack, own, good = [], {}, True
+            again = 1 + sum(s.get("n", 1) for s in steps if s["c"] == "Again")
+            for s in steps:
+                for _ in range(s.get("n", 1) if good and s["c"] != "End" else 0):
+                    c = s["c"]
+                    own[c] = own.get(c, 0) + 100 * again
+                    if c == "Num":
+                        stack.append(s.get("a", {}).get("v", 0))
+                    elif c in ("Part", "Mark"):
+                        stack.append(c)
+                    elif c.startswith("Plain"):
+                        good = good and bool(stack) and type(stack.pop()) is int
+                    elif c == "Work":
+                        groups = []
+                        for kind in ("Part", "Mark"):
+                            n = stack.pop() if stack else "nothing"
+                            good = good and type(n) is int and n <= len(stack)
+                            groups.append(stack[len(stack) - n:] if good and n else [])
+                            good = good and all(x == kind for x in groups[-1])
+                            stack = stack[:len(stack) - n] if good else stack
+                        good = good and len(groups[1]) <= len(groups[0])
+                        if good:
+                            own[c] += 50000 * len(groups[1]) * again
+            total = 3000 + sum(own.values())
+            most = max(own, key=own.get, default="End")
+            part = most if own.get(most, 0) > 3000 else "End"
+            out = [{"calls": s.get("n", 1), "skipped": 0, "ins": 0, "sent": 1} for s in steps]
+            out[-1].update({"ins": total, **({} if good else {"refused": 1})})
+            return {"ok": True, "odd": 0, "spent": 100, "steps": out, "calls": {n: {"max": 1, "max_step": 0, "max_at": 0} for n in own} | {"End": {"max": 3000, "max_step": len(steps) - 1, "max_at": 0}},
+                    "whole": {"End": {part: {"max": total, "max_step": len(steps) - 1, "max_at": 0, "with": {"End": 3000, **own}}}}}
+
+        def woken(programs=(), covered=()):
+            e = real_engine(sc, run, test=self)
+            ctl = engine.Budget(e, max_ins=None, phases=("wake",))
+            with ctl.phase("wake", ins=1e8):
+                got = [w for w in wake.wake(e, ctl, programs, covered=covered) if w["call"] == "Work"]
+            return max(got, key=lambda w: w["cost"], default={"cost": 0})
+        found = woken()
+        self.assertGreaterEqual(found["cost"], 50000)
+        self.assertEqual([z["c"] for z in found["program"]["steps"]], ["Mark", "Num", "Part", "Num", "Work"])
+        self.assertGreaterEqual(woken(covered={"Work"})["cost"], 50000)
+
     def test_dag_non_zero_lo_and_multi_id_calls_avoid_self_cycles(self):
         sc = Schema({"component": "dag", "meters": [], "limits": {}, "calls": [
             {"name": "Add", "trigger": ["person"], "args": [
@@ -410,7 +465,7 @@ class WakeTest(unittest.TestCase):
             self.assertEqual(wake.wake(e, ctl0), [])
         self.assertEqual(ctl0.starved(), ["wake"])
         ctl = engine.Budget(e, max_ins=None, phases=("wake",))
-        with ctl.phase("wake", ins=5e6):
+        with ctl.phase("wake", ins=1e8):
             res = wake.wake(e, ctl)
         self.assertEqual(len(res), 1)
         self.assertEqual(res[0]["call"], "Gated")
@@ -456,7 +511,7 @@ class WakeTest(unittest.TestCase):
 
         e = real_engine(sc, run, test=self)
         ctl = engine.Budget(e, max_ins=None, phases=("wake",))
-        with ctl.phase("wake", ins=5e9):
+        with ctl.phase("wake", ins=2e6):
             res = wake.wake(e, ctl)
         by_call = {r["call"]: r for r in res}
         self.assertIn("M00", by_call)

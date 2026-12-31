@@ -53,7 +53,7 @@ class Parts:
         ins, sent = self.work(a)
         if not sent:
             return 0, 0
-        cost = max((a.get("calls", {}).get(n, {}).get("max", 0) for n in (call, *self.waker.finish_names)), default=0) if call else ins
+        cost = wake.because_of(a, call, self.waker.finish_names) if call else ins
         return ins / sent, cost
 
     def values(self, forms, cost=PART_TRY_CAP, group=PARTS_PER_ASK, call=None, front=None, each=1, read=None, fields=PART_FIELDS):
