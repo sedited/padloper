@@ -185,14 +185,21 @@ class Waker:
         prepared = [(finished(self.s, self.with_makers(f)), calls if isinstance(calls, str) else calls[i] if calls is not None else f[-1]["c"]) for i, f in enumerate(forms)]
         answers = run_tries(self.e, self.budget, [full for full, _ in prepared], WAKE_FIELDS, WAKE_TRY_CAP, WAKE_PER_ASK, each)
         out = [self._score(t, full, target) for (full, target), t in zip(prepared, answers)]
-        self.brought.update({self._kind(f[0]): collections.Counter({n: max(w.get(n, 0) for w in some) for w in some for n in w}) for f, t, (*_, ran) in zip(forms, answers, out) if ran and len(f) == 1 and f[0]["c"] in self.calls and (some := booked(t, self.finish_names))})
-        return [(max(0, cost - sum(z.get("n", 1) * self.brought[k][target] for z in f if z["c"] != target and (k := z["c"] in self.calls and self._kind(z)) in self.brought)), total, ran) for f, (_, target), (cost, total, ran) in zip(forms, prepared, out)]
+        for f, t, (*_, ran) in zip(forms, answers, out):
+            if ran and len(f) == 1 and f[0]["c"] in self.calls:
+                self.brought[self._kind(f[0])] = booked(t, self.finish_names)
+        return [(max(0, cost - self._brought_by_others(f, target)), total, ran) for f, (_, target), (cost, total, ran) in zip(forms, prepared, out)]
+
+    def _brought_by_others(self, form, call):
+        others = [z for z in form if z["c"] != call and z["c"] in self.calls]
+        return sum(z.get("n", 1) * max((w.get(call, 0) for w in self.brought.get(self._kind(z), ())), default=0) for z in others)
 
     def eval_forms(self, forms, calls=None, each=1):
         return [(cost, ran) for cost, _, ran in self.judged(forms, calls, each)]
 
     def working(self, rows, least=0):
-        return [(cost, f) for cost, total, f in rows if cost and (cost >= total - cost or total == math.inf and least and cost >= WAKING_GAIN * least)]
+        most = lambda cost, total: least and cost >= WAKING_GAIN * least if total == math.inf else cost >= total - cost
+        return [(cost, f) for cost, total, f in rows if cost and most(cost, total)]
 
     def numbers(self, step):
         return [a for a in self.s.calls[step["c"]]["args"] if a["kind"] == "int" and not a.get("options")]
@@ -445,7 +452,7 @@ class Waker:
                         solved.add(x["call"])
                         working.add(x["call"])
                         woken_forms[x["call"]] = [*x["found"], *(x["best"] or ())]
-                        self.e.log(f"waking: {x['call']} does the most of the work of a program after {x['tries']:,} tries, spent {self.e.spent:.3g}")
+                        self.e.log(f"waking: {x['call']} works after {x['tries']:,} tries, spent {self.e.spent:.3g}")
                     elif x["best"] and not woken_forms[x["call"]]:
                         woken_forms[x["call"]] = x["best"]
                         solved.add(x["call"])
