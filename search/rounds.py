@@ -24,7 +24,7 @@ from engine import CAUSE_COST, CLEARLY_MORE, COST_FIELDS, DEFAULT_BUDGET, ENDED_
 from steps import count, finished, names, settings
 
 HERE = Path(__file__).resolve().parent
-FAILED_JOBS_IN_A_ROW, SHORTEST_LOOPS_S, LONGEST_LOOPS_S = 3, 120, 600
+FAILED_JOBS_IN_A_ROW, SHORTEST_LOOPS_S, LONGEST_LOOPS_S = 3, 120, 1800
 WAITING_TURN_S, JOB_LIMIT_S = 120, 3600
 # never reached: such a job ends by itself when its pairs are tried, on eight components after 7e11 to 4e12
 GROUPS_BUDGET = 1e13
