@@ -253,6 +253,26 @@ class FindTest(unittest.TestCase):
             x.walk(range(4))
             self.assertEqual((any(groups), len(x.out)), (not left, len(x.known)))
 
+    def test_an_answer_that_lacks_what_was_asked_for_is_lost(self):
+        def ask(program, cap, limit=1.0, exe="worker"):
+            e.own += 1e3
+            if "group" in program:
+                return {"ok": True, "group": [{**ask(p, cap), "steps": [step] * bool(i) + [whole]} for i, p in enumerate(program["group"])]}
+            return {"ok": True, "steps": [whole]}
+
+        whole = {"calls": 1, "skipped": 0, "ins": 1, "cov": [[1, 1]]}
+        for lost in ("calls", "skipped", "ins"):
+            for stopped in ({}, {"stopped": True}):
+                step = {k: v for k, v in whole.items() if k != lost} | stopped
+                e = Toy(3e9)
+                e.ask = ask
+                x = recipes.Recipes(e, 1)
+                self.assertEqual([bool(a) for a in x.trace([{"steps": []}] * 3, True, stopped=True)], [True, False, False])
+                self.assertFalse(x.grouped())
+                x.walk(range(4))
+                x.sums["apart"], x.together = 0, True
+                x.walk(range(4))
+
     def test_objects_are_listed_once_whatever_names_them(self):
         s = Toy(1).schema
         step = lambda t, p: {"c": "Add", "a": {"t": t, "p": p}}

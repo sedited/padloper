@@ -11,6 +11,7 @@ from steps import bounds, copied_all, is_object, objects, rename_objects
 
 WALK_STEPS, WALK_SHARE = 60, 0.35
 PROGRAMS_PER_GROUP, COVERAGE_RUN_CAP = 16, 30_000_000
+STEP_FIELDS = "calls", "skipped", "ins"
 NEXT_COUNT_FACTOR, COUNTED_METER_TOP = 4, 1000
 LEAST_PAYMENT_DIVISOR, LONG_LIST_SHARE = 1000, 0.3
 FITTED_STEPS, FITTED_FORMS, FITTED_VALUES, FITTED_RUN_CAP = 3, 4, 8, 1e9
@@ -84,6 +85,10 @@ def wanted(before, after, by):
     return list(out)
 
 
+def undamaged(program, a):
+    return bool(a) and a.get("ok") and all(k in z for z in a.get("steps", [{}]) for k in STEP_FIELDS if k in program["only"])
+
+
 def finished_steps(a):
     n = a["cut"][0] if "cut" in a else sum(bool(z["calls"] or z["skipped"]) for z in a["steps"])
     return {**a, "steps": a["steps"][:n]} if a.get("stopped") else a
@@ -136,7 +141,7 @@ class Recipes:
             answers = a["group"] if a else [None] * len(programs)
         else:
             answers = [self.e.ask(p, COVERAGE_RUN_CAP, exe=exe) for p in programs]
-        return [(finished_steps(a) if stopped else whole(a)) if a and a["ok"] else None for a in answers]
+        return [(finished_steps(a) if stopped else whole(a)) if undamaged(p, a) else None for p, a in zip(programs, answers)]
 
     def places(self, steps, i):
         now, old = (steps[k].get("meters", {}) if k >= 0 else {} for k in (i, i - 1))
