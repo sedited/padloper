@@ -484,7 +484,8 @@ class Waker:
                 key=lambda t: (-t[0], self._raised_count(t[1]), len(t[1])),
             )
             if rows and rows[0][0] > 0:
-                rows = [r for r in rows if r[0] >= HELD_COST_SHARE * rows[0][0]]
+                least = HELD_COST_SHARE * (min(scores[0][0], rows[0][0]) if c in working else rows[0][0])
+                rows = [r for r in rows if r[0] >= least]
             for cost, f in rows[:STARTING_FORMS if c in solved else 1]:
                 moving = sorted({(z["c"], name) for z in f if z["c"] in self.calls for name in self.raised_numbers(z)})
                 results.append({"call": c, "cost": int(cost), "program": {"steps": f}, **({"moving": [list(m) for m in moving]} if moving else {})})

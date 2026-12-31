@@ -328,15 +328,12 @@ class WakeTest(unittest.TestCase):
             ctl = engine.Budget(e, max_ins=None, phases=("wake",))
             with ctl.phase("wake", ins=1e8):
                 got = [w for w in wake.wake(e, ctl, programs, covered=covered) if w["call"] == "Work"]
-            return max(got, key=lambda w: w["cost"], default={"cost": 0})
-        found = woken()
-        self.assertGreaterEqual(found["cost"], 50000)
-        self.assertEqual([z["c"] for z in found["program"]["steps"]], ["Mark", "Num", "Part", "Num", "Work"])
-        self.assertGreaterEqual(woken(covered={"Work"})["cost"], 50000)
-        by_chance = [{"c": c, "a": {}, "n": 1} for c in ("Mark", "Again", "Num", "Part", "Num", "Work", "Plain0")]
-        by_chance[2]["a"] = by_chance[4]["a"] = {"v": 1}
+            return got
+        by_chance = [{"c": c, "a": {"v": v} if c == "Num" else {}, "n": n} for c, v, n in (("Mark", 0, 2), ("Num", 2, 1), ("Part", 0, 2), ("Again", 0, 1), ("Num", 2, 1), ("Work", 0, 1), ("Plain0", 0, 1))]
         by_chance.insert(0, {"c": "Num", "a": {"v": 0}, "n": 1})
-        self.assertGreaterEqual(woken([by_chance], {"Work"})["cost"], 50000)
+        for programs, covered in (((), ()), ((), {"Work"}), ([by_chance], {"Work"})):
+            clean = [w for w in woken(programs, covered) if [z["c"] for z in w["program"]["steps"]] == ["Mark", "Num", "Part", "Num", "Work"]]
+            self.assertTrue(clean and clean[0]["cost"] >= 50000 and ["Num", "v"] in clean[0]["moving"])
 
     def test_dag_non_zero_lo_and_multi_id_calls_avoid_self_cycles(self):
         sc = Schema({"component": "dag", "meters": [], "limits": {}, "calls": [
