@@ -174,7 +174,7 @@ class Waker:
             self.reached.add(call)
         elif call in self.unreached:
             return 0, 0, False
-        return because_of(a, call, self.finish_names), sum(x.get("ins", 0) for x in steps) if not self.finish_names or booked(a, self.finish_names) else math.inf, True
+        return because_of(a, call, self.finish_names), sum(x.get("ins", 0) for x in steps) if booked(a, self.finish_names) else math.inf, True
 
     def _kind(self, step):
         return text([step["c"], *(step["a"].get(a["name"], 0) for a in self.s.calls[step["c"]]["args"] if a["kind"] == "choice")])
@@ -375,7 +375,7 @@ class Waker:
         return {"call": call, "least": min((cost for cost, *_ in got), default=0), "open": self._order((0 if ran else -1, i, f) for (i, f), (*_, ran) in zip(ranks.values(), rows)), "seen": {text(f) for f in forms}, "tries": 0, "most": max((cost for cost, *_ in got), default=0), "best": None, "found": done[:1]}
 
     def _expand(self, x, each=1):
-        call, least, seen = x["call"], x["least"], x["seen"]
+        call, least, seen, fresh = x["call"], x["least"], x["seen"], not x["least"]
         (level, _, old), *left = x["open"]
         longer = [f for f in unlike([*old[:i], z, *old[j:]] for i in range(len(old)) for j in ((i, i + 1) if old[i]["c"] != call else (i,)) for z in self.prefixes if z["c"] != call) if text(f) not in seen]
         res = self.judged(longer, call, each)
@@ -388,11 +388,14 @@ class Waker:
         got.sort(key=lambda t: (-t[0], self._raised_count(t[3]), len(t[3])))
         least = least or min((cost for cost, *_ in got), default=0)
         found = next(iter(self.working([(cost, total, f) for cost, total, _, f in got], least)), None)
-        x = {**x, "least": least, "open": left, "seen": seen, "tries": x["tries"] + len(seen) - len(x["seen"]), "most": max(x["most"], got[0][0] if got else 0), "best": x["best"] or got and got[0][3] or None}
-        if found:
-            cost, form = found
+        x = {**x, "least": least, "open": left, "seen": seen, "tries": x["tries"] + len(seen) - len(x["seen"]), "most": max(x["most"], got[0][0] if got else 0)}
+        first = found or fresh and got and (got[0][0], got[0][3])
+        if first:
+            cost, form = first
             late = [[*form[:i], *form[i + 1:-1], {**z, "a": a}, form[-1]] for i, z in enumerate(form[:-1]) if z["c"] in self.calls and self.raised_numbers(z) for a in [z["a"], *self.options(z)]]
-            return {**x, "found": [form, *(f for f, (v, ran) in zip(late, self.eval_forms(late, call, each)) if ran and v >= HELD_COST_SHARE * cost)]}
+            x = {**x, "found" if found else "best": [form, *(f for f, (v, ran) in zip(late, self.eval_forms(late, call, each)) if ran and v >= HELD_COST_SHARE * cost)]}
+        if found:
+            return x
         kinds = {}
         for t in got:
             sig = t[2], text(sorted([z["c"], *(z["a"].get(a["name"], 0) for a in self.s.calls[z["c"]]["args"] if a["kind"] == "choice")] for z in t[3]))
@@ -440,7 +443,8 @@ class Waker:
                         woken_forms[x["call"]] = x["found"]
                         self.e.log(f"waking: {x['call']} does the most of the work of a program after {x['tries']:,} tries, spent {self.e.spent:.3g}")
                     elif x["best"] and not woken_forms[x["call"]]:
-                        woken_forms[x["call"]] = [x["best"]]
+                        woken_forms[x["call"]] = x["best"]
+                        solved.add(x["call"])
                 states = [x for x in states if x["open"] and not x["found"]] if not self.budget.exhausted() else []
                 usual = statistics.median(x["most"] for x in states) if states else 0
                 states.sort(key=lambda x: x["tries"] / max(x["most"], usual, 1))
