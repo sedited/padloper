@@ -208,7 +208,7 @@ class TransferTest(unittest.TestCase):
         rows = [[value("wide", ins / 1e3, ins) for ins in (5 * 10 ** 7, 10 ** 6, 10 ** 5)], [value("special", ins / 1e4, ins) for ins in (4 * 10 ** 7, 10 ** 6, 10 ** 5)]]
 
         class Engine:
-            budget, jobs, schema, spent, seen = 1e12, 1, s, 0, 0
+            budget, jobs, schema, spent, seen, folder = 1e12, 1, s, 0, 0, Path("nowhere")
             log, finds, map = lambda self, line: None, lambda self: {}, lambda self, f, items: [f(x) for x in items]
 
             def run(self, steps):
@@ -236,6 +236,48 @@ class TransferTest(unittest.TestCase):
         with mock.patch.object(transfer, "made_values", lambda *_: rows):
             transfer.carry_values(e, [], own=known)
         self.assertEqual(e.seen, 400 * 4 * 10 ** 7)
+
+    def growing_values(self, rows, made):
+        s = schema("outer", [("put", "person", [{"name": "v", "kind": "list", "of": "int", "lo": 0, "hi": 9, "max_len": 9}]), ("use", "person", [{"name": "size", "kind": "int", "lo": 1, "hi": 2 * 10 ** 6}])])
+        s.taken = [("put", {"name": "v", "max_len": 9, "made_by": ["maker"]})]
+
+        class Engine:
+            budget, jobs, schema, spent, seen = 1e13, 1, s, 0, []
+            log, finds, map, sums = lambda self, line: None, lambda self: {}, lambda self, f, items: [f(x) for x in items], mock.Mock()
+
+            def run(self, steps):
+                name = json.dumps(steps[0]["a"]["v"]["program"]) if steps[0]["c"] == "put" else ""
+                n = steps[-1]["a"].get("size", 0)
+                cost = n * 3e6 + n * n * 1e3 * ('"steep": 1' in name) if "dense" not in name else n * 5e6
+                self.spent += cost + 1
+                self.seen.append((cost, name))
+                return {"ok": True, "odd": 0, "spent": cost + 1, "calls": {}, "steps": [{"ins": cost if z["c"] == "use" else 0, "sent": n or 1, "part": z["c"]} for z in steps]}
+
+            def ask(self, program, cap):
+                return {**self.run(program["steps"]), "tries": [self.run([*program["steps"], *t["steps"]]) for t in program.get("tries", ())]}
+
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "maker").mkdir()
+            calls = [{"name": n, "trigger": ["person"], "args": [{"name": "steep", "kind": "choice", "options": ["no", "yes"]}] * (n == "plain")} for n in ("dense", "plain")]
+            (Path(d) / "maker" / "schema.json").write_text(json.dumps({**OUTSIDE, "component": "maker", "meters": [], "limits": {}, "calls": calls}))
+            e = Engine()
+            e.folder = Path(d) / "outer"
+            with mock.patch.object(transfer, "made_values", lambda *_: [rows]), mock.patch.object(transfer, "made", made):
+                transfer.carry_values(e, [], transfer.CARRY_ALONE_SHARE)
+        return max(e.seen)
+
+    def test_a_value_that_grows_faster_goes_large_before_a_denser_one(self):
+        value = lambda name, ins, **a: (ins / 1e3, ins, {"c": "put", "a": {"v": {"made_by": "maker", "at": 0, "program": {"steps": [{"c": name, "a": a}]}}}})
+        made = lambda folder, text, cap: ([{"value": [1], "ins": 3e6, "sent": 1e3}], 1)
+        cost, name = self.growing_values([value("dense", 5e6), value("plain", 3e6, steep=1)], made)
+        self.assertGreater(cost, 1.1e12)
+        self.assertIn("plain", name)
+
+    def test_one_change_in_what_makes_a_value_is_tried_where_the_value_is_used(self):
+        value = (3e3, 3e6, {"c": "put", "a": {"v": {"made_by": "maker", "at": 0, "program": {"steps": [{"c": "plain", "a": {"steep": 0}}]}}}})
+        cost, name = self.growing_values([value], lambda folder, text, cap: ([{"value": [1], "ins": 3e6, "sent": 1e3}], 1))
+        self.assertIn('"steep": 1', name)
+        self.assertGreater(cost, 1.1e12)
 
     def test_a_value_goes_behind_the_state_that_its_call_needs(self):
         s = schema("outer", [("make", "person", []), ("search", "person", [{"name": "v", "kind": "list", "of": "int", "lo": 0, "hi": 9, "max_len": 9}, SIZE])])

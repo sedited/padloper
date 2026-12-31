@@ -19,6 +19,7 @@ CARRY_SHARE, CARRY_ALONE_SHARE, CARRIED_STATE_SHARE, CARRIED_STATES_KEPT = 0.1, 
 CARRIED_COST_FACTOR, LEAST_COMPARED_COST = 1.5, 1e7
 CARRIED_COPY_DIVISOR, LEVEL_LOSS_FACTOR = 32, 4
 TOP_NUMBER_SHARE, LEAST_LEVEL_SHARE = 0.9, 0.1
+LARGER_VALUES, LARGER_SHARE, CHANGED_SHARE = 8, 0.1, 0.15
 MAKING_PROGRAMS, MAKING_ROUNDS, DENSEST_VALUES, SMALL_USE_COST, LARGE_USE_SHARES = 10, 2, 3, 1e9, (1, 0.9, 0.5, 0.2)
 SAME_SUM_SHARE = 0.9
 VALUE_STEP_FACTOR = 4
@@ -475,6 +476,37 @@ def carry_into_finds(e, groups, finds, share=CARRY_SHARE, behind=frozenset()):
         e.log(f"{len(groups[group])} values that work in {', '.join(sorted(group)) or 'no call alone'}: {did} programs, " + (f"{could - did} more were left out for lack of money" if did < could else f"the other {len(programs) - could} cost too much with them"))
 
 
+def one_changed(schema, steps, levels=()):
+    for i, z in enumerate(steps):
+        deep = (*levels, z.get("n", 1))
+        if "s" in z:
+            yield from ([*steps[:i], {**z, "s": some}, *steps[i + 1:]] for some in one_changed(schema, z["s"], deep))
+            continue
+        for a in schema.calls[z["c"]]["args"]:
+            old, (lo, hi) = z["a"].get(a["name"]), bounds(a) if a["kind"] in ("id", "int") else (0, 0)
+            each_its_own = {"b": lo, "k": [math.prod(deep[j + 1:]) for j in range(len(deep))], "m": hi - lo + 1}
+            for v in range(len(a["options"])) if a["kind"] == "choice" else (lo, each_its_own) if a["kind"] == "id" else (lo, hi) if a["kind"] == "int" else ():
+                if v != (0 if old is None and a["kind"] == "choice" else lo if old is None else old):
+                    yield [*steps[:i], {**z, "a": {**z["a"], a["name"]: v}}, *steps[i + 1:]]
+
+
+def varied(e, put):
+    for name, v in put["a"].items():
+        path = e.folder.parent / v["made_by"] / "schema.json"
+        for steps in one_changed(Schema(json.loads(path.read_text())), v["program"]["steps"]) if path.exists() else ():
+            yield {**put, "a": {**put["a"], name: {**v, "program": {**v["program"], "steps": steps}}}}
+
+
+def can_be_made(e, put):
+    longest = {a["name"]: a["max_len"] for call, a in e.schema.taken if call == put["c"]}
+    for name, v in put["a"].items():
+        some, spent = made(e.folder.parent / v["made_by"], json.dumps(v["program"]), MAKE_CAP)
+        e.sums.add("spent", spent)
+        if v["at"] >= len(some) or len(some[v["at"]]["value"]) > longest[name]:
+            return False
+    return True
+
+
 def carry_values(e, files, share=CARRY_SHARE, own=()):
     start, money, judged = e.spent, share * e.budget, collections.defaultdict(list)
     all_values = made_values(e, files, LOOK_SHARE * money)
@@ -515,14 +547,67 @@ def carry_values(e, files, share=CARRY_SHARE, own=()):
     def step(put, way, n):
         return next(z for other, _, z in uses(e.schema, put["c"], n) if other == way)
 
-    @functools.lru_cache(None)
-    def smaller(call, i):
-        _, way, size, _, put = judged[call][i]
+    halves = {}
+
+    def half(row):
+        _, way, size, _, put = row
         return use(put, [step(put, way, size // 2)], min(e.budget / LARGEST_BATCH_DIVISOR, start + paid + money - e.spent))[0]
 
-    def growing(call, i):
-        room, less = judged[call][i][3].get("room", {}), smaller(call, i).get("room", {})
+    def smaller(row):
+        key = json.dumps(row[4]), row[1], row[2]
+        if key not in halves:
+            halves[key] = half(row)
+        return halves[key]
+
+    def growing(row):
+        room, less = row[3].get("room", {}), smaller(row).get("room", {})
         return {limit: (floor, of, top) for limit, (_, floor, of, top) in room.items() if top > max(floor, less.get(limit, (floor,))[-1])}
+
+    def rise(row):
+        size, t, less = row[2], row[3], smaller(row)
+        room = min(((of - floor) / (top - floor) for floor, of, top in growing(row).values()), default=math.inf)
+        return room, max(1, math.log(t["ins"] / less["ins"], size / (size // 2))) if less.get("ins") and size > 1 else 1
+
+    def promise(row):
+        (call, arg), size, (room, growth) = row[1], row[2], rise(row)
+        a = next(a for a in e.schema.calls[call]["args"] if a["name"] == arg)
+        return math.log(row[3]["ins"]) + growth * math.log(max(1, min(room, (a["hi"] if a["kind"] == "int" else a["max_len"]) / size)))
+
+    def at_size(put, way, n, cap):
+        less, more = use(put, [step(put, way, n // 2), step(put, way, n)], cap)
+        return ((more["ins"] / more["sent"], way, n, more, put), less) if more.get("ins") else (None, None)
+
+    def remember(answers):
+        halves.update({(json.dumps(row[4]), row[1], row[2]): less for row, less in answers if less is not None})
+        return sorted((row for row, _ in answers if row), key=promise, reverse=True)
+
+    def larger(rows, each):
+        def one(row):
+            _, way, size, t, put = row
+            room, growth = rise(row)
+            n = int(size * min(max(1, each / t["spent"] / 1.5) ** (1 / growth), room))
+            if n < 2 * size:
+                return row, None
+            now, less = at_size(put, way, n, 4 * each)
+            return (now, less) if now and now[3]["ins"] > t["ins"] else (row, None)
+        new = [row for row in rows if (json.dumps(row[4]), row[1], row[2]) not in halves]
+        remember(zip(new, e.map(half, new)))
+        return remember(e.map(one, rows))
+
+    def better(row, money):
+        end, seen = e.spent + money, {json.dumps(row[4])}
+        while True:
+            _, way, size, t, put = row
+            puts = [x for x in varied(e, put) if (text := json.dumps(x)) not in seen and not seen.add(text)]
+            n = int(size * min(1, max(0, end - e.spent) / (len(puts) + 1) / t["spent"] / 1.5))
+            if n < 2 or not puts:
+                return row
+            (first, _), *_ = answers = e.map(lambda x: at_size(x, way, n, 4 * t["spent"]) if x is put or can_be_made(e, x) else (None, None), [put, *puts])
+            new = [x for x in remember(answers) if first and x[3]["ins"] > CLEARLY_MORE * first[3]["ins"] and promise(x) > promise(first)]
+            if not new:
+                return row
+            e.log(f"{way[0]} with {way[1]} {n:,}: {new[0][3]['ins'] / first[3]['ins']:.3g} times as much with one change in what {next(iter(put['a'].values()))['made_by']} makes, one of {len(puts):,}")
+            row = new[0]
 
     def together(parts, cap):
         steps = [x for put, way, n in parts for x in (put, step(put, way, n))]
@@ -532,7 +617,7 @@ def carry_values(e, files, share=CARRY_SHARE, own=()):
 
     def fill_up(call, i, large, now):
         def fitting(k):
-            room = min(((of - now.get("room", {}).get(limit, (floor,))[-1]) / (top - floor) for limit, (floor, of, top) in growing(call, k).items()), default=0)
+            room = min(((of - now.get("room", {}).get(limit, (floor,))[-1]) / (top - floor) for limit, (floor, of, top) in growing(rows[k]).items()), default=0)
             return rows[k][3]["ins"] * room, k, rows[k][2] * room
 
         rows, left = judged[call], lambda: min(e.budget / LARGEST_BATCH_DIVISOR, start + paid + money - e.spent)
@@ -550,7 +635,7 @@ def carry_values(e, files, share=CARRY_SHARE, own=()):
                 break
             others.remove(k)
             _, other, n, small, value = rows[k]
-            less = smaller(call, k)
+            less = smaller(rows[k])
             ran = [(n, small["spent"], 0), *([(n // 2, less["spent"], 0)] if less and n > 1 else [])]
             for share in LARGE_USE_SHARES:
                 price = now["spent"] + priced(ran, most * share)
@@ -562,14 +647,18 @@ def carry_values(e, files, share=CARRY_SHARE, own=()):
 
     for call, rows in judged.items():
         rows.sort(key=lambda x: -x[0])
+        rows[:LARGER_VALUES] = larger(rows[:LARGER_VALUES], LARGER_SHARE * money / LARGER_VALUES)
+        if (new := better(rows[0], CHANGED_SHARE * money)) is not rows[0]:
+            rows.insert(0, new)
         grown = []
-        for i, (_, way, size, t, put) in enumerate(rows[:DENSEST_VALUES]):
-            cap, most = min(e.budget / LARGEST_BATCH_DIVISOR, start + paid + money - e.spent), 0
-            if cap <= 2 * t["spent"]:
+        for i in range(min(DENSEST_VALUES, len(rows))):
+            left, most = start + paid + money - e.spent, 0
+            if min(e.budget / LARGEST_BATCH_DIVISOR, left) <= 2 * rows[i][3]["spent"]:
                 continue
-            half, less = max(1, size // 2), smaller(call, i)
-            room = min(((of - floor) / (top - floor) for floor, of, top in growing(call, i).values()), default=math.inf)
-            growth = max(1, math.log(t["ins"] / less["ins"], size / half)) if less.get("ins") and half < size else 1
+            rows[i], = larger([rows[i]], LARGER_SHARE * left)
+            _, way, size, t, put = rows[i]
+            cap = start + paid + money - e.spent
+            room, growth = rise(rows[i])
             reach = min((cap / t["spent"]) ** (1 / growth), room)
             likely = t["ins"] * reach ** growth > max(best.get(target_name(call + PART_SEPARATOR + t["part"]), 0), best.get("call:" + t["part"], 0))
             for share in LARGE_USE_SHARES if room > 1 and likely else ():
