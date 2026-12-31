@@ -417,13 +417,15 @@ def carry_into_finds(e, groups, finds, share=CARRY_SHARE, behind=frozenset()):
             out, e.bar = [], lambda target: max(known[target], itself[text][caller(target)])
             for dense, ins, put in some:
                 cost = price(text, group, ins, out)
-                with gate:
-                    while e.spent - start + running["money"] + cost > limit:
-                        if e.spent - start + cost > limit:
-                            return out
-                        time.sleep(0.005)
-                    most = limit + start - e.spent - running["money"]
-                    running.add("money", cost)
+                while True:
+                    with gate:
+                        most = limit + start - e.spent - running["money"]
+                        if cost <= most:
+                            running.add("money", cost)
+                            break
+                    if e.spent - start + cost > limit:
+                        return out
+                    time.sleep(0.005)
                 a = e.ask({"steps": with_value(e.schema, json.loads(text), put, behind), "digest": "none"}, min(cap, most))
                 running.add("money", -cost)
                 if not a:
