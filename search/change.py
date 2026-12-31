@@ -7,7 +7,7 @@ import json
 import math
 import random
 
-from engine import COST_FIELDS, COST_MARGIN, LARGEST_RUN_DIVISOR, LEAST_FIND_COST, ODD_COST_WEIGHT, SLIGHTLY_MORE, USUAL_COST, Shared, caller, causes, named, weighed
+from engine import COST_FIELDS, COST_MARGIN, LARGEST_RUN_DIVISOR, LEAST_FIND_COST, ODD_COST_WEIGHT, SLIGHTLY_MORE, USUAL_COST, Shared, caller, causes, difference, named, weighed
 from fill import ROW_ORDER
 from recipes import value
 from steps import copied_all, finished, is_object, objects
@@ -166,7 +166,7 @@ class Changes:
         return self.most[meter] < self.s.maxima.get(meter, math.inf) / 2
 
     def gain(self, old, new, costs):
-        moved = max((abs(v - old.meters.get(m, 0)) / max(v, old.meters.get(m, 0)) * (1 if self.low(m) else FULL_METER_WEIGHT) for m, v in new.items() if v != old.meters.get(m, 0)), default=0)
+        moved = max((difference(v, old.meters.get(m, 0)) * (1 if self.low(m) else FULL_METER_WEIGHT) for m, v in new.items()), default=0)
         cost_gain = max((math.log10(v / max(USUAL_COST, old.costs.get(c, 0))) for c, v in costs.items() if v > LEAST_FIND_COST), default=0)
         return max(moved / 2, min(1, cost_gain / GAIN_DECADES))
 

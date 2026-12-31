@@ -1052,6 +1052,13 @@ class FindTest(unittest.TestCase):
         self.assertEqual(max(n for n, *_ in climb.ends(loop(old, inner), points, True)), 50)
         self.assertEqual(max(n for n, *_ in climb.ends(loop(new, inner), points, True)), 100)
 
+    def test_a_level_below_zero_is_compared_by_its_size(self):
+        import fill
+        e = types.SimpleNamespace(schema=types.SimpleNamespace(maxima={"held": 100}), map=lambda f, items: [f(x) for x in items])
+        e.ask = lambda shape, cap: {"meters": {"held": 50, "debt": -5 * shape}, "setup": 1000 // shape, "ok": True, "tries": []}
+        with mock.patch.object(fill, "single", lambda e, phase, shape, *_: shape), mock.patch.object(fill, "most_expensive", lambda schema, a: 7):
+            self.assertEqual(fill.price(e, [None], [1, 2], []), {0: (0, 1)})
+
     def test_an_expensive_state_without_a_cheap_one_like_it_gets_one(self):
         import fill
         shapes = [("Make", {"size": n}) for n in (1, 9, 5)]
@@ -1221,6 +1228,8 @@ class FindTest(unittest.TestCase):
         self.assertLess(few, 0.01)
         self.assertEqual((all_gone, round(expensive, 3)), (0.5, 0.5))
         self.assertGreater(c.gain(old, {}, {"Look": 3 * 10**7}), all_gone)
+        steps = [c.gain(old._replace(meters={"late": x}), {"late": y}, {}) for x, y in ((0, -5), (-5, 0), (-5, -5), (-100, -99), (100, -100), (0, 5))]
+        self.assertEqual([round(x, 3) for x in steps], [0.5, 0.5, 0, 0.005, 0.5, 0.5])
 
     def test_the_most_expensive_programs_change_at_their_beginning_and_their_end(self):
         class Modal(Toy):

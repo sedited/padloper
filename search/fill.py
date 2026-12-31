@@ -8,7 +8,7 @@ import math
 import random
 import types
 
-from engine import COST_GUESS_MARGIN, LOOSE_CAP_MARGIN, NEGLIGIBLE_COST, SHORT_RUN_CAP, STATE_SLACK, TRY_SLACK, is_plain_list, long_lists, named, whole
+from engine import COST_GUESS_MARGIN, LOOSE_CAP_MARGIN, NEGLIGIBLE_COST, SHORT_RUN_CAP, STATE_SLACK, TRY_SLACK, difference, is_plain_list, long_lists, named, whole
 from steps import bounds, is_object, maker_shapes, probes
 
 ROW_ORDER = ((1, 0, 0), (0, 1, 0), 0)
@@ -744,7 +744,7 @@ def price(e, phases, all_shapes, probes):
     expensive = {(i, k) for (_, k), (_, i) in top.items()}
     for i, k in sorted(expensive | {(i, k) for m, (x, i, k) in most.items() if x > max(use[job][0][m] for job in expensive) / EQUAL_FILL_SHARE}):
         u, spent = use[i, k]
-        t = min((j for j in range(len(all_shapes)) if (j, k) in use and all(abs(use[j, k][0][q] - u[q]) <= 0.001 * u[q] for q in u)), key=lambda j: use[j, k][1])
+        t = min((j for j in range(len(all_shapes)) if (j, k) in use and all(difference(use[j, k][0][q], u[q]) <= 0.001 for q in u)), key=lambda j: use[j, k][1])
         part = use[t, k][1] / spent
         out[i] = (t, part) if part < 0.5 else (i, 1)
     return out
@@ -986,7 +986,7 @@ def tied(e, ways, climb, money, every=()):
                 out.append((at, w))
     few = []
     for w in sorted((w for _, w in out), key=lambda w: -rank(w.meters)):
-        if all(max(w.cost, f.cost) > DISTINCT_COST_FACTOR * min(w.cost, f.cost) or any(abs(x - f.meters[m]) > 0.1 * max(x, f.meters[m]) for m, x in w.meters.items()) for f in few):
+        if all(max(w.cost, f.cost) > DISTINCT_COST_FACTOR * min(w.cost, f.cost) or any(difference(x, f.meters[m]) > 0.1 for m, x in w.meters.items()) for f in few):
             few.append(w)
     return few[:TIED_WAYS]
 

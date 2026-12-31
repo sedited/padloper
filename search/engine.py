@@ -410,6 +410,10 @@ def whole(a):
     return a if a and not a.get("stopped") else None
 
 
+def difference(a, b):
+    return min(1, abs(a - b) / max(abs(a), abs(b))) if a != b else 0
+
+
 def shared(n):
     return memoryview(mmap.mmap(-1, 8 * n)).cast("d")
 
