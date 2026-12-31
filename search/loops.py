@@ -38,6 +38,8 @@ FIRST_ROUNDS = 5
 FEW_CHOICES, SOME_CHOICES, TAILS_PER_RUN = 5, 9, 6
 # where a part of the cost stays the same, twice as many repeats bring little at first and eight times as many show it, but may be too many
 GROWTH_FACTORS = 8, 2, 0.5
+# every try copies the whole program, and one of very many steps weighs little
+COUNTS_TRIED, STEPS_TRIED = 6, 60
 USUAL_NUMBER, LARGEST_REPEAT, CARRIED_REPEATS = 1000, 1000, 6
 SAME_RATE_SHARE, EQUAL_RATE_SHARE = 0.97, 0.998
 LOOPS_KEPT, DENSE_PROGRAMS = 3, 8
@@ -289,7 +291,7 @@ def alike(a, b):
 
 class Loop:
     def __init__(self, before, tail, key, values, answer):
-        self.key, self.values, self.rows, self.lives, self.id = key, values, None, set(), os.urandom(8)
+        self.key, self.values, self.rows, self.lives, self.id, self.later = key, values, None, set(), os.urandom(8), False
         self.top, self.packed = self.value, pickle.dumps((before, tail), -1)
         self.setup, self.paid, self.turn = answer["setup"], answer["paid"], sum(answer["loop"]["ins"]) / len(answer["loop"]["ins"])
         self.each = max(self.turn, answer.get("spent", 0) / len(answer["loop"]["ins"]))
@@ -994,7 +996,8 @@ class Loops:
             while trail and by * trail[-1].each <= self.most and not self.budget.exhausted():
                 now = trail[-1]
                 steps = now.before + now.tail
-                got = self.tried(now, [*(("count", n) for n in counts(steps)), *(("step", i) for i in range(sum(len(list(nodes(s))) for s in steps)))], by)
+                places = sum(1 for s in steps for _ in nodes(s))
+                got = self.tried(now, [*(("count", n) for n in counts(steps)[:COUNTS_TRIED]), *(("step", i) for i in range(places) if places <= STEPS_TRIED)], by)
                 for y, _ in got:
                     if y.key != x.key and more(y, max(now.value, self.best(y.key)[y.key[2]], apart[y.key].value if y.key in apart else 0)):
                         apart[y.key] = y
@@ -1013,12 +1016,12 @@ class Loops:
                 if z and z.key == y.key and z.value >= SAME_RATE_SHARE * y.value:
                     for rate in range(len(self.rates)):
                         same = z.on(rate)
-                        same.top = same.value
+                        same.top, same.later = same.value, y.each > self.most
                         self.tell("add", same, None)
                     break
 
     def sizes(self, x):
-        sizes = counts(x.before + x.tail)[:6]
+        sizes = counts(x.before + x.tail)[:COUNTS_TRIED]
         base, *found = self.e.aside(lambda t: self.rerun(x, *self.sized(x.before, x.tail, *t)), [(0, 0)] + [(n, new) for n in sizes for new in (n // 2, n * 2)])
         ratio = lambda y: round(y.value / base.value, 2) if y and base else None
         better = sorted((y for y in found if (ratio(y) or 0) > 1.02), key=lambda y: -y.value)
@@ -1425,7 +1428,7 @@ class Loops:
                 self.e.map(self.grow, some)
         queue, seen = [], set()
         for key, found in self.ranked().items():
-            near = sorted(found, key=lambda x: (x.each > self.most, *((0, x.weight) if x.value >= EQUAL_RATE_SHARE * found[0].value else (1, -x.value))))
+            near = sorted(found, key=lambda x: (x.later, *((0, x.weight) if x.value >= EQUAL_RATE_SHARE * found[0].value else (1, -x.value))))
             queue += [(i, key[2], -x.value, x) for i, x in enumerate(near)]
         orders = sorted(queue, key=lambda t: t[:3]), sorted(queue, key=lambda t: (t[0], t[3].setup + t[3].long * t[3].each))
         queue = [x for both in zip(*orders) for *_, x in both if (text := json.dumps([x.before, x.tail, self.listed(x.key)[3:]])) not in seen and not seen.add(text)]

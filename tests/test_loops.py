@@ -544,6 +544,16 @@ class LoopsTest(unittest.TestCase):
             self.assertEqual(loops.enlarged(s, one, way, 0.5), (one, way))
         self.assertEqual(loops.enlarged(s, one, ("step", 0), 8)[0], [{**one[0], "n": 8}])
 
+    def test_a_program_of_very_many_steps_is_not_tried_step_by_step(self):
+        search, x = fresh(Formula(lambda used, turn: 5000))
+        search.most, tried = 1e9, []
+        x = search.like(x, x.before, x.tail, search.run(x.before, [x.tail])[0])
+        many = loops.Loop(x.before, x.tail * 150, x.key, x.values, {"setup": 0, "paid": [0] * 5, "loop": {"ins": [1]}})
+        search.like = lambda *_: many
+        search.tried = lambda y, ways, by: tried.append(len(ways)) or []
+        search.grow(many)
+        self.assertLessEqual(max(tried), loops.COUNTS_TRIED)
+
     def test_a_loop_that_rises_slowly_at_first_grows_too(self):
         _, _, found = self.grown(Formula(lambda used, turn: 100 * len(used) + (len(used) ** 3 if len(used) > 5 else 0)), 2, 1e9)
         self.assertGreater(found[0][1], 10 * found[-1][1])
