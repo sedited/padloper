@@ -1,4 +1,5 @@
 import json
+import subprocess
 import sys
 import tempfile
 import time
@@ -7,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "search"))
+import find as finder
 import rounds
 import take
 
@@ -144,6 +146,25 @@ class SettingTest(unittest.TestCase):
         ]
         self.assertTrue(rounds.something_new(log, "a", "loops"))
         self.assertEqual(rounds.next_job([("b", "wake"), ("b", "search")], [{"component": "a", "kind": "wake", "seconds": 50, "score": 0}, {"component": "a", "kind": "search", "seconds": 50, "score": 5}]), ("b", "wake"))
+
+    def test_finds_of_a_job_that_did_not_end_wait_for_confirmation(self):
+        steps = lambda n: {"steps": [{"c": "Add", "a": {}, "n": n}]}
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "schema.json").write_text(json.dumps({"sent": {"name": "bytes", "speed": 1}, "prices": [], "triggers": {"person": 0}, "component": "c", "meters": [], "calls": [{"name": n, "trigger": ["person"], "args": []} for n in ("Add", "Look")]}))
+            c = rounds.Component("c", Path(d), SimpleNamespace(memory=Path(d) / "m", seed=1, budget=1e10, grow=False))
+            c.memory.worker("v1")
+            c.add([{"what": "find", "target": "call:Look", "cost": 8e8, "program": steps(1)}])
+
+            def stopped(*more, out):
+                finder.in_one_piece(Path(f"{out}.json.part"), json.dumps({"Add": [5e9, steps(7)], "Add+Look": [4e9, steps(6)], "Look": [8e8, steps(1)]}))
+                raise subprocess.TimeoutExpired("find", 1)
+            c.call = stopped
+            job = c.begin("search", 1, Path(d) / "job", 2, 4)
+            job.whole()
+            self.assertTrue(job.failed)
+            self.assertEqual({(x["target"], x["cost"]) for x in c.memory.of("later")}, {("call:Add", 5e9), ("step:Add+Look", 4e9)})
+            self.assertEqual([x["target"] for x in c.memory.of("find")], ["call:Look"])
+            self.assertEqual(len(c.candidate("waiting", 0)), 2)
 
     def test_an_open_loop_keeps_its_line_in_both_lists(self):
         loop = {"what": "open", "who": "person", "call": "Add", "program": {"steps": [{"c": "Add", "a": {}, "n": 1}], "loop": {"from": 0, "to": 0, "rounds": 30}}}

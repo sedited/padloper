@@ -20,7 +20,7 @@ import places
 import replay
 import take
 import transfer
-from engine import CAUSE_COST, CLEARLY_MORE, COST_FIELDS, DEFAULT_BUDGET, ENDED_BY_THE_KERNEL, LARGE_STATE_CALLS, LOST_TO_MEMORY, PART_SEPARATOR, Schema, by_time, caller, instructions, made_by, memory_left, named, same_execution, taken_by_the_kernel, times, warn_of_other_processor
+from engine import CAUSE_COST, CLEARLY_MORE, COST_FIELDS, DEFAULT_BUDGET, ENDED_BY_THE_KERNEL, LARGE_STATE_CALLS, LOST_TO_MEMORY, PART_SEPARATOR, Schema, by_time, caller, instructions, made_by, memory_left, named, same_execution, taken_by_the_kernel, target_name, times, warn_of_other_processor
 from steps import count, finished, names, settings
 
 HERE = Path(__file__).resolve().parent
@@ -272,7 +272,16 @@ class Component:
             return gains, self.add(self.states([line for what, *_, line in gains if what in ("find", "later")]), self.left)
         except Exception as x:
             self.failed = str(x)[:200] or repr(x)
+            self.add(self.left_behind(), self.left)
             return [], []
+
+    def left_behind(self):
+        known, out = transfer.known_costs(self.memory.of("find")), []
+        for file in Path(self.out).parent.glob(f"{Path(self.out).name}*.json.part"):
+            for name, (cost, program) in json.loads(file.read_text()).items():
+                if cost > CLEARLY_MORE * known.get(target_name(name), 0):
+                    out.append({"what": "later", "target": target_name(name), "a": "", "operator": False, "cost": cost, "program": {"steps": program["steps"]}, "from": f"a {self.kind} job that did not end"})
+        return out
 
     def short_of_memory(self):
         log = Path(f"{self.out}.log")

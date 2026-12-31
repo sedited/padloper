@@ -1454,6 +1454,12 @@ def more_expensive(new, old):
             yield r
 
 
+def in_one_piece(path, text):
+    new = Path(f"{path}.new")
+    new.write_text(text)
+    new.replace(path)
+
+
 def find(folder, seed, budget, jobs, log, groups=False, save=lambda best: None, given=(), label=False, leave=(), crossing=PAIRS_SHARE, timed=True, compared=False):
     schema = Schema(json.loads((folder / "schema.json").read_text()))
     if not schema.settings:
@@ -1616,7 +1622,7 @@ def main():
         replay.build_in(folder, a.component, a.src, "--compared")
     start = time.time()
     out = Path(a.out) if a.out else root / f"{a.component}.{a.seed}.json"
-    res = find(folder, a.seed, a.budget, a.jobs, lambda m: print(f"[{time.time() - start:.0f}s] {m}", file=sys.stderr, flush=True), a.groups, lambda best: Path(f"{out}.part").write_text(json.dumps(best)), a.given, a.places, a.leave, a.pairs, not a.untimed, a.compared)
+    res = find(folder, a.seed, a.budget, a.jobs, lambda m: print(f"[{time.time() - start:.0f}s] {m}", file=sys.stderr, flush=True), a.groups, lambda best: in_one_piece(Path(f"{out}.part"), json.dumps(best)), a.given, a.places, a.leave, a.pairs, not a.untimed, a.compared)
     out.write_text(json.dumps(res))
     Path(f"{out}.part").unlink(missing_ok=True)
     known, own = collections.Counter(), Schema(json.loads((folder / "schema.json").read_text())).settings

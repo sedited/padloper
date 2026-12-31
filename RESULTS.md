@@ -103,7 +103,7 @@ For runs of hours. It does several jobs at a time: `search` is an ordinary `find
 single calls, `pairs` tries what one call changes for another in a full state, `waiting` runs what was too expensive when it came up, `loops`
 is a `loops.py` that starts from the finds, `woken` entries and loops of the memory. Every kind is tried once for each component, first the ones that gave most for
 their time in others, then the next job is of the kind with the most gain for its time since it last gained, where one more doubling is hoped for: what brings nothing comes less and less often. If it is
-stopped, only the running jobs are lost: with the same `--log` it goes on. A job that ended with an error is `FAILED`. `--show` prints what it
+stopped, only the running jobs are lost: with the same `--log` it goes on. A job that ended with an error or took more than an hour is `FAILED`; what its search had found by then goes to the memory as `later`, to be confirmed by a job of the kind `waiting`. `--show` prints what it
 found, when, and any `starved phases:` reported by jobs.
 `left out` in the line of a job names what did not enter the memory, or left it: programs of 20,000 characters and more (`too long`, with the
 highest cost among them), which stay only if they cost at least a quarter more than what is known, and only up to 10,000,000 characters for all of a component together;
