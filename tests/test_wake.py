@@ -333,6 +333,10 @@ class WakeTest(unittest.TestCase):
         self.assertGreaterEqual(found["cost"], 50000)
         self.assertEqual([z["c"] for z in found["program"]["steps"]], ["Mark", "Num", "Part", "Num", "Work"])
         self.assertGreaterEqual(woken(covered={"Work"})["cost"], 50000)
+        by_chance = [{"c": c, "a": {}, "n": 1} for c in ("Mark", "Again", "Num", "Part", "Num", "Work", "Plain0")]
+        by_chance[2]["a"] = by_chance[4]["a"] = {"v": 1}
+        by_chance.insert(0, {"c": "Num", "a": {"v": 0}, "n": 1})
+        self.assertGreaterEqual(woken([by_chance], {"Work"})["cost"], 50000)
 
     def test_dag_non_zero_lo_and_multi_id_calls_avoid_self_cycles(self):
         sc = Schema({"component": "dag", "meters": [], "limits": {}, "calls": [
