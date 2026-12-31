@@ -522,6 +522,52 @@ class LoopsTest(unittest.TestCase):
         search, x = fresh(Formula(lambda used, turn: 100 if len(used) < 9 or turn < 2 else 1), 8)
         self.assertEqual(search.sizes(x)[0], [{"size": 8, "half": 2.0, "double": 0.01}])
 
+    def grown(self, formula, n, most):
+        search, x = fresh(formula, n)
+        x = search.like(x, x.before, x.tail, search.run(x.before, [x.tail])[0])
+        search.most = most
+        search.tell("add", x, None)
+        search.grow(x)
+        search.journal.read()
+        return search, x, [(sum(map(count, y.tail)), y.values[0]) for y in search.pool[x.key]]
+
+    def test_a_loop_grows_as_long_as_it_pays_also_from_a_step_that_ran_once(self):
+        _, _, found = self.grown(Formula(lambda used, turn: 100 * min(len(used), 30) ** 2), 1, 1e9)
+        self.assertGreaterEqual(found[0][0], 16)
+        self.assertGreater(found[0][1], 15 * found[-1][1])
+        _, _, found = self.grown(Formula(lambda used, turn: 1000 * len(used)), 1, 1e9)
+        self.assertEqual(len(found), 1)
+
+    def test_a_number_of_repeats_never_falls_to_none(self):
+        s, one = Schema(RAW), [{"c": "Leave", "a": {"p": 1}, "n": 1}]
+        for way in (("count", 1), ("step", 0)):
+            self.assertEqual(loops.enlarged(s, one, way, 0.5), (one, way))
+        self.assertEqual(loops.enlarged(s, one, ("step", 0), 8)[0], [{**one[0], "n": 8}])
+
+    def test_a_loop_that_rises_slowly_at_first_grows_too(self):
+        _, _, found = self.grown(Formula(lambda used, turn: 100 * len(used) + (len(used) ** 3 if len(used) > 5 else 0)), 2, 1e9)
+        self.assertGreater(found[0][1], 10 * found[-1][1])
+
+    def test_a_larger_loop_that_cannot_be_confirmed_stays_open(self):
+        search, x, found = self.grown(Formula(lambda used, turn: 100 * len(used) ** 2), 1, 1e4)
+        self.assertGreater(len(found), 2)
+        fits = next(y for y in search.pool[x.key] if y.each <= 1e4)
+        self.assertGreater(fits.value, x.value)
+        fits.rows = [{"per_byte": v, "per_second": v} for v in fits.values]
+        search.done[search.listed(x.key)] = fits
+        self.assertEqual([r["per_byte"] for r in search.unconfirmed() if r["list"] == "per_byte"], [found[0][1]])
+
+    def test_a_larger_loop_that_falls_under_another_call_counts_there(self):
+        class Other(Formula):
+            def answer(self, steps, *rest):
+                a = super().answer(steps, *rest)
+                n = sum(map(count, steps))
+                return {**a, "loop": {**a["loop"], "calls": {"Give": 1, "Look": 2 if n > 9 else 0}}}
+        search, x = fresh(Other(lambda used, turn: 100 * len(used) ** 2), 8)
+        self.assertEqual(search.sizes(x)[0], [{"size": 8, "half": 0.5, "double": 2.0}])
+        search, x, _ = self.grown(Other(lambda used, turn: 100 * len(used) ** 2), 8, 1e9)
+        self.assertGreater(max(l[0].values[0] for k, l in search.pool.items() if k[1] == "Look"), 1.9 * x.values[0])
+
     def test_loops_are_written_before_they_are_confirmed(self):
         with tempfile.TemporaryDirectory() as d:
             out = Path(d) / "out.json"

@@ -59,10 +59,13 @@ saved loop (`from a saved loop or program`) and one from this run are both good.
 - `N after CALL` says what is left of the load after this call: it stays there, or so much has to be sent to bring it back. Behind it is
   the mean with such a call in between.
 - `mean of N rounds with the setup, not at its end`: the loop may use up what its setup built. How long it goes on is not known.
-- `size N doubled x0.7`: with this number doubled the value is 0.7 times as high.
+- `size N doubled x0.7`: with this number doubled the value is 0.7 times as high, whatever call costs most then.
+- Before loops are confirmed (`grow`), the best ones found so far and those of the memory are made larger with short runs, one number of repeats at a
+  time, also of steps that ran once, as long as each step gains more than a tenth. What is confirmed is the largest one that the time for it allows;
+  a larger one still is handed on as open. If another call costs most in it, it counts for that call.
 - An open loop of a memory that could not be judged, because time, money or memory ran out, is handed on as open.
 - `found but not confirmed in time`: these are no results. A further run with the same `--out`, or more `--seconds`, begins with them.
-- The `phases:` line lists time (`s` for wall seconds on outer phases `wake`, `mix`, `groups`, `search`, `prove`, `restart`, `polish`, `shake`, `measure`; `ps` for process seconds on search work slots `saved`, `unfold`, `known`, `carry`, `judge`, `cycles`, `wind`, `late`, `comb`, `climb`), instructions and runs, with `STARVED:` if an entered phase got no runs because time ran out or requests were rejected.
+- The `phases:` line lists time (`s` for wall seconds on outer phases `wake`, `mix`, `groups`, `search`, `grow`, `prove`, `restart`, `polish`, `shake`, `measure`; `ps` for process seconds on search work slots `saved`, `unfold`, `known`, `carry`, `judge`, `cycles`, `wind`, `late`, `comb`, `climb`), instructions and runs, with `STARVED:` if an entered phase got no runs because time ran out or requests were rejected.
 
 One run is a start. The best loops come from giving results to further runs, also with other seeds.
 With `--budget INSTRUCTIONS` a run ends its phases by what all processes have spent, so that it finds about the same on a busy machine, and `--seconds` is only the most time that it may take. The seconds in its log are then what this work takes at an ordinary speed.
