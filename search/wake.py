@@ -275,11 +275,13 @@ class Waker:
                     part = []
                 else:
                     part.append(s)
-        tries = list({text([c, g]): (c, g) for f in cand.values() for c in dormant if (at := next((i for i, z in enumerate(f) if z["c"] == c), None)) is not None for g in ([*f[:at], {**f[at], "n": 1}], f)}.values())
         out = collections.defaultdict(list)
-        for (c, f), (cost, ran) in zip(tries, self.eval_forms([f for _, f in tries], calls=[c for c, _ in tries])):
-            if ran:
-                out[c].append((cost, f))
+        for whole in (False, True):
+            tries = list({text([c, g]): (c, g) for f in cand.values() for c in dormant if c not in out and (at := next((i for i, z in enumerate(f) if z["c"] == c), None)) is not None for g in [f if whole else [*f[:at], {**f[at], "n": 1}]]}.values())
+            tries.sort(key=lambda t: sum(z.get("n", 1) for z in t[1]))
+            for (c, f), (cost, ran) in zip(tries, self.eval_forms([f for _, f in tries], calls=[c for c, _ in tries])):
+                if ran:
+                    out[c].append((cost, f))
         return {c: [f for _, f in sorted(l, key=lambda t: (-t[0], self._raised_count(t[1]), len(t[1])))[:STARTING_FORMS]] for c, l in out.items()}
 
     def shorter(self, form, call, each=1):
@@ -367,13 +369,12 @@ class Waker:
         return sorted(forms, key=lambda t: (t[1], -t[0]))
 
     def _state(self, call, forms, given=(), each=1):
-        own = [self.shorter(f, call, each) or f for f in given]
-        ranks = {text(f): (i, f) for i, f in reversed([*((0, f) for f in own), *((i, one_by_one(f)) for i, f in forms)])}
+        ranks = {text(f): (i, f) for i, f in reversed([(i, one_by_one(f)) for i, f in forms])}
         forms = [f for _, f in ranks.values()]
         rows = self.judged(forms, call, each)
-        got = [(cost, total, f) for f, (cost, total, ran) in zip(forms, rows) if ran and f not in own]
+        got = [(cost, total, f) for f, (cost, total, ran) in zip(forms, rows) if ran]
         done = [f for _, f in self.working(sorted(got, key=lambda t: -t[0]))]
-        return {"call": call, "least": min((cost for cost, *_ in got), default=0), "open": self._order((0 if ran else -1, i, f) for (i, f), (*_, ran) in zip(ranks.values(), rows)), "seen": {text(f) for f in forms}, "tries": 0, "most": max((cost for cost, *_ in got), default=0), "best": own or None, "found": done[:1]}
+        return {"call": call, "least": min((cost for cost, *_ in got), default=0), "open": self._order((0 if ran else -1, i, f) for (i, f), (*_, ran) in zip(ranks.values(), rows)), "seen": {text(f) for f in forms}, "tries": 0, "most": max((cost for cost, *_ in got), default=0), "best": list(given) or None, "found": done[:1]}
 
     def _expand(self, x, each=1):
         call, least, seen, fresh = x["call"], x["least"], x["seen"], not x["least"]
@@ -426,7 +427,8 @@ class Waker:
             return []
         self.unreached = set(dormant) if self.finish_names and self.reached & probed_awake else set()
         self.eval_forms([[z] for z in self.single if self.finish_names and z["c"] in already])
-        seeded = self._seed_forms(programs, dormant)
+        with self._share(1 + len(dormant)):
+            seeded = self._seed_forms(programs, dormant)
         starters = self._starters(dormant, awake_calls, known_covered)
         still_asleep = [c for c in dormant if c not in starters]
         rel_seeds = {c: self._relevant_seeds(c, awake_calls, known_covered) for c in still_asleep}
@@ -434,12 +436,14 @@ class Waker:
         ends = {c: default_step(self.s, c, filled=True) for c in dormant}
         pairs = {c: [*rel_seeds.get(c, ()), *([default_step(self.s, n, filled=True), ends[c]] for n in self.calls if n != c)] for c in dormant}
         repeated = {c: [[{**x, "n": n}, ends[c]] for n in range(2, STARTING_REPEATS + 1) for x in in_turns(self.prefixes, lambda x: x["c"]) if x["c"] != c] for c in still_asleep}
+        working = set()
         with self._share(1 + 1 / len(dormant)):
             states, solved = self.e.map(lambda c: self._state(c, [(i, f) for some in (starters.get(c, ()), pairs[c], repeated.get(c, ())) for i, f in enumerate(some)], seeded.get(c, ()), self.e.jobs), dormant), set()
             while states:
                 for x in states:
                     if x["found"]:
                         solved.add(x["call"])
+                        working.add(x["call"])
                         woken_forms[x["call"]] = [*x["found"], *(x["best"] or ())]
                         self.e.log(f"waking: {x['call']} does the most of the work of a program after {x['tries']:,} tries, spent {self.e.spent:.3g}")
                     elif x["best"] and not woken_forms[x["call"]]:
@@ -460,7 +464,7 @@ class Waker:
                 if ran and len(woken_forms[c]) < STARTING_FORMS:
                     woken_forms[c].append(f)
         results = []
-        for c in dormant:
+        for c in sorted(dormant, key=lambda c: c not in working):
             if not woken_forms[c]:
                 continue
             kept = []
