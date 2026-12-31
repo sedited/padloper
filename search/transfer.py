@@ -19,7 +19,7 @@ CARRY_SHARE, CARRY_ALONE_SHARE, CARRIED_STATE_SHARE, CARRIED_STATES_KEPT = 0.1, 
 CARRIED_COST_FACTOR, LEAST_COMPARED_COST = 1.5, 1e7
 CARRIED_COPY_DIVISOR, LEVEL_LOSS_FACTOR = 32, 4
 TOP_NUMBER_SHARE, LEAST_LEVEL_SHARE = 0.9, 0.1
-LARGER_VALUES, LARGER_SHARE, CHANGED_SHARE = 8, 0.1, 0.15
+LARGER_VALUES, LARGER_SHARE, CHANGED_SHARE = 8, 0.1, 0.1
 MAKING_PROGRAMS, MAKING_ROUNDS, DENSEST_VALUES, SMALL_USE_COST, LARGE_USE_SHARES = 10, 2, 3, 1e9, (1, 0.9, 0.5, 0.2)
 SAME_SUM_SHARE = 0.9
 VALUE_STEP_FACTOR = 4
@@ -476,6 +476,11 @@ def carry_into_finds(e, groups, finds, share=CARRY_SHARE, behind=frozenset()):
         e.log(f"{len(groups[group])} values that work in {', '.join(sorted(group)) or 'no call alone'}: {did} programs, " + (f"{could - did} more were left out for lack of money" if did < could else f"the other {len(programs) - could} cost too much with them"))
 
 
+def times_as_large(part, less, growth, cost):
+    square = min(1, max(0, (part - less) / (part - part * part)))
+    return min(cost ** (1 / growth), ((1 - square) ** 2 + 4 * square * cost) ** 0.5 / (2 * square) - (1 - square) / (2 * square) if square > 1e-9 else cost)
+
+
 def one_changed(schema, steps, levels=()):
     for i, z in enumerate(steps):
         deep = (*levels, z.get("n", 1))
@@ -568,6 +573,11 @@ def carry_values(e, files, share=CARRY_SHARE, own=()):
         room = min(((of - floor) / (top - floor) for floor, of, top in growing(row).values()), default=math.inf)
         return room, max(1, math.log(t["ins"] / less["ins"], size / (size // 2))) if less.get("ins") and size > 1 else 1
 
+    def reach(row, money):
+        size, t, less, (room, growth) = row[2], row[3], smaller(row), rise(row)
+        part = size // 2 / size
+        return min(times_as_large(part, less["ins"] / t["ins"] if less.get("ins") else part, growth, max(1, money / t["spent"])), room)
+
     def promise(row):
         (call, arg), size, (room, growth) = row[1], row[2], rise(row)
         a = next(a for a in e.schema.calls[call]["args"] if a["name"] == arg)
@@ -584,8 +594,7 @@ def carry_values(e, files, share=CARRY_SHARE, own=()):
     def larger(rows, each):
         def one(row):
             _, way, size, t, put = row
-            room, growth = rise(row)
-            n = int(size * min(max(1, each / t["spent"] / 1.5) ** (1 / growth), room))
+            n = int(size * reach(row, each / 1.5))
             if n < 2 * size:
                 return row, None
             now, less = at_size(put, way, n, 4 * each)
@@ -661,11 +670,11 @@ def carry_values(e, files, share=CARRY_SHARE, own=()):
             if cap <= 2 * t["spent"]:
                 continue
             room, growth = rise(rows[i])
-            reach = min((cap / t["spent"]) ** (1 / growth), room)
-            likely = t["ins"] * reach ** growth > max(best.get(target_name(call + PART_SEPARATOR + t["part"]), 0), best.get("call:" + t["part"], 0))
+            far = reach(rows[i], cap)
+            likely = t["ins"] * far ** growth > max(best.get(target_name(call + PART_SEPARATOR + t["part"]), 0), best.get("call:" + t["part"], 0))
             for share in LARGE_USE_SHARES if room > 1 and likely else ():
-                large, z = next((n, z) for other, n, z in uses(e.schema, put["c"], size * share * reach) if other == way)
-                now = use(put, [z], cap)[0]
+                large, z = next((n, z) for other, n, z in uses(e.schema, put["c"], size * share * far) if other == way)
+                now = use(put, [z], CARRIED_COST_FACTOR * cap)[0]
                 if now.get("ins", 0) > t["ins"]:
                     most = now["ins"]
                     grown.append((i, large, now))

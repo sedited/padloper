@@ -273,6 +273,14 @@ class TransferTest(unittest.TestCase):
         self.assertGreater(cost, 1.1e12)
         self.assertIn("plain", name)
 
+    def test_a_large_use_is_sized_by_how_the_cost_grows(self):
+        cost = lambda n: 7e7 * n + 3e4 * n * n
+        n, much = 1400, 2e12
+        far = transfer.times_as_large(0.5, cost(n / 2) / cost(n), math.log(cost(n) / cost(n / 2), 2), much / cost(n))
+        self.assertAlmostEqual(cost(n * far) / much, 1, 6)
+        self.assertAlmostEqual(transfer.times_as_large(0.5, 0.5, 1, 30), 30)
+        self.assertAlmostEqual(transfer.times_as_large(0.5, 0.125, 3, 64), 4)
+
     def test_only_an_object_of_a_step_that_runs_again_can_be_another_each_time(self):
         s = schema("maker", [("make", "person", [THING])])
         z = {"c": "make", "a": {"thing": 5}}
