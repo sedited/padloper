@@ -34,7 +34,7 @@ KEY_PREFIX_LENGTH, CARRIED_STATES_PER_JOB, MEMORIES_READ, CARRY_SOURCE = 12, 8, 
 ONE_AT_A_TIME = "forms", "wake", "carry", "waiting", "loops", "compared", "groups"
 GUESSED_GB_PER_PROCESS, MEMORY_MARGIN, FREE_MEMORY_SHARE, WATCH_EVERY_S = 0.5, 1.2, 0.9, 3
 JOB_KINDS = "forms", "search", "wake", "carry", "pairs", "waiting", "loops", "compared", "groups", "without"
-# with 33 calls asleep the last one that got to work took 6.7e11 of 1e13
+# with 33 calls asleep, the last one that got to work did so after 1.5e12 of 1e13
 WAKE_BUDGET_SHARE = 0.2
 DRAWN_AT_RANDOM = "search", "without"
 RESTING_TIME_SHARE, USUAL_PATIENCE_S = 0.5, 300
