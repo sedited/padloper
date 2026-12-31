@@ -882,11 +882,12 @@ class Engine:
             into[call] = self.kept([*l, new])
 
     def child(self, f, n, to, at):
-        good, slot = False, self.slots[at]
+        good, slot, before = False, self.slots[at], self.not_run
         ctypes.CDLL(None).prctl(PR_SET_PDEATHSIG, signal.SIGKILL)
         try:
             self.jobs, self.workers, self.slots = max(1, self.jobs // n), dict(slot), []
-            raw = pickle.dumps(f(), -1)
+            out = f()
+            raw = pickle.dumps((out, self.not_run - before), -1)
             with open(to, "wb") as pipe:
                 pipe.write(raw)
             good = True
@@ -917,7 +918,9 @@ class Engine:
             if not raw:
                 raise RuntimeError("a process of the search ended early" + f": {LOST_TO_MEMORY}" * (os.waitpid(pid, 0)[1] == signal.SIGKILL))
             gc.disable()
-            out.append(pickle.loads(raw))
+            one, not_run = pickle.loads(raw)
+            out.append(one)
+            self.not_run += not_run
             gc.enable()
         for pid, _ in parts:
             os.waitpid(pid, 0)

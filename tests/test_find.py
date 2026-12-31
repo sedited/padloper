@@ -474,6 +474,26 @@ class FindTest(unittest.TestCase):
         self.assertEqual(measure.loaded([{**both, "running": 40, "cpus": 96}, None]), [])
         self.assertIn("200 to 200 processes", measure.loaded([{**both, "running": 200, "cpus": 96}, None])[0])
 
+    def test_a_run_that_a_process_could_not_do_is_known_to_the_one_that_started_it(self):
+        class Few(Engine):
+            def __init__(self):
+                self.jobs, self.slots, self.workers, self.journal, self.keeper = 4, [], {}, Journal(), Keeper()
+
+            def start(self, exe):
+                return subprocess.Popen(["cat"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+
+        e = Few()
+
+        def one(i):
+            e.not_run += i
+
+        try:
+            e.not_run = 5
+            self.assertEqual(e.map(lambda i: (e.map(one, (i, i)), e.not_run)[1], (0, 1), 2), [5, 7])
+            self.assertEqual(e.not_run, 7)
+        finally:
+            e.close()
+
     def test_the_work_of_an_adapter_ends_with_the_limit(self):
         folder = ROOT / "example" / "out" / "idle"
         built = subprocess.run([ROOT / "build.sh", "idle", "", folder], cwd=ROOT / "example", capture_output=True, text=True)
