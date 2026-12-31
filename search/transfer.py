@@ -552,6 +552,7 @@ def carry_values(e, files, share=CARRY_SHARE, own=()):
     rows = e.map(judge, first.values())
     known = {way for l in rows for _, way, *_ in l}
     rows += e.map(lambda value: judge(value, known), [x for x in some if x not in first.values()])
+    tried = [x for l in rows for x in l]
     for l in rows:
         for call in {way[0] for _, way, *_ in l}:
             judged[call].append(max((x for x in l if x[1][0] == call), key=lambda x: x[0]))
@@ -701,9 +702,11 @@ def carry_values(e, files, share=CARRY_SHARE, own=()):
     if len(groups) > 1 and (alone := groups.pop(frozenset(), None)):
         e.log(f"{len(alone)} values that no call takes alone are left out of the known programs")
     costs = collections.defaultdict(list)
-    halved([row for rows in judged.values() for row in rows])
-    for row in (row for rows in judged.values() for row in rows):
+    grown = [row for rows in judged.values() for row in rows]
+    halved(grown)
+    have = {(json.dumps(row[4]), row[1]) for row in grown}
+    for row in [*grown, *(row for row in tried if (json.dumps(row[4]), row[1]) not in have)]:
         _, (call, arg), size, t, put = row
-        room, growth = rise(row)
-        costs[json.dumps(put)].append((call, arg, lambda n, ins=t["ins"], size=size, room=room, growth=growth: ins * math.exp(min(99, growth * math.log(min(n / size, room)))) if n else 0))
+        room, growth = rise(row) if row in grown else (math.inf, 1)
+        costs[json.dumps(put)].append((call, arg, lambda n, ins=t["ins"], size=size, room=room, growth=growth: ins * math.exp(min(99, growth * math.log(max(1e-9, min(n / size, room))))) if n > 0 else 0))
     carry_into_finds(e, groups, own, max(start + paid + money - e.spent, DENSE_SHARE * money) / e.budget, behind, costs)
