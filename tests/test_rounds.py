@@ -65,6 +65,26 @@ class MemoryTest(unittest.TestCase):
         self.assertEqual(len(self.m.add([find(8.1e8)])), 1)
         self.assertNotIn("old", self.m.of("find")[0])
 
+    def test_a_memory_is_read_again_only_when_its_file_has_changed(self):
+        self.m.add([find(4e8)])
+        reads, read = [], self.m.read
+        with mock.patch.object(self.m, "read", lambda: reads.append(1) or read()):
+            self.assertEqual(self.m.lines(), self.m.lines())
+            self.assertEqual(len(reads), 1)
+            take.Memory(self.m.path.parent, self.m.component).add([find(5e8, "call:Small")])
+            self.assertEqual({d["cost"] for d in self.m.of("find")}, {4e8, 5e8})
+            self.assertEqual(len(reads), 2)
+        self.m.path.unlink()
+        self.assertEqual(self.m.lines(), [])
+
+    def test_lines_that_a_caller_alters_stay_as_they_are_for_others(self):
+        self.m.add([find(4e8)])
+        lines = self.m.lines()
+        lines[0]["cost"] = 1
+        lines[0]["old"] = True
+        lines.append({"what": "find"})
+        self.assertEqual([(d["cost"], "old" in d) for d in self.m.lines()], [(4e8, False)])
+
     def test_the_gain_of_a_job(self):
         self.assertEqual(take.doublings(self.m.add([find(4e8), find(2e6, "call:Small"), find(9e9, what="later")])), 3)
         self.assertEqual(take.doublings(self.m.add([find(8e8)])), 1)

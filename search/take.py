@@ -255,10 +255,23 @@ def only_causes(lines):
 
 
 class Memory:
+    kept = None, ()
+
     def __init__(self, folder, component):
         self.component, self.path = component, Path(folder) / f"{component}.jsonl"
 
     def lines(self):
+        if not self.path.exists():
+            return []
+        file = self.path.stat()
+        now = file.st_ino, file.st_mtime_ns, file.st_size
+        seen, lines = self.kept
+        if seen != now:
+            lines = self.read()
+            self.kept = now, lines
+        return [{**d} for d in lines]
+
+    def read(self):
         return [json.loads(line) for line in self.path.read_text().splitlines()] if self.path.exists() else []
 
     def of(self, what):
@@ -275,7 +288,7 @@ class Memory:
         lock = os.open(self.path.parent, os.O_RDONLY)
         try:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            lines = self.lines()
+            lines = self.read()
             out = f(lines)
             new = self.path.with_suffix(".new")
             new.write_text("".join(json.dumps(d, separators=(",", ":")) + "\n" for d in lines))

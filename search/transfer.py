@@ -64,6 +64,7 @@ def meant(call, outer):
     return min(found)[-1] if found else None
 
 
+@functools.cache
 def pairs(inner, outer):
     return {n: m for n, c in inner.calls.items() if not c.get("auto") and n not in inner.outside and (m := meant(c, outer))}
 

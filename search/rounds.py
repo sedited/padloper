@@ -52,7 +52,7 @@ class Component:
     def __init__(self, name, folder, a):
         self.name, self.folder, self.a = name, Path(folder), a
         self.memory = take.Memory(a.memory, name)
-        self.schema = Schema(json.loads((self.folder / "schema.json").read_text()))
+        self.schema = schema_in(self.folder)
         self.calls = set(self.schema.calls)
         self.key = (self.folder / "key").read_text() if (self.folder / "key").exists() else ""
 
@@ -148,7 +148,7 @@ class Component:
 
     @functools.cached_property
     def givers(self):
-        schemas = {path.parent.name: Schema(json.loads(path.read_text())) for path in self.folder.parent.glob("*/schema.json")}
+        schemas = {path.parent.name: schema_in(path.parent) for path in self.folder.parent.glob("*/schema.json")}
         return {name for name, schema in schemas.items() if name != self.name and (name in transfer.makers(self.schema) or transfer.shares_objects(schema, self.schema))}
 
     def of_others(self, own):
@@ -161,7 +161,7 @@ class Component:
             if name in makers:
                 values[name] = [d for d in lines if d["what"] in ("find", "loop", "open", "woken")]
                 given[name] = [d for d in values[name] if d["n"] not in old]
-            elif transfer.shares_objects(inner := Schema(json.loads((folder / "schema.json").read_text())), self.schema):
+            elif transfer.shares_objects(inner := schema_in(folder), self.schema):
                 turns.append([(name, l) for l in transfer.most_promising(groups, inner, self.schema, own) if any(d["n"] not in old for d in l)])
         for name, l in [x for turn in itertools.zip_longest(*turns) for x in turn if x][:CARRIED_STATES_PER_JOB]:
             given.setdefault(name, []).extend(l)
@@ -324,6 +324,16 @@ class Component:
             return {"what": "state", "program": {"steps": steps}, "meters": a["meters"], "spent": a["setup"], "light": {name: cost for name, cost in light.items() if cost >= least}}
         with ThreadPoolExecutor(max(1, self.jobs // 4)) as pool:
             return [d for d in pool.map(one, [s for t, s in heads.items() if t not in known]) if d]
+
+
+def schema_in(folder):
+    path = folder / "schema.json"
+    return schema_at(path, path.stat().st_mtime_ns)
+
+
+@functools.lru_cache(MEMORIES_READ)
+def schema_at(path, _):
+    return Schema(json.loads(path.read_text()))
 
 
 @functools.lru_cache(MEMORIES_READ)
