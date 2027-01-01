@@ -434,13 +434,13 @@ class Loops:
         left = self._left(share)
         return self.budget.phase(name, seconds=left, ins=self.width * PROCESS_SPEED * left if self.balanced and self.by_money else None)
 
-    def run(self, before, tails, rounds=FIRST_ROUNDS, cap=None, life=None):
+    def run(self, before, tails, rounds=FIRST_ROUNDS, cap=None, life=None, odd=False):
         cap = int(cap or self.cap)
         tries = [{**fair([], t, rounds, "none", life), "max_ins": cap} for t in tails]
         a = self.e.ask({**(fair([], before, 1) if before else {"steps": []}), "digest": "none", "tries": tries}, cap)
         got = a.get("tries", []) if a else []
         paid = [sum(v) for v in loop_columns(a["loop"])[1:]] if got and before else [0] * (2 + len(self.s.prices))
-        return [{**x, "setup": a["setup"], "paid": paid} if x.get("ok") and not x.get("stopped") else None for x in got] or [None] * len(tails)
+        return [{**x, "setup": a["setup"], "paid": paid} if x.get("ok") and (not x.get("stopped") or odd and x.get("odd")) else None for x in got] or [None] * len(tails)
 
     def room(self, x):
         price = x.setup + FIRST_ROUNDS * x.each
@@ -520,26 +520,28 @@ class Loops:
         made = lambda steps: [json.dumps(l) for s in steps for l in wrapped_leaves(s) if names(l) & self.s.outside] if whole_front else None
         whole = now = most = cost(before, [one])
         front = made(before)
+        plain = cost(self.inside(before), [one]) if whole_front else 0
+        plain *= CLEARLY_MORE * plain < whole
 
         def good(b, t):
-            nonlocal now, most, front
+            nonlocal now, most, plain, front
             new, own = cost(b, t), made(b)
-            if new < share * whole or own != front and CLEARLY_MORE * new < most:
+            if new < share * whole or own != front and (CLEARLY_MORE * new < most or new <= CLEARLY_MORE * plain):
                 return False
-            most = most * new / max(1, now) if own == front else most
+            most, plain = (v * new / max(1, now) if own == front else v for v in (most, plain))
             now, front = new, own
             return True
         before, (one,) = self.walked((before, [one]), self.less, good)
-        if whole_front and (not outside(self.s, before) or self.as_expensive(self.inside(before), before, one, cap)):
+        if whole_front and (not outside(self.s, before) or self.as_expensive(self.inside(before), before, one, cap, most)):
             return None
         return before, one, steps[expensive_call["max_step"]]
 
-    def as_expensive(self, less, before, one, cap):
+    def as_expensive(self, less, before, one, cap, most=0):
         ways = [self.e.ask({"steps": [*steps, one], "digest": "none"}, cap) for steps in (less, before)]
         if not all(ways) or any(a.get("stopped") for a in ways):
             return False
         new, old = (a["steps"][-1] for a in ways)
-        return bool(new.get("refused")) == bool(old.get("refused")) and CLEARLY_MORE * new["ins"] >= old["ins"]
+        return bool(new.get("refused")) == bool(old.get("refused")) and CLEARLY_MORE * new["ins"] >= max(old["ins"], most)
 
     def seeds(self, front, one, whole):
         before = front
@@ -1252,8 +1254,8 @@ class Loops:
 
     def plainly(self, x):
         before = self.inside(x.before)
-        runs = [self.run(before, [x.tail], x.many(LOOP_ROUNDS), cap=STEADY_RUN_CAP_FACTOR * self.room(x), life=pace)[0] for pace in PASS_S]
-        ways = [y for a in runs if (y := self.like(x, before, x.tail, a))]
+        runs = [self.run(before, [x.tail], x.many(LOOP_ROUNDS), cap=STEADY_RUN_CAP_FACTOR * self.room(x), life=pace, odd=True)[0] for pace in PASS_S]
+        ways = [y for a in runs if a and not a.get("odd") and (y := self.like(x, before, x.tail, a))]
         for y in ways[:1]:
             y.values = tuple(map(max, zip(*(z.values for z in ways))))
         return ways[0] if ways else None, not all(runs)
@@ -1389,7 +1391,9 @@ class Loops:
         if not self.out or time.time() < self.sums["written"] + pause:
             return
         self.sums["written"] = time.time()
-        rough = [{**self.rough(k, l[0]), "unconfirmed": True} for k, l in self.ranked().items() if k not in self.done] + self.open
+        ranked = self.ranked()
+        told = self.told({k: l[0].value for k, l in ranked.items()})
+        rough = [{**self.rough(k, l[0]), "unconfirmed": True} for k, l in ranked.items() if k not in self.done and k in told] + self.open
         part = Path(f"{self.out}.{os.getpid()}.part")
         part.write_text(json.dumps([{**row, "component": self.s.raw["component"], "seed": self.seed, **({"on": self.on} if self.on else {})} for row in self.results() + rough]))
         part.replace(self.out)
@@ -1397,10 +1401,19 @@ class Loops:
     def rough(self, key, x):
         return {"list": self.rates[key[2]], "who": key[0], "call": key[1], **dict(zip(self.rates, x.values)), "rounds": LOOP_ROUNDS, **self.source(x), "program": looped(x.before, x.tail, LOOP_ROUNDS)}
 
+    def told(self, found):
+        best = collections.Counter()
+        for key, value in found.items():
+            best[key[:3]] = max(best[key[:3]], value * (not reached(key)))
+        return {key for key, value in found.items() if not reached(key) or value > CLEARLY_MORE * best[key[:3]]}
+
     def unconfirmed(self):
         self.journal.read()
-        out = []
-        for k, l in self.ranked().items():
+        out, ranked = [], self.ranked()
+        told = self.told({**{k: l[0].value for k, l in ranked.items()}, **{k: max(x.rows[k[2]][self.rates[k[2]]], ranked[k][0].value if k in ranked else 0) for k, x in self.done.items()}})
+        for k, l in ranked.items():
+            if k not in told:
+                continue
             have = self.done[k].rows[k[2]][self.rates[k[2]]] if k in self.done else 0
             x = next((x for x in l if x.id not in self.failed), None)
             if x and x.values[0] >= LEAST_RATE and x.value > CLEARLY_MORE * have:
@@ -1409,6 +1422,8 @@ class Loops:
 
     def results(self):
         rows = {key: x.rows[key[2]] for key, x in self.done.items()}
+        told = self.told({key: row[self.rates[key[2]]] for key, row in rows.items()})
+        rows = {key: row for key, row in rows.items() if key in told}
         often = lambda key: max((row[self.rates[key[2]]] for k, row in rows.items() if reached(k) == reached(key) and (k[0] in self.often or is_refused(key[0]) and k[0] == key[0].removesuffix(REFUSED)) and k[1:3] == key[1:3]), default=0)
         late = lambda row: any(row[p["name"]] > 0 for p in self.s.prices if p.get("assumed"))
         return [row for i, name in enumerate(self.rates) for key, row in sorted(rows.items(), key=lambda t: (reached(t[0]), is_refused(t[0][0]), not i and late(t[1]), -t[1][name])) if key[2] == i and (key[0] in self.often or row[name] > often(key))]

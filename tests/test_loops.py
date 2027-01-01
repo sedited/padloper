@@ -1544,6 +1544,51 @@ class LoopsTest(unittest.TestCase):
             self.assertFalse([r for r in [*rows, *search.open] if "settings" in r and r["call"] in ("Chat", "Sort")])
             self.assertTrue({"Chat", "Sort"} <= {r["call"] for r in rows})
 
+    def test_a_loop_that_cannot_run_without_such_a_call_needs_it(self):
+        class Odd(Desk):
+            def ask(self, program, cap, limit=1, exe="worker"):
+                a = super().ask(program, cap, limit, exe)
+                for p, b in zip((program, *program.get("tries", ())), (a, *a.get("tries", ()))) if a else ():
+                    whole = [*(program["steps"] if p is not program else ()), *p["steps"]]
+                    if "Ask" in str(whole) and "Open" not in str(whole):
+                        b.update(stopped=True, odd=1)
+                return a
+        one = lambda c, **a: {"c": c, "a": a, "n": 1}
+        desk = Odd()
+        desk.log = lambda line: None
+        known = {"what": "open", "list": "per_byte", "who": "person", "call": "Ask", "cost": 5000, "per_byte": 5000, "per_second": 1, "settings": ["Open"], "program": loops.looped([one("Open", v=3)], [one("Ask", v=0)], 30)}
+        search, rows = self.searched(desk, [], 20, saved=([], [known["program"]]), waiting=[known], ahead=[known["program"]])
+        self.assertIn(("Ask", 5000, 1), {(r["call"], r["per_byte"], r["setup_settings"]) for r in rows if "settings" in r})
+        self.assertFalse([r for r in search.open if r["call"] == "Ask"])
+
+    def test_two_such_calls_that_matter_only_together_both_stay(self):
+        class Two(Desk):
+            def call(self, held, name, a):
+                cost = super().call(held, name, a)
+                return (round(10000 * self.gain ** ((("Open", 0) in held) + (("Tune", 0) in held))), 10) if name == "Ask" else cost
+        one = lambda c, **a: {"c": c, "a": a, "n": 1}
+        for gain, kept in ((1.08, ["Open", "Tune"]), (1.04, None)):
+            desk = Two()
+            desk.gain = gain
+            program = [one("Open", v=3), one("Count"), one("Tune", v=100), one("Ask", v=0)], "Ask"
+            x = loops.Loops(desk, 4e6, 99, timed=False).lighter(program, 0.1, True)
+            self.assertEqual([z["c"] for z in x[0]] if x else None, kept)
+            _, rows = self.searched(desk, [program], 20)
+            self.assertEqual({(tuple(r["settings"]), r["per_byte"]) for r in rows if "settings" in r and (r["list"], r["call"]) == ("per_byte", "Ask")}, {(tuple(kept), 1166.4)} if kept else set())
+
+    def test_a_loop_behind_such_a_call_is_told_only_if_no_ordinary_one_is_as_good(self):
+        search = loops.Loops(Desk(), 4e6, 99, timed=False)
+        row = lambda call, value, **more: {"who": "person", "call": call, "per_byte": value, "per_second": value, "visits": 0, **more}
+        rows = [row("Ask", 100), row("Ask", 105, settings=["Open"]), row("Sort", 100), row("Sort", 120, settings=["Open"]), row("Chat", 9, settings=["Open"])]
+        search.done = {("person", r["call"], i, *[engine.OUTSIDE] * ("settings" in r)): SimpleNamespace(rows=[r, r]) for r in rows for i in (0, 1)}
+        self.assertEqual(search.results(), 2 * [rows[0], rows[2], rows[3], rows[4]])
+        one = lambda c, **a: {"c": c, "a": a, "n": 1}
+        search = loops.Loops(Desk(), 4e6, 99, timed=False)
+        for origin, (call, value, front) in enumerate((("Ask", 100, ()), ("Ask", 105, [engine.OUTSIDE]), ("Sort", 100, ()), ("Sort", 120, [engine.OUTSIDE]))):
+            x = loops.Loop([one("Open", v=3)] * bool(front), [one(call)], ("person", call, 0, (origin, 0), *front), (value, value), {"setup": 0, "paid": [0] * 5, "loop": {"ins": [1]}})
+            search.pool[x.key] = [x]
+        self.assertEqual([(r["call"], r["per_byte"]) for r in search.unconfirmed()], [("Sort", 120), ("Ask", 100), ("Sort", 100)])
+
     def test_a_loop_that_starts_again_is_looked_at_anew(self):
         one = lambda c, **a: {"c": c, "a": a, "n": 1}
         front = [one("Open", v=3)]

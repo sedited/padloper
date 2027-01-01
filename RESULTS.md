@@ -54,8 +54,8 @@ There are two lists, one by work for each unit sent, one by work in a second. Fo
 saved loop (`from a saved loop or program`) and one from this run are both good.
 - `after calls that nobody outside can bring about`: two more lists, shown only if they have a loop. What stands in front of these loops has calls that only the operator
   can make, or settings (`after 1 Open`, `with the setting Size`), and without them the loop would cost at least a tenth less. They are never part of a round, and the search does not make
-  more of them than the program that it began with. If a loop is refused without them, they stay, whatever it costs. `setup` says how many there are: one is usual, thousands are not. Such loops compete only with each other, here and in
-  the memory (`settings`, `setup_settings`).
+  more of them than the program that it began with. If a loop is refused without them, they stay, whatever it costs. `setup` says how many there are: one is usual, thousands are not. Such loops never push an ordinary one aside, here or in
+  the memory (`settings`, `setup_settings`), and one is listed only if it is more than a tenth above the best ordinary loop of the same call and trigger.
 - First comes who can keep the loop going: a trigger of the schema, or the word of a price if the rounds pay it. With `, refused` behind it the component
   refuses rounds of the loop: it costs so much only as long as somebody hands in what is refused. Such loops come last, and only if they are
   better than the best of the same call that is not refused.
