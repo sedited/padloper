@@ -108,18 +108,23 @@ class MemoryTest(unittest.TestCase):
             self.assertEqual(self.m.add(take.lines_of_result(slow(), "y")), [])
         self.assertEqual(engine.priced({"target": "call:Small", "cost": 5, "estimate": 7})["estimate"], 7)
 
-    def test_what_is_known_without_the_kernel_is_compared_without_it(self):
-        slow = lambda misses, kernel=None, target="time:Add", **more: engine.priced({**find(10**8, target), "instructions": 10**8, "misses": misses, **({} if kernel is None else {"kernel": kernel}), **more})
+    def test_what_is_known_without_the_kernel_counts_no_gain_by_the_kernel_alone_and_learns_the_true_time(self):
+        slow = lambda program, misses, kernel=None, target="time:Add": engine.priced({**find(10**8, target), "program": {"steps": [{"c": "Add", "a": {"x": program}}]}, "instructions": 10**8, "misses": misses, **({} if kernel is None else {"kernel": kernel})})
         with mock.patch.multiple(engine, KERNEL_INSTRUCTIONS=4, MISS_INSTRUCTIONS=400):
-            for known in (slow(10**6, target="call:Add"), slow(10**6)):
-                self.m.path.unlink(missing_ok=True)
-                self.m.add([known])
-                self.assertEqual(self.m.add([slow(10**6, 10**9)]), [])
-                (*_, before, now, line), = self.m.add([slow(3 * 10**6, 10**9)])
-                self.assertAlmostEqual(now / before, 13 / 5)
-                self.assertEqual(line["estimate"], 5_300_000_000)
-            self.assertEqual(self.m.add([slow(3 * 10**6, 10**9)]), [])
-            self.assertEqual(len(self.m.add([slow(3 * 10**6, 2 * 10**9)])), 1)
+            for known in (slow(1, 10**6, target="call:Add"), slow(1, 10**6)):
+                for program in (1, 2):
+                    self.m.path.unlink(missing_ok=True)
+                    self.m.add([known])
+                    kept = self.m.add([slow(program, 10**6, 10**9)])
+                    self.assertEqual(([g[0] for g in kept], take.doublings(kept)), (["again"], 0))
+                    self.assertIn(("time:Add", 4_500_000_000), [(d["target"], d["cost"]) for d in self.m.of("find")])
+                    self.assertEqual(self.m.add([slow(program, 10**6, 10**9)]), [])
+                    (what, _, before, now, _), = self.m.add([slow(3, 10**6, 2 * 10**9)])
+                    self.assertEqual((what, before, now), ("find", 4_500_000_000, 8_500_000_000))
+            self.m.path.unlink()
+            self.m.add([slow(1, 10**6)])
+            (what, _, before, now, _), = self.m.add([slow(2, 3 * 10**6, 10**9)])
+            self.assertEqual((what, round(now / before, 9)), ("find", 13 / 5))
 
     def test_a_find_keeps_the_counters_of_its_lower_estimate(self):
         seen = lambda kernel, misses: finder.Find(1000, 1, {"steps": []}, other=(engine.estimated_time(1000, kernel, misses), kernel, misses))
@@ -286,6 +291,22 @@ class SettingTest(unittest.TestCase):
             self.assertEqual((line["cost"], line["kins"], line["l2"], line["time_per_byte"], "saved" in line), (100, 50, 7, engine.estimated_time(1000, 50, 7) / 10, False))
             m.add([loop(1, 99, **{**counted, "l2": 9})])
             self.assertEqual(m.lines()[0]["l2"], 7)
+
+    def test_a_find_that_is_kept_without_a_gain_gets_its_label_and_is_no_new_cause(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.multiple(engine, KERNEL_INSTRUCTIONS=4, MISS_INSTRUCTIONS=400):
+            (Path(d) / "schema.json").write_text(json.dumps({"sent": {"name": "bytes", "speed": 1}, "prices": [], "triggers": {"person": 0}, "component": "c", "meters": [], "calls": [{"name": "Add", "trigger": ["person"], "args": []}]}))
+            (Path(d) / "worker_full").touch()
+            c = rounds.Component("c", Path(d), SimpleNamespace(memory=Path(d) / "m", seed=1, jobs=2))
+            c.memory.add([{**find(10**8), "misses": 10**6}])
+            new = engine.priced({**find(1, "time:Add"), "instructions": 10**8, "kernel": 10**9, "misses": 10**6})
+            call = {"max": 10**8, "max_step": 0, "max_at": 0, "max_kins": 10**9, "max_l2": 10**6}
+            answer = lambda exe, program: {"ok": True, "calls": {"Add": call}, "steps": [{}], **({"places": [{"here": 1}]} if "places" in program else {})}
+            job = c.begin("search", 1, Path(d) / "job", 2, 4)
+            with mock.patch.object(rounds.replay, "run", answer), mock.patch.object(rounds.places, "shares", lambda found, exe: {"here": 1.0}):
+                gains = job.add([new], job.left)
+                self.assertEqual([g[0] for g in gains], ["again"])
+                self.assertEqual(job.causes(gains, []), [])
+            self.assertEqual({x["target"]: x.get("places") for x in c.memory.of("find")}, {"call:Add": None, "time:Add": {"here": 1.0}})
 
     def test_an_open_loop_keeps_its_line_in_both_lists(self):
         loop = {"what": "open", "who": "person", "call": "Add", "program": {"steps": [{"c": "Add", "a": {}, "n": 1}], "loop": {"from": 0, "to": 0, "rounds": 30}}}

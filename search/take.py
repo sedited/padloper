@@ -341,18 +341,22 @@ class Memory:
                 return (*((d["list"], d["call"]) if steady(d) else (d["target"].split(":", 1)[1].split(PART_SEPARATOR)[-1], by_time(d["target"]))), bool(d.get("settings")))
             known, unseen = {}, {}
 
-            def known_for(d):
-                if d["what"] != "find" or not by_time(d["target"]):
-                    return known.get(part(d), 0)
-                same = part(d), (d["target"].split(":", 1)[1].split(PART_SEPARATOR)[0], True, bool(d.get("settings")))
-                return max(max(known.get(k, 0), unseen.get(k, 0) / share_without_kernel(d)) for k in same)
+            def known_for(d, known=known):
+                whole = known.get((d["target"].split(":", 1)[1].split(PART_SEPARATOR)[0], True, bool(d.get("settings"))), 0) if d["what"] == "find" and by_time(d["target"]) else 0
+                return max(whole, known.get(part(d), 0))
 
             def know(d):
-                if d["what"] != "find" or not by_time(d["target"]):
-                    known[part(d)] = max(known.get(part(d), 0), d["cost"])
+                known[part(d)] = max(known.get(part(d), 0), d["cost"])
                 if d["what"] == "find":
-                    (name, _, own), times = part(d), unseen if unseen_kernel(d) else known
-                    times[name, True, own] = max(times.get((name, True, own), 0), d.get("estimate", d["cost"]))
+                    name, _, own = part(d)
+                    for times in (known, unseen) if unseen_kernel(d) else (known,):
+                        times[name, True, own] = max(times.get((name, True, own), 0), d.get("estimate", d["cost"]))
+
+            def gain(d, line):
+                before = known_for(d) if d["what"] == "find" or steady(d) else 0
+                fair = before / share_without_kernel(d) if d["what"] == "find" and by_time(d["target"]) and before == known_for(d, unseen) else 0
+                only_kernel = LEAST_TIME_LEAD * before < d.get("cost", 0) <= LEAST_TIME_LEAD * fair
+                return "again" if only_kernel else d["what"], self.place(d), max(before, fair), d.get("cost", 0), line
             for d in lines:
                 if d["what"] == "find" or steady(d):
                     know(d)
@@ -396,7 +400,7 @@ class Memory:
                     lines.append(line)
                 places[self.place(line)] = line
                 if d["what"] != "state":
-                    gains.append((d["what"], self.place(d), known_for(d) if d["what"] == "find" or steady(d) else 0, d.get("cost", 0), line))
+                    gains.append(gain(d, line))
                 if d["what"] == "find" or steady(d):
                     know(d)
             for kind, l in [(kind, l) for kind, alike in states_by_high_levels([d for d in lines if d["what"] == "state"]).items() for l in built_differently(alike, least)]:
@@ -428,8 +432,6 @@ class Memory:
     def better(new, old):
         if steady(new) or new["what"] == "woken":
             return bool(old.get("old")) or new.get("cost", 0) > old.get("cost", 0)
-        if by_time(old.get("target", "")) and unseen_kernel(old):
-            return new.get("cost", 0) * share_without_kernel(new) > LEAST_TIME_LEAD * old.get("cost", 0)
         return new.get("cost", 0) > (LEAST_TIME_LEAD if by_time(old.get("target", "")) else 1 if old.get("old") else replay.SLOWER_FACTOR) * old.get("cost", 0)
 
     def crossed(self, number, mark):

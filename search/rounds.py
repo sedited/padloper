@@ -246,7 +246,8 @@ class Component:
         return new
 
     def causes(self, gains, known):
-        rows = [line for what, *_, now, line in gains if what == "find" and now >= self.least]
+        rows = [line for what, *_, now, line in gains if what in ("find", "again") and now >= self.least]
+        again = {line["n"] for what, *_, line in gains if what == "again"}
         programs, exe = collections.defaultdict(list), self.folder / "worker_full"
         for d in rows if exe.exists() else ():
             if not d.get("places"):
@@ -262,7 +263,8 @@ class Component:
             found = dict(x for l in pool.map(one, programs) for x in l)
         self.memory.change(lambda lines: ([d.update(places=found[d["n"]]) for d in lines if d.get("n") in found], self.left.extend(take.only_causes(lines))))
         found |= {d["n"]: d["places"] for d in rows if d.get("places")}
-        new = [c[0] for c in places.causes([(d["cost"], found[d["n"]], d) for d in rows if d["n"] in found])]
+        new = [c[0] for c in places.causes([(d["cost"], found[d["n"]], d) for d in rows if d["n"] in found and d["n"] not in again])]
+        known = [*known, *(found[n] for n in again if n in found)]
         return [(d, where) for _, where, d in new if all(places.common(where, x) < places.SAME_CAUSE_SHARE for x in known)]
 
     def begin(self, kind, what, out, jobs, room):
