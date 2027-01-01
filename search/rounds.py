@@ -161,8 +161,8 @@ class Component:
             if name in makers:
                 values[name] = [d for d in lines if d["what"] in ("find", "loop", "open", "woken")]
                 given[name] = [d for d in values[name] if d["n"] not in old]
-            elif transfer.shares_objects(Schema(json.loads((folder / "schema.json").read_text())), self.schema):
-                turns.append([(name, l) for l in groups if any(d["n"] not in old for d in l)])
+            elif transfer.shares_objects(inner := Schema(json.loads((folder / "schema.json").read_text())), self.schema):
+                turns.append([(name, l) for l in transfer.most_promising(groups, inner, self.schema, own) if any(d["n"] not in old for d in l)])
         for name, l in [x for turn in itertools.zip_longest(*turns) for x in turn if x][:CARRIED_STATES_PER_JOB]:
             given.setdefault(name, []).extend(l)
         least = take.least_cause(take.dearest(own))

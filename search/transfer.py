@@ -59,8 +59,8 @@ def meant(call, outer):
         same = any(fits(a, c["args"][0]) for a in call["args"]) if n in outer.build else set(call["trigger"]) & set(c["trigger"])
         shared = [a for a in call["args"] if a not in without and a["kind"] != "choice"]
         telling = apart < math.inf or any(not is_object(a) or said(a) != a["of"] for a in shared)
-        if not c.get("auto") and n not in outer.outside and same and shared and telling and all(a["kind"] in ("choice", "list") for a in without):
-            found.append((sum(a["kind"] == "list" for a in without), apart == math.inf, len(without), len(c["args"]) - len(call["args"]) + len(without), apart, n))
+        if not c.get("auto") and n not in outer.outside and same and shared and telling and all(a["kind"] in ("choice", "list", "int") for a in without) and 2 * sum(a["kind"] == "int" for a in without) < len(shared):
+            found.append((sum(a["kind"] != "choice" for a in without), apart == math.inf, len(without), len(c["args"]) - len(call["args"]) + len(without), apart, n))
     return min(found)[-1] if found else None
 
 
@@ -76,6 +76,25 @@ def sender(outer, call):
     made = outer.calls[call]["args"][0]
     takes = [(len(c["args"]), n) for n, c in outer.calls.items() if not c.get("auto") and n not in outer.build and n not in outer.outside and any(equal(made, a) for a in c["args"])]
     return min(takes)[1] if call in outer.build and takes else None
+
+
+def part_of(target):
+    return target.split(":", 1)[1].split(PART_SEPARATOR)[-1]
+
+
+def most_promising(groups, inner, outer, own):
+    known, ways = collections.Counter(), pairs(inner, outer)
+    for d in own:
+        if d["what"] == "find" and not by_time(d["target"]):
+            known |= collections.Counter({part_of(d["target"]): d["cost"]})
+
+    def name(part):
+        return part if inner.calls.get(part, {}).get("auto") and part in outer.calls else (sender(outer, ways[part]) or ways[part]) if part in ways else None
+
+    def promise(l):
+        return max(((d["cost"] / max(known[n], LEAST_COMPARED_COST), n) for d in l if d["what"] == "find" and not by_time(d["target"]) and (n := name(part_of(d["target"])))), default=(0, ""))
+    rows = sorted(((promise(l), l) for l in groups), key=lambda t: -t[0][0])
+    return [l for _, l in in_turns(rows, lambda t: t[0][1])]
 
 
 def held(a, v):

@@ -42,6 +42,20 @@ class TransferTest(unittest.TestCase):
         plain = schema("plain", [("put", "person", [THING, OLD, SIZE]), ("other", "person", [THING, SIZE, FILL]), ("choose", "person", [FILL])])
         self.assertEqual(transfer.pairs(INNER, plain), {"Add": "put"})
 
+    def test_a_number_that_the_other_lacks_is_left_out_if_more_than_twice_as_much_is_shared(self):
+        number = lambda n: {**SIZE, "name": n}
+        inner = schema("more", [("Add", "person", [THING, OLD, SIZE, number("at")]), ("Ask", "person", [THING, SIZE, number("at")]), ("Two", "person", [THING, OLD, SIZE, number("at"), number("by")])])
+        self.assertEqual(transfer.pairs(inner, OUTER), {"Add": "send"})
+        self.assertEqual(transfer.carried([{"c": "Add", "a": {"thing": 1, "size": 3, "at": 7}}], {"Add": "send"}, OUTER), [{"c": "send", "a": {"thing": 1, "size": 3}}])
+
+    def test_states_that_promise_most_over_what_is_known_come_first_and_parts_take_turns(self):
+        part = lambda n: {"name": n, "trigger": [], "args": [], "auto": True}
+        with_parts = lambda s: Schema({**s.raw, "calls": [*s.raw["calls"], part("sort"), part("store")]})
+        find = lambda target, cost: {"what": "find", "target": target, "cost": cost}
+        groups = [[find("call:Look", 9e10)], [{"what": "state"}, find("step:Add+sort", 8e9)], [find("call:sort", 7e9)], [find("call:Add", 5e9)], [find("time:store", 9e9), find("call:store", 1e9)]]
+        got = transfer.most_promising(groups, with_parts(INNER), with_parts(OUTER), [find("call:sort", 1e8), find("step:send", 4e9), find("step:time+store", 2e7)])
+        self.assertEqual([groups.index(l) for l in got], [1, 4, 3, 0, 2])
+
     def test_a_call_that_defines_is_followed_by_one_that_sends(self):
         person = {"name": "person", "kind": "id", "of": "person", "lo": 0, "hi": 9}
         wide = schema("wide", [("define", "build", [THING, OLD, SIZE]), ("thing", "person", [person, THING]), ("ask", "person", [person, OLD]), ("mode", "person", [FILL]), ("found", "person", [person, THING, WAIT])])
