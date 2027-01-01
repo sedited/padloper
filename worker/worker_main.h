@@ -105,6 +105,7 @@ struct Large {
     }
 };
 inline Large g_large;
+inline i64 heap_size(void* p) { return uintptr_t(p) >= Large::BASE ? g_large.size(p) : malloc_usable_size(p); }
 
 #ifdef PADLOPER_FULL
 } // namespace padloper
@@ -357,14 +358,15 @@ struct Meter {
         last = {}; follow.clear(); level = high = 0; together = 0;
         while (n_topped) has_top[topped[--n_topped]] = false;
     }
+    i64 noted() const { return heap_size(const_cast<std::pair<int, Cost>*>(follow.data())); }
     // Measure exactly one call of the component. Everything else in exec() is adapter work and is not counted as cost.
     // What is only noted about it stands here: one value more that count() has to keep would shift what it measures by an instruction.
     template <typename F> void run(F&& f)
     {
-        const i64 before = g_live; const u64 ins0 = last.ins, peak0 = std::exchange(last.peak, 0); const size_t n = follow.size();
+        const i64 before = g_live; [[maybe_unused]] const i64 list = noted(); const u64 ins0 = last.ins, peak0 = std::exchange(last.peak, 0); const size_t n = follow.size();
         count(f);
 #ifndef PADLOPER_FULL
-        high = std::max(high, level + i64(last.peak)); level += g_live - before;
+        high = std::max(high, level + i64(last.peak)); level += g_live - before - (noted() - list); // without what the list of the calls in it has grown by
 #endif
         together += last.ins - ins0; last.peak = std::max(last.peak, peak0);
         for (size_t i = n; i < follow.size(); ++i) { const auto& [call, c] = follow[i]; together += c.ins; top(call, c.peak, c.ins); }

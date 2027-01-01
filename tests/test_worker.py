@@ -18,7 +18,7 @@ struct Box final : padloper::Component {
     static padloper::Schema schema()
     {
         padloper::Schema s; s.component = "box";
-        for (const char* n : {"Keep", "Look", "Hand", "Tell", "Outer", "Fail", "Inner"}) s.calls.push_back({n, {"client"}, {{"bytes", "int", "", 0, 1 << 24}, {"work", "int", "", 0, 1 << 24}}, !strcmp(n, "Inner")});
+        for (const char* n : {"Keep", "Look", "Hand", "Tell", "Outer", "Fail", "Inner", "Split", "Many"}) s.calls.push_back({n, {"client"}, {{"bytes", "int", "", 0, 1 << 24}, {"work", "int", "", 0, 1 << 24}}, !strcmp(n, "Inner")});
         s.meters = {{"kept", -1}}; s.sent = "requests"; s.triggers = {{"client", 0}}; return s;
     }
     std::unique_ptr<char[]> piece(i64 n) { std::unique_ptr<char[]> p{new char[n + 1]}; p[0] = 1; sink = p[0]; return p; }
@@ -32,6 +32,8 @@ struct Box final : padloper::Component {
         if (call == 3) m.run([&] { work(w); padloper::OwnWork mine; own.push_back(piece(n)); });
         if (call == 4) { m.run([&] { const auto p = piece(n); work(w); { Part part{6}; const auto q = piece(2 * n); work(3 * w); } }); m.run_as(6, [&] { piece(n / 2); work(w); }); }
         if (call == 5) { m.run_as(6, [&] { piece(n); work(w); }); return false; }
+        if (call == 7) { m.run([&] { piece(n); work(5 * w); }); m.run_as(6, [&] { piece(2 * n); work(w); }); m.run([&] { work(w); }); }
+        if (call == 8) for (i64 i = 0; i < n; ++i) m.run([&] { Part part{6}; work(w); });
         return call != 6;
     }
     void meters(std::vector<i64>& out) override { out = {i64(kept.size())}; }
@@ -100,6 +102,21 @@ class WorkerTest(unittest.TestCase):
             self.assertAlmostEqual(outer["top_ins"], a["steps"][0]["ins"], delta=3)
             self.assertAlmostEqual(inner["top_peak"], 100000, delta=300)
             self.assertAlmostEqual(inner["top_ins"], inner["max"], delta=3)
+
+    def test_a_call_in_two_pieces_has_both_and_the_one_between_them(self):
+        for exe in ("worker", "worker_full"):
+            a = self.ask({"steps": [step("Split", 50000, 5000)]}, exe)
+            split, inner = a["calls"]["Split"], a["calls"]["Inner"]
+            self.assertAlmostEqual(split["top_ins"], split["max"] + inner["max"], delta=3)
+            self.assertAlmostEqual(inner["top_ins"], inner["max"], delta=3)
+            self.assertGreater(split["top_ins"], 6 * inner["top_ins"])
+            self.assertAlmostEqual(split["top_peak"], 100000, delta=300)
+
+    def test_what_the_worker_notes_is_not_in_the_peak(self):
+        for exe in ("worker", "worker_full"):
+            for many in (40, 20000):
+                a = self.ask({"steps": [step("Many", many, 1)]}, exe)
+                self.assertEqual([a["calls"][k]["top_peak"] for k in ("Many", "Inner")], [0, 0])
 
     def test_a_program_stops_when_the_heap_has_grown_too_much(self):
         steps = [step("Keep", 10000, n=100)]
