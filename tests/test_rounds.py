@@ -113,15 +113,18 @@ class ChoiceTest(unittest.TestCase):
         self.assertEqual(rounds.next_job(ways, log), ways[1])
         self.assertEqual(rounds.next_job(ways, log + [row("pairs", 1000, 50)]), ways[0])
 
-    def test_loops_that_are_owed_time_come_before_what_gained_more(self):
-        ways, late = {("a", "search"): 1, ("a", "loops"): 1, ("b", "loops"): 1}, {("a", "loops"): (False, 9), ("b", "loops"): (True, 1)}
-        busy = [SimpleNamespace(kind="loops", jobs=18), SimpleNamespace(kind="search", jobs=18)]
-        self.assertEqual(rounds.owed(ways, late, busy, 40), ("b", "loops"))
-        del ways["b", "loops"]
-        self.assertEqual(rounds.owed(ways, late, busy, 40), ("a", "loops"))
-        self.assertIsNone(rounds.owed(ways, late, busy, 18))
-        self.assertIsNone(rounds.owed({("a", "search"): 1}, late, busy, 40))
-
+    def test_loops_that_wait_take_turns_with_those_that_are_owed_time(self):
+        row = lambda kind, at, seconds, score, **more: {"component": "toy", "kind": kind, "at": at, "seconds": seconds, "score": score, **more}
+        place = lambda waits, longest, *rows: rounds.place_in_turn(rows, waits, 0.4, longest)
+        owed, over = [row("search", 9000, 9000, 1), row("loops", 9500, 400, 2)], [row("search", 900, 900, 1), row("loops", 5000, 1800, 2)]
+        self.assertGreater(place(True, True, *over), place(True, True, *owed))
+        self.assertGreater(place(True, True, row("search", 900, 900, 1)), place(True, True, *over))
+        self.assertGreater(place(True, True, *owed), place(True, True, *over, row("loops", 9900, 1800, 1)))
+        self.assertGreater(place(True, True, *over), place(False, True, *owed, row("search", 20000, 9000, 1)))
+        self.assertIsNone(place(True, False, *over))
+        self.assertGreater(place(True, False, *owed, row("search", 20000, 9000, 1)), place(True, False, *owed))
+        self.assertIsNone(place(True, True, *over, row("loops", 9900, 1800, 0)))
+        self.assertIsNotNone(place(True, True, *over, row("loops", 9900, 50, 0, failed="ended")))
 
 class SettingTest(unittest.TestCase):
     def test_a_state_with_a_setting_has_places_of_its_own(self):

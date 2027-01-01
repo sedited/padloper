@@ -409,9 +409,12 @@ def turn_of_loops(rows, share):
     return due, min(LONGEST_LOOPS_S, max(SHORTEST_LOOPS_S, before))
 
 
-def owed(ways, late, running, most):
-    some = {way: late[way] for way in ways if late.get(way)}
-    return max(some, key=some.get, default=None) if sum(job.jobs for job in running if job.kind == "loops") < most else None
+def place_in_turn(rows, waits, share, longest):
+    due, turn = turn_of_loops(rows, share)
+    before = [r for r in rows if r["kind"] == "loops"]
+    if longest and waits and not any(r["score"] == 0 for r in [r for r in before if not r.get("failed")][-1:]):
+        return True, -max((r["at"] for r in before), default=-math.inf)
+    return (False, due / turn) if due >= turn or waits and due > 0 else None
 
 
 def without_gain(rows):
@@ -578,6 +581,8 @@ def main():
         crossing = {n: [job.what["n"] for job in running.values() if job.name == n and job.kind == "pairs"] for n in components}
         ways, early = {}, {}
         late.clear()
+        loops = [job for job in running.values() if job.kind == "loops"]
+        room, longest = sum(job.jobs for job in loops) < a.loop_share * a.processes, (len(loops) + sum(r["kind"] == "loops" for r in log)) % 2 == 0
         for kind in a.kinds:
             for n, c in components.items():
                 if kind == "wake" and "search" in a.kinds and not any(r["kind"] == "search" for r in mine[n]):
@@ -589,9 +594,9 @@ def main():
                 if (what := c.candidate(kind, done[n, kind], crossing[n], dry)) is not None:
                     due, turn = turn_of_loops(mine[n], a.loop_share)
                     if kind == "loops":
-                        (ways if due > -turn * better_waits else early)[n, kind] = what, turn
-                        if due >= turn or better_waits and due > 0:
-                            late[n, kind] = better_waits, due / turn
+                        if room and (place := place_in_turn(mine[n], better_waits, a.loop_share, longest)):
+                            late[n, kind] = place
+                        (ways if (n, kind) in late or due > -turn * better_waits else early)[n, kind] = (what, turn) if due > 0 else (what, CLOSING_LOOPS_S, "--confirm")
                     else:
                         ways[n, kind] = what
         return ways or ({} if running else early)
@@ -605,7 +610,7 @@ def main():
         free, used = a.processes - sum(job.jobs for job in running.values()), sum(job.used for job in running.values())
         left = min(memory_left() / 1e9, most - used) - sum(max(0, job.need - job.used) for job in running.values())
         while free and ways:
-            n, kind = owed(ways, late, running.values(), a.loop_share * a.processes) or next_job(list(ways), now)
+            n, kind = max(ways.keys() & late.keys(), key=late.get, default=None) or next_job(list(ways), now)
             if fits := fitting(log, (n, kind), min(a.jobs, a.processes), free, left, not running):
                 job = components[n].begin(kind, ways[n, kind], folder / f"{started}.{n}.{kind}", fits[0], room)
                 job.need = fits[1]
