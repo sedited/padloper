@@ -1361,7 +1361,7 @@ class LoopsTest(unittest.TestCase):
             with mock.patch("engine.MISS_INSTRUCTIONS", 800):
                 self.assertEqual([(d["cost"], d["time_per_byte"]) for d in loops.take.Memory(folder, "toy").lines()][:1], [(500, 580)])
 
-    def test_kernel_and_misses_are_asked_for_wherever_a_loop_is(self):
+    def test_kernel_and_misses_are_asked_for_only_where_a_loop_is_confirmed(self):
         e = engine.Engine.__new__(engine.Engine)
         e.jobs, e.journal, e.best = 1, Journal(), {}
         e.schema, e.budget, e.sums, e.lock, e.record_finds, e.until, e.own = Schema(RAW), 1e9, engine.Shared({k: 0 for k in ("spent", "held", "runs", "heap", "full", "lost")}), contextlib.nullcontext(), False, None, 0
@@ -1373,7 +1373,7 @@ class LoopsTest(unittest.TestCase):
             search.run(before, [give])
         e.ask(loops.fair([], give, 5), 1e3)
         e.ask({"steps": give}, 1e3)
-        self.assertEqual([{"kins", "l2"} <= {*only} for only in sent], [True, True, True, False])
+        self.assertEqual([{"kins", "l2"} <= {*only} for only in sent], [False, False, True, False])
         self.assertEqual(["max_l2" in only for only in sent], [True, False, False, True])
 
     def test_the_columns_of_time_change_no_run(self):

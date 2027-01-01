@@ -839,7 +839,7 @@ class Engine:
             self.not_run += 1
             return None
         a = {"ok": False, "spent": 0}
-        looped = any("loop" in p for p in (program, *program.get("tries", ())))
+        looped = "loop" in program and "tries" not in program
         program = {"only": ANSWER_FIELDS if exe != "worker" else [*ANSWER_FIELDS, *LOOP_TIMES * looped, *["max_kins", "max_l2"] * ("loop" not in program)], **program, "max_ins": cap}
         try:
             if state:
