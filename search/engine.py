@@ -24,7 +24,7 @@ import time
 import traceback
 from pathlib import Path
 
-from steps import PART_SEPARATOR, behind, bounds, count, ended, is_object, last_call, names, until, wrapped_leaves
+from steps import behind, bounds, count, ended, is_object, last_call, names, until, wrapped_leaves
 
 
 ANSWER_FIELDS = ["steps", "calls", "skipped", "ins", "max", "max_step", "max_at", "odd", "whole", "cut", "meters", "shape", "digest", "sent", "loop", "waited", "pass", "looks", "paid", "room", "refused"]
@@ -41,7 +41,7 @@ SHARED_SLOTS, PLACES_PER_CALL, PLACE_BYTES = 1 << 16, 1 << 20, 16
 PR_SET_PDEATHSIG, ENDING_TAKES_S = 1, 1
 FIRST_TO_END_WITHOUT_MEMORY, ENDED_BY_THE_KERNEL = "1000", "signal 9"
 LOST_TO_MEMORY = "THE KERNEL TOOK A PROCESS AWAY, THERE WAS NO MEMORY LEFT"
-ODD_COST_WEIGHT = 0.5
+PART_SEPARATOR, ODD_COST_WEIGHT = "+", 0.5
 EXPENSIVE_PART_SHARE, EXPENSIVE_PART_COST, OTHER_EXPENSIVE_PARTS = 0.1, 1e9, 4
 CAUSE_COST, COST_CLASS_FACTOR = 1e8, 4
 NEGLIGIBLE_COST, USUAL_COST, LEAST_FIND_COST = 1000, 300, 2000

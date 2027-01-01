@@ -81,6 +81,7 @@ class ReplayTest(unittest.TestCase):
 
     def test_a_saved_program_keeps_the_search_it_came_from(self):
         self.assertEqual(json.loads(replay.text([{"component": "c", "from": "a, seed 1", "costs": {"X": 1}, "program": {}}])), {"costs": {"X": 1}, "from": "a, seed 1", "program": {}})
+        self.assertTrue(json.loads(replay.text([{"component": "c", "operator": True, "costs": {"X": 1}, "program": {}}]))["operator"])
         self.assertNotIn("from", json.loads(replay.text([{"component": "c", "costs": {"X": 1}, "program": {}}])))
 
     def taken(self, saved, loops=(), finds=(), busy=None, said=1, again=0):
@@ -187,7 +188,10 @@ class ReplayTest(unittest.TestCase):
             self.assertEqual(dense, 300)
             self.assertEqual([(len(d["program"]["steps"]), d["costs"]["loop"]) for d in t.saved], [(1, 300), (2, 9000)])
             t.take_finds([{"from": "f", "target": "step:Go", "claim": 10 ** 6, "program": {"steps": [*front, step("Go", v)]}} for front, v in (([opened], 2 * 10 ** 8), ([], 4 * 10 ** 8))], pool, dense)
-        self.assertEqual([d["program"]["steps"][0]["c"] for d in t.saved[2:]], ["Open"])
+            self.assertEqual([d["program"]["steps"][0]["c"] for d in t.saved[2:]], ["Open"])
+            t.expensive_calls = lambda steps: {"Go": steps[-1]["a"]["v"]}
+            t.take_finds([{"from": "f", "target": "call:Go", "claim": v, "program": {"steps": [*front, step("Go", v)]}, **more} for front, v, more in (([opened], 9 * 10 ** 8, {"operator": True}), ([], 10 ** 6, {}))], pool, 1e9)
+        self.assertEqual([(d["costs"], d.get("operator")) for d in t.saved[2:]], [({"Go": 9 * 10 ** 8}, True), ({"Go": 10 ** 6}, None)])
 
     def test_the_component_of_a_result(self):
         known = ("store", "store_small", "sort_all_down")

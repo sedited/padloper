@@ -20,7 +20,7 @@ from engine import (
     loop_rates, loop_settled, loop_span, made_by, priced,
 )
 from project import place
-from steps import clock_int_args, count, labelled, later, names, nodes, outside, text, without, wrapped_leaves
+from steps import by_operator, clock_int_args, count, labelled, later, names, nodes, outside, text, without, wrapped_leaves
 
 REPLAY_CAP, LEAST_SAVED_COST, LONGEST_LINE, LONG_LINES = 2e11, 1e5, 20000, 1e7
 SMALL_CAUSE_SHARE = 0.1
@@ -172,20 +172,20 @@ class Take:
         return max((x.rates[0] for x, _ in known if x), default=0)
 
     def take_finds(self, rows, pool, dense):
-        all_known, own = {False: {}, True: {}}, lambda p: bool(set().union(*map(names, p["steps"])) & self.s.settings or outside(self.s, p["steps"][:-1]))
+        all_known, own = {False: {}, True: {}}, lambda d: bool(set().union(*map(names, d["program"]["steps"])) & self.s.settings or d.get("operator"))
         for d in self.saved:
             for t, v in d["costs"].items():
-                all_known[own(d["program"])][t] = max(v, all_known[own(d["program"])].get(t, 0))
+                all_known[own(d)][t] = max(v, all_known[own(d)].get(t, 0))
         for r in sorted(rows, key=lambda r: -r["claim"]):
-            t, known = r["target"][5:], all_known[own(r["program"])]
+            t, known = r["target"][5:], all_known[own(r)]
             if not r["target"].startswith("call:") or r["claim"] < LEAST_SAVED_COST or r["claim"] <= replay.SLOWER_FACTOR * known.get(t, 0):
                 continue
             first = self.expensive_calls(r["program"]["steps"])
             if first.get(t, 0) > replay.SLOWER_FACTOR * known.get(t, 0):
                 steps = self.sooner({"steps": r["program"]["steps"]}, lambda p: self.expensive_calls(p["steps"]).get(t, 0) >= SAVED_VALUE_SHARE * first[t])["steps"]
                 costs = self.expensive_calls(steps)
-                covered = [d for d in self.saved if "loop" not in d["costs"] and own(d["program"]) == own(r["program"]) and all(v <= costs.get(n, 0) for n, v in d["costs"].items() if v > replay.LEAST_REPORTED_COST)]
-                if self.put({"costs": costs, "program": {"steps": steps}}, f"{t}: cost {known.get(t, 0):,} -> {costs[t]:,}", r, covered):
+                covered = [d for d in self.saved if "loop" not in d["costs"] and own(d) == own(r) and all(v <= costs.get(n, 0) for n, v in d["costs"].items() if v > replay.LEAST_REPORTED_COST)]
+                if self.put({"costs": costs, "program": {"steps": steps}, **({"operator": True} if r.get("operator") else {})}, f"{t}: cost {known.get(t, 0):,} -> {costs[t]:,}", r, covered):
                     known.update({n: max(v, known.get(n, 0)) for n, v in costs.items()})
         for apart in (False, True):
             self.take_whole([r for r in rows if bool(outside(self.s, r["program"]["steps"])) == apart], pool, 0 if apart else dense, apart)
@@ -199,7 +199,7 @@ class Take:
             had = max(had, self.whole({"steps": without(r["program"]["steps"], self.s.outside)}))
         if value > CLEARLY_MORE * max(dense, had):
             steps = self.sooner({"steps": r["program"]["steps"]}, lambda p: self.whole(p) >= SAVED_VALUE_SHARE * value)["steps"]
-            self.put({"costs": self.expensive_calls(steps), "program": {"steps": steps}}, f"whole input: {self.s.rates[0]} {max(dense, had):,.4g} -> {value:,.4g}", r)
+            self.put({"costs": self.expensive_calls(steps), "program": {"steps": steps}, **({"operator": True} if by_operator(self.s, steps) else {})}, f"whole input: {self.s.rates[0]} {max(dense, had):,.4g} -> {value:,.4g}", r)
 
 
 def states_by_high_levels(states):
@@ -468,7 +468,7 @@ def lines_of_result(d, source):
     for r in d.get("results", ()):
         if r.get("claim"):
             out.append({"what": "find", "target": r["target"], "a": r.get("a", "").split(" ")[0], "operator": r.get("operator", False), "cost": r["estimate" if by_time(r["target"]) else "claim"], "program": {"steps": r["program"]["steps"]}, "from": source, **({"instructions": r["claim"]} if by_time(r["target"]) else {}),
-                        **{k: r[k] for k in ("cut", "price", "alone", "sent", "estimate", "kernel", "misses", "places") if r.get(k) is not None}})
+                        **{k: r[k] for k in ("cut", "price", "alone", "sent", "estimate", "kernel", "misses", "places", "step") if r.get(k) is not None}})
     for r in d.get("later", ()):
         out.append({"what": "later", "target": r["target"], "a": r["a"].split(" ")[0], "operator": r["operator"], "cost": r["cost"], "price": r["price"], "cut": r["cut"], "program": {"steps": r["program"]["steps"]}, "from": source})
     for r in d.get("woken", ()):

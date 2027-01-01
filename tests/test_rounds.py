@@ -234,20 +234,37 @@ class SettingTest(unittest.TestCase):
             c.add([plain])
             self.assertEqual(sorted((x.get("operator", False), len(x["program"]["steps"])) for x in c.memory.of("state")), [(False, 1), (True, 2)])
             self.assertEqual([c.candidate("pairs", done).get("operator") for done in range(10)], [None] * 9 + [True])
-            c.add([f("call:Add", 1e8, ("Add", 1)), f("call:Add", 5e8, ("Open", 1), ("Fill", 200), ("Add", 2), a="Fill")])
+            c.add([f("call:Add", 1e8, ("Add", 1)), f("call:Add", 5e8, ("Open", 1), ("Fill", 200), ("Add", 2), a="Fill", cut=[1, 2])])
             self.assertEqual(sorted((x["cost"], x["operator"]) for x in c.memory.of("find")), [(1e8, False), (5e8, True), (9e8, True)])
         with tempfile.TemporaryDirectory() as d:
             c, f = self.operated(d)
-            old = [f("call:Add", 5e8, ("Fill", 9), ("Open", 1), ("Add", 1)), f("call:Open", 7e8, ("Fill", 9), ("Open", 1)), f("call:Fill", 6e8, ("Fill", 9), ("Open", 1)), {**plain, "program": {"steps": [{"c": "Open", "a": {}}, *plain["program"]["steps"]]}}]
+            old = [f("call:Add", 5e8, ("Fill", 9), ("Open", 1), ("Add", 1), a="Fill", cut=[2, 2]), f("call:Open", 7e8, ("Open", 1), ("Open", 1)), f("call:Fill", 6e8, ("Fill", 9), ("Open", 1), ("Fill", 1)), {**plain, "program": {"steps": [{"c": "Open", "a": {}}, *plain["program"]["steps"]]}}]
             c.memory.path.write_text("".join(json.dumps({**x, "n": n}) + "\n" for n, x in enumerate(old)))
             self.assertEqual([x.get("operator", False) for x in c.memory.lines()], [True, False, False, True])
             c.add([f("call:Add", 2e8, ("Add", 1))])
             self.assertEqual(sorted((x["cost"], x["operator"]) for x in c.memory.of("find") if x["target"] == "call:Add"), [(2e8, False), (5e8, True)])
 
+    def test_the_mark_of_a_find_is_taken_over_and_not_guessed(self):
+        with tempfile.TemporaryDirectory() as d:
+            c, f = self.operated(d)
+            steps_ = [{"c": n, "a": {}} for n in ("Fill", "Open", "Fill")]
+            row = lambda target, **more: {"target": target, "claim": 10 ** 9, "program": {"steps": steps_}, **more}
+            c.add(take.lines_of_result({"results": [row("call:Fill", step=0), row("call:Inner", step=1, operator=True), row("step:Fill", step=2, operator=True, a="Open")]}, "search 1"))
+            lines = lambda: [(x["target"], x["step"], x["operator"]) for x in c.memory.of("find")]
+            self.assertEqual(lines(), [("call:Fill", 0, False), ("call:Inner", 1, True), ("step:Fill", 2, True)])
+            c.memory.worker("v1")
+            self.assertEqual(lines(), [("call:Fill", 0, False), ("call:Inner", 1, True), ("step:Fill", 2, True)])
+            known = json.loads(c.known_finds(Path(d) / "known").read_text())
+            self.assertEqual([x["target"] for x in known], ["call:Fill", "call:Inner"])
+            late = {"what": "later", "target": "call:Inner", "a": "", "operator": False, "cost": 5, "program": {"steps": steps_[:2]}, "from": "x"}
+            c.a.jobs, c.jobs = 2, 2
+            with mock.patch.object(rounds.replay, "run", lambda *_: {"ok": True, "calls": {"Inner": {"max": 5, "max_step": 1, "max_at": 0}}, "steps": [{}, {}]}):
+                self.assertEqual([(x["step"], x["operator"]) for x in c.waiting([{**late, "n": 99}], None)], [(1, True)])
+
     def test_a_find_behind_a_call_of_the_operator_is_no_bar_in_the_memory(self):
         with tempfile.TemporaryDirectory() as d:
             c, f = self.operated(d)
-            first, behind = f("call:Add", 1e6, ("Add", 1)), f("call:Add", 9e9, ("Open", 1), ("Add", 1), a="Open", estimate=9e9)
+            first, behind = f("call:Add", 1e6, ("Add", 1)), f("call:Add", 9e9, ("Open", 1), ("Add", 1), a="Open", operator=True, estimate=9e9)
             for new in (f("time:Add", 3e9, ("Add", 3), instructions=2e8, estimate=3e9), f("call:Add", 3e9, ("Add", 4), estimate=3e9), f("call:Add", 3e9, *[("Add", k) for k in range(1, 1001)]), f("call:Fill", 5e4, ("Fill", 1))):
                 seen = []
                 for before in ([first], [first, behind]):
@@ -259,7 +276,7 @@ class SettingTest(unittest.TestCase):
                 self.assertEqual(seen[0], seen[1])
                 self.assertTrue(seen[0][2])
             same = [{**x, "places": [["here", 1.0]], "beside": 7} for x in (f("call:Add", 2e8, ("Add", 1)),)]
-            lines = [{**behind, "operator": True, "places": [["here", 1.0]]}, *same]
+            lines = [{**behind, "places": [["here", 1.0]]}, *same]
             with mock.patch.object(take, "alike", lambda *_: True):
                 self.assertEqual(take.only_causes(lines), [])
 

@@ -93,6 +93,7 @@ class BudgetTest(unittest.TestCase):
             e.best = {("Add", engine.OUTSIDE): [find.Find(9 * 10 ** 8, 9, {"steps": [one("Open"), count, one("Add")]}, at=(2, 0))]}
             rows = f.behind({"Add": find.Find(10 ** 6, 9, {"steps": [one("Add")]})}, 100)
             self.assertEqual([(r["target"], r.get("a"), r.get("operator")) for r in rows], want)
+            self.assertEqual(rows[0]["step"], 2 if want[0][2] else 1)
             self.assertEqual([z["c"] for z in rows[0]["program"]["steps"]], ["Open", "Look", "Add"] if want[0][2] else ["Look", "Add"])
 
     def test_a_slow_find_from_the_beginning_is_not_confirmed_behind_the_state_of_another(self):

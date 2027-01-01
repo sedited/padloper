@@ -66,7 +66,7 @@ class PairsTest(unittest.TestCase):
     def test_a_pair_that_needs_the_operator_does_not_hide_the_one_that_does_not(self):
         p = pairs.PairsBehindState.__new__(pairs.PairsBehindState)
         p.s, p.best, p.steps = SCHEMA, {}, []
-        row = {"alone": 0, "alone_was": "skipped", "sent": 10, "a": "Clear (old) once", "b": "b", "steps": []}
+        row = {"alone": 0, "alone_was": "skipped", "sent": 10, "a": "Clear (old) once", "b": "b", "before": 0, "steps": []}
         p.rows = [{**row, "target": t, "cost": c} for t, c in (("Undo+Work", 9000), ("Add+Work", 5000), ("Add+Work", 4000))]
         for rows in p.rows_for_table().values():
             self.assertEqual([(r["target"], r["cost"], r["operator"]) for r in rows], [("Undo+Work", 9000, True), ("Add+Work", 5000, False)])

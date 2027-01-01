@@ -21,7 +21,7 @@ import replay
 import take
 import transfer
 from engine import CAUSE_COST, CLEARLY_MORE, COST_FIELDS, DEFAULT_BUDGET, ENDED_BY_THE_KERNEL, LARGE_STATE_CALLS, LOST_TO_MEMORY, PART_SEPARATOR, Schema, by_time, caller, counts, estimated_time, instructions, kept_counts, made_by, memory_left, named, same_execution, taken_by_the_kernel, target_name, times, warn_of_other_processor
-from steps import count, finished, labelled, names
+from steps import at_step, count, finished, labelled, names
 
 HERE = Path(__file__).resolve().parent
 FAILED_JOBS_IN_A_ROW, SHORTEST_LOOPS_S, LONGEST_LOOPS_S = 3, 120, 1800
@@ -107,7 +107,7 @@ class Component:
         return json.loads(Path(f"{out}.json").read_text())
 
     def known_finds(self, path):
-        path.write_text(json.dumps([{"what": "find", "target": d["target"], "cost": d["cost"], "settings": bool(d.get("settings")), "program": named(d["program"]["steps"]), **({"places": d["places"]} if d.get("places") else {})} for d in self.memory.of("find") if not (d.get("a") or d.get("operator") or d.get("old"))]))
+        path.write_text(json.dumps([{"what": "find", "target": d["target"], "cost": d["cost"], "settings": bool(d.get("settings")), "program": named(d["program"]["steps"]), **({"places": d["places"]} if d.get("places") else {})} for d in self.memory.of("find") if not (d.get("a") or d.get("old"))]))
         return path
 
     def forms(self, _, out):
@@ -232,7 +232,8 @@ class Component:
                 return d, None, None
             a = replay.run(self.folder / "worker", {"steps": d["program"]["steps"], "digest": "none", "seed": 1})
             cost = None if a.get("err") in (ENDED_BY_THE_KERNEL, "worker exit -9") else cost_of_target(a, d["target"])
-            return d, cost, counts_of_target(a, d["target"]) if cost else {}
+            there = (execution_of(a, d["target"])[0] or {}).get("max_step") if cost else None
+            return d, cost, {**counts_of_target(a, d["target"]), **(at_step(self.schema, d["program"]["steps"], there) if there is not None else {})} if cost else {}
         with ThreadPoolExecutor(max(1, self.jobs // 2)) as pool:
             for d, cost, counted in pool.map(one, some):
                 if cost is not None and d["what"] == "find":
@@ -286,7 +287,7 @@ class Component:
             return [], []
 
     def left_behind(self):
-        known, out = transfer.known_costs(filter(take.usual, self.memory.of("find"))), []
+        known, out = transfer.known_costs(d for d in self.memory.of("find") if not (d.get("operator") and d.get("a"))), []
         for file in Path(self.out).parent.glob(f"{Path(self.out).name}*.json.part"):
             with contextlib.suppress(OSError, ValueError):
                 for name, (cost, program) in json.loads(file.read_text()).items():

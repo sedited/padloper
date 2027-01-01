@@ -67,7 +67,7 @@ def load(names):
 
 
 def text(entries):
-    return "".join(json.dumps({k: d[k] for k in ("costs", "from", "program") if k in d}, separators=(",", ":")) + "\n" for d in entries)
+    return "".join(json.dumps({k: d[k] for k in ("costs", "from", "operator", "program") if k in d}, separators=(",", ":")) + "\n" for d in entries)
 
 
 def save(entries):

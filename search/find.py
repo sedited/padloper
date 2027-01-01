@@ -36,7 +36,7 @@ from engine import (
 )
 from project import place
 from recipes import Recipes
-from steps import behind, bounds, copied_all, count, finished, is_object, last_call, names, objects, rename_objects, until, without
+from steps import at_step, behind, bounds, copied_all, count, finished, is_object, last_call, names, objects, rename_objects, until, without
 from transfer import CARRY_ALONE_SHARE, CARRY_SHARE, carry_values, known_costs, states as carried_states
 
 REPEATING_WAYS = ("each", "group", "many")
@@ -1274,7 +1274,7 @@ class Finish:
         self.end = self.e.spent + money
 
         def told(found, **more):
-            return [{"target": target_name(t), "claim": f.ins, **measure.estimate(f, None), "seeds": f.seeds, "program": f.program, **({"with": f.inner} if f.inner else {}), **more, **({"a": front[-1]} if front else {})}
+            return [{"target": target_name(t), "claim": f.ins, **measure.estimate(f, None), "seeds": f.seeds, "program": f.program, **({"with": f.inner} if f.inner else {}), **at_step(self.e.schema, f.program["steps"], f.at[0]), **more, **({"a": front[-1]} if front else {})}
                     for t, f in by_step(found).items() if f.cost > CLEARLY_MORE * known.get(t, 0) for front in [behind(self.e.schema, f.program["steps"], caller(t), f.at[0]) if more else ()]]
         claims = self.held(finds)[0] if finds else []
         needed, plain = {}, {}
@@ -1485,6 +1485,10 @@ def drawn(schema, seed):
     return [{"c": name, "a": {a["name"]: [v] if a["kind"] == "list" else v for a in schema.calls[name]["args"] for v in [r.randint(*bounds(a)) if a.get("options") else value(a["lo"], a["hi"])]}}]
 
 
+def needs_front(schema, r):
+    return bool(r.get("operator")) and r.get("a") in schema.outside
+
+
 def more_expensive(new, old):
     slow, plain, parts = [r["target"] for r in slower_ones([*old, *new]) if r in new], {}, collections.Counter()
     for r in old:
@@ -1517,10 +1521,10 @@ def find(folder, seed, budget, jobs, log, groups=False, save=lambda best: None, 
     more = search(folder, seed, SETTING_SHARE * budget, jobs, log, groups, label=label, leave=leave, crossing=crossing, timed=timed, compared=compared, setting=setting)
     if compared:
         out["learned"] += [row for row in more["learned"] if row not in out["learned"]]
-    for r in list(more_expensive(more["results"], [*(r for r in out["results"] if not r.get("operator")), *out.get("unconfirmed", ())])):
+    for r in list(more_expensive(more["results"], [*(r for r in out["results"] if not needs_front(schema, r)), *out.get("unconfirmed", ())])):
         if state := (r.get("measured") or {}).get("state"):
             state["steps"] += len(setting)
-        out["results"].append({**r, "program": {**r["program"], "steps": [*setting, *r["program"]["steps"]]}, "settings": sorted(set().union(*map(names, setting)))})
+        out["results"].append({**r, **({"step": r["step"] + len(setting)} if "step" in r else {}), "program": {**r["program"], "steps": [*setting, *r["program"]["steps"]]}, "settings": sorted(set().union(*map(names, setting)))})
     return {**out, "budget_ins": int(budget), "spent": out["spent"] + more["spent"], "results": sorted(out["results"], key=lambda r: -r["claim"])}
 
 
@@ -1647,7 +1651,7 @@ def search(folder, seed, budget, jobs, log, groups=False, save=lambda best: None
         log(f"{wait} of {len(late)} expensive finds wait, {len(slowly)} of them ran again with the wait in small steps, spent {e.spent - spent:.3g} more")
         variants = near.alternatives()
         log(ctl.summary())
-        results = [{"target": target_name(t), **({"a": before} if before else {}), "claim": x.ins, **measure.estimate(x, m), "seeds": x.seeds, "program": x.program, **({"with": x.inner} if x.inner else {}), **({"places": where[t, x.text]} if (t, x.text) in where else {}), **({"measured": m} if m else {}), **({"in_small_steps": slowly[i]} if i in slowly else {})}
+        results = [{"target": target_name(t), **({"a": before} if before else {}), "claim": x.ins, **measure.estimate(x, m), "seeds": x.seeds, "program": x.program, **(at_step(e.schema, x.program["steps"], x.at[0]) if x.at else {}), **({"with": x.inner} if x.inner else {}), **({"places": where[t, x.text]} if (t, x.text) in where else {}), **({"measured": m} if m else {}), **({"in_small_steps": slowly[i]} if i in slowly else {})}
                    for i, (t, before, x) in enumerate(rows) for m in [more.get(i)]]
         as_known = [{"target": target_name(t), "claim": x.ins, **measure.estimate(x, None), "known": e.known.get(target_name(t), 0), "program": x.program} for t, x in known.items()]
         return {"component": e.schema.raw["component"], "seed": seed, "budget_ins": int(budget), "spent": int(e.spent), "odd": f.odd, "held_once": f.once, **({"learned": s.source.learned()} if compared else {}), **({"on": on} if (on := e.on) else {}),
@@ -1684,10 +1688,10 @@ def main():
     res = find(folder, a.seed, a.budget, a.jobs, lambda m: print(f"[{time.time() - start:.0f}s] {m}", file=sys.stderr, flush=True), a.groups, lambda best: in_one_piece(Path(f"{out}.part"), json.dumps(best)), a.given, a.places, a.leave, a.pairs, not a.untimed, a.compared)
     out.write_text(json.dumps(res))
     Path(f"{out}.part").unlink(missing_ok=True)
-    known, own = collections.Counter(), Schema(json.loads((folder / "schema.json").read_text())).settings
+    known, schema = collections.Counter(), Schema(json.loads((folder / "schema.json").read_text()))
     for _, d in replay.load([a.component]):
         for t, v in d["costs"].items():
-            k = t, bool(set().union(*map(names, d["program"]["steps"])) & own)
+            k = t, bool(set().union(*map(names, d["program"]["steps"])) & schema.settings)
             known[k] = max(known[k], v)
     if "on" in res:
         print("found with " + ", ".join(res["on"]))
@@ -1699,11 +1703,11 @@ def main():
             print(f"{t:32} {r['claim']:>15,}  in one step: " + ", ".join(f"{n} {v:,}" for n, v in sorted(r["with"].items(), key=lambda x: -x[1])))
         elif r["claim"] >= NEGLIGIBLE_COST:
             had = known[t, "settings" in r]
-            mark = "NEW HIGH" if not r.get("operator") and r["claim"] > replay.SLOWER_FACTOR * had else ""
+            mark = "NEW HIGH" if not needs_front(schema, r) and r["claim"] > replay.SLOWER_FACTOR * had else ""
             print(f"{t:32} {r['claim']:>15,}  saved {had:>15,}  {mark}")
         if r["claim"] >= NEGLIGIBLE_COST:
             spread = f"with {len(r['seeds'])} seeds {min(r['seeds']):,} to {max(r['seeds']):,}"
-            print(" " * 8 + "; ".join([spread, *(["with the setting " + ", ".join(r["settings"])] if "settings" in r else []), *([f"after {r['a']}, which nobody outside can bring about"] if r.get("operator") else []), *([measure.told(r["measured"])] if "measured" in r else [])]))
+            print(" " * 8 + "; ".join([spread, *(["with the setting " + ", ".join(r["settings"])] if "settings" in r else []), *([f"after {r['a']}, which nobody outside can bring about" if needs_front(schema, r) else "inside a call that nobody outside can bring about"] if r.get("operator") else []), *([measure.told(r["measured"])] if "measured" in r else [])]))
         if r["claim"] >= NEGLIGIBLE_COST and "in_small_steps" in r:
             print(" " * 8 + waiting.shown(r["in_small_steps"]))
     for r in res.get("unconfirmed", ()):

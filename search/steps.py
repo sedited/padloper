@@ -4,7 +4,7 @@ import collections
 import copy
 import json
 
-LATER_ROUNDS, PART_SEPARATOR = 1000, "+"
+LATER_ROUNDS = 1000
 
 
 def is_object(a):
@@ -50,26 +50,29 @@ def outside(schema, steps):
     return sorted({n for s in steps for n in names(s)} & schema.outside)
 
 
-def behind(schema, steps, call, at=None):
+def behind(schema, steps, call, at):
     if not schema.outside:
         return []
-    if at is None:
-        there = [i for i, s in enumerate(steps) if call in names(s)] or [i for i, s in enumerate(steps) if not names(s) & schema.outside]
-        at = max(there, default=len(steps) - 1)
-    beside = names(steps[at]) - {call} if steps and "s" in steps[at] and call in names(steps[at]) - schema.outside else set()
-    return outside(schema, steps[:at]) + sorted(beside & schema.outside - set(outside(schema, steps[:at])))
+    front = outside(schema, steps[:at])
+    beside = names(steps[at]) & schema.outside if "s" in steps[at] and call not in schema.outside else set()
+    return front + sorted(beside - {*front})
+
+
+def by_operator(schema, steps):
+    return bool({*outside(schema, steps)} - schema.settings)
+
+
+def at_step(schema, steps, at):
+    return {"step": at, **({"operator": True} if by_operator(schema, steps[:at + 1]) else {})}
 
 
 def labelled(schema, d):
     if "program" not in d:
         return d
     steps = d["program"]["steps"]
-    own, made = outside(schema, steps) if d["what"] in ("loop", "open") else settings(schema, steps), []
-    if d["what"] == "state":
-        made = outside(schema, steps)
-    elif "target" in d:
-        made = behind(schema, steps, d["target"].split(":", 1)[1].split(PART_SEPARATOR)[0])
-    return {**d, **({"settings": own} if own else {}), **({"operator": True} if set(made) - schema.settings else {})}
+    own = outside(schema, steps) if d["what"] in ("loop", "open") else settings(schema, steps)
+    made = by_operator(schema, steps if d["what"] == "state" else steps[:d["cut"][0]] if d.get("cut") else ())
+    return {**d, **({"settings": own} if own else {}), **({"operator": True} if made else {})}
 
 
 def without(steps, calls):

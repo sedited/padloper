@@ -156,7 +156,8 @@ The memory (`--memory`) has a file for each component, a line for each find, `wo
 stays, and beside it up to four finds for the same call or part whose work is done at other places in the code; for loops the best of each call, list and trigger; `open` are loops that were not confirmed in time, the next job of the kind `loops`
 begins with them. Of the states in which the same levels are high two stay: the cheapest, and the one in which the most light calls cost
 clearly more or less than there. States and finds with a call in front that only the operator can make are marked `operator`: they have places of their own, are compared only with each other, and
-pairs are tried behind such a state as seldom as behind one with a setting. Lines of an older memory get the mark when they are read. Each state is asked for these costs (`light`) when it is checked. Finds by time have places of their own, and one counts as better or as a gain only if it is more than a quarter above
+pairs are tried behind such a state as seldom as behind one with a setting. `find.py` tells the expensive `step` of each find and marks it by the steps up to and with this one, so also what runs inside such a call. In an older memory, which
+has no `step`, only states and the finds of `pairs` get the mark when they are read. Each state is asked for these costs (`light`) when it is checked. Finds by time have places of their own, and one counts as better or as a gain only if it is more than a quarter above
 what the memory knows for the same part or the same calling step, by time or by the estimate of an ordinary find.
 It belongs to a worker: after a new build the finds run again before they count. `--fill` puts earlier results and
 saved programs into it; without that the run begins from nothing. What is
