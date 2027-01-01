@@ -34,6 +34,8 @@ COST_FIELDS = [*ANSWER_FIELDS[:10], *TIME_FIELDS]
 PRICE = json.loads((Path(__file__).parent / "price.json").read_text())
 # fitted to measured times: 409 on the processor in price.json, anything from 300 to 500 fits nearly as well
 MISS_INSTRUCTIONS = PRICE["miss"]
+# measured with programs that only write fresh memory: 0.33 ns each, where an instruction that misses nothing takes 0.075
+KERNEL_INSTRUCTIONS = PRICE["kernel"]
 TIME_PREFIX, LEAST_TIME_GAIN, LEAST_TIME_LEAD, LEAD_BELOW_CAUSE_COST = "time:", 1.1, 1.25, 2
 SHARED_SLOTS, PLACES_PER_CALL, PLACE_BYTES = 1 << 16, 1 << 20, 16
 PR_SET_PDEATHSIG, ENDING_TAKES_S = 1, 1
@@ -302,7 +304,7 @@ def loop_key(schema, tail, a):
 
 
 def estimated_time(ins, kernel, misses):
-    return ins + (kernel or 0) + MISS_INSTRUCTIONS * misses
+    return round(ins + KERNEL_INSTRUCTIONS * (kernel or 0) + MISS_INSTRUCTIONS * misses)
 
 
 def kept_counts(kernel, misses):
@@ -334,7 +336,7 @@ def warn_of_other_processor():
     except OSError:
         cpu = ""
     if cpu != PRICE["cpu"]:
-        print(f"warning: estimated times are for {PRICE['cpu']}, this is {cpu or 'an unknown processor'}: measure `miss` in search/price.json again", file=sys.stderr, flush=True)
+        print(f"warning: estimated times are for {PRICE['cpu']}, this is {cpu or 'an unknown processor'}: measure the prices in search/price.json again", file=sys.stderr, flush=True)
 
 
 def by_time(target):

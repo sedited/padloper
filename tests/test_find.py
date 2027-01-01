@@ -1694,6 +1694,12 @@ class FindTest(unittest.TestCase):
             self.assertLessEqual(e2.spent, (find.CARRY_SHARE / 2) * e2.budget)
             self.assertLess(e2.asks, 40)
 
+    def test_kernel_instructions_have_a_price_of_their_own(self):
+        a = {"calls": {"Add": {"max": 5000, "max_step": 0, "max_at": 0, "max_kins": 1000, "max_l2": 10}}}
+        with mock.patch.multiple(engine, KERNEL_INSTRUCTIONS=2.5, MISS_INSTRUCTIONS=100):
+            self.assertEqual(engine.with_times(a["calls"], a)["time:Add"]["max"], 8500)
+            self.assertEqual(engine.estimated_time(5000, None, 0), 5000)
+
     def test_beside_confirmation_not_starved_after_label_when_slowest_empty(self):
         sc = Schema(RAW)
         primary = Find(int(2e8), int(1e8), {"steps": [{"c": "Add", "a": {"t": 0, "p": 0}}], "digest": "none"}, at=(0, 0))

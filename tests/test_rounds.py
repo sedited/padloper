@@ -101,16 +101,16 @@ class MemoryTest(unittest.TestCase):
 
     def test_another_price_changes_what_is_saved_and_is_no_gain(self):
         slow = lambda: {"results": [{"target": "time:Small", "claim": 10**8, "program": {"steps": []}, "estimate": engine.estimated_time(10**8, 10**7, 10**6), "kernel": 10**7, "misses": 10**6}]}
-        with mock.patch.object(engine, "MISS_INSTRUCTIONS", 400):
+        with mock.patch.multiple(engine, KERNEL_INSTRUCTIONS=1, MISS_INSTRUCTIONS=400):
             self.assertEqual([now for *_, now, _ in self.m.add(take.lines_of_result(slow(), "x"))], [510_000_000])
-        with mock.patch.object(engine, "MISS_INSTRUCTIONS", 800):
+        with mock.patch.multiple(engine, KERNEL_INSTRUCTIONS=1, MISS_INSTRUCTIONS=800):
             self.assertEqual([(d["cost"], d["estimate"]) for d in self.m.of("find")], [(910_000_000, 910_000_000)])
             self.assertEqual(self.m.add(take.lines_of_result(slow(), "y")), [])
         self.assertEqual(engine.priced({"target": "call:Small", "cost": 5, "estimate": 7})["estimate"], 7)
 
     def test_a_find_keeps_the_counters_of_its_lower_estimate(self):
         seen = lambda kernel, misses: finder.Find(1000, 1, {"steps": []}, other=(engine.estimated_time(1000, kernel, misses), kernel, misses))
-        with mock.patch.object(engine, "MISS_INSTRUCTIONS", 100):
+        with mock.patch.multiple(engine, KERNEL_INSTRUCTIONS=1, MISS_INSTRUCTIONS=100):
             m = {"kernel_ins": 500, "misses": 20}
             self.assertEqual(measure.estimate(seen(None, 30), m), {"estimate": 3500, "kernel": 500, "misses": 20})
             self.assertEqual(measure.estimate(seen(None, 10), m), {"estimate": 2500, "kernel": 500, "misses": 10})
@@ -249,7 +249,7 @@ class SettingTest(unittest.TestCase):
             self.assertEqual(len(c.candidate("waiting", 0)), 2)
 
     def test_a_find_that_runs_again_gets_its_counters_anew(self):
-        with tempfile.TemporaryDirectory() as d, mock.patch.object(engine, "MISS_INSTRUCTIONS", 400):
+        with tempfile.TemporaryDirectory() as d, mock.patch.multiple(engine, KERNEL_INSTRUCTIONS=1, MISS_INSTRUCTIONS=400):
             (Path(d) / "schema.json").write_text(json.dumps({"sent": {"name": "bytes", "speed": 1}, "prices": [], "triggers": {"person": 0}, "component": "c", "meters": [], "calls": [{"name": "Add", "trigger": ["person"], "args": []}]}))
             c = rounds.Component("c", Path(d), SimpleNamespace(memory=Path(d) / "m", seed=1, jobs=2))
             c.memory.add([{**find(2e8), "misses": 10**6}, {**find(6e8, "time:Add"), "instructions": 2 * 10**8, "misses": 10**6}, {**find(4e8, "step:Add"), "misses": 1}])
