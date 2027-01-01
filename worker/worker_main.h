@@ -192,7 +192,7 @@ struct Cost {
 struct Inside {
     static inline const Counter* by{nullptr}; // null: not counted now
     static inline u64 sum{0}, base{0}, times{0}, around{0}; // `around`: what counting once adds to the call
-    template <typename F> __attribute__((noinline)) static auto count(F&& f)
+    template <typename F> __attribute__((always_inline)) static auto count(F&& f)
     {
         struct Back { const Counter* c{std::exchange(by, nullptr)}; u64 from{c->read()}; ~Back() { const u64 v = c->read() - from; sum += v > base ? v - base : 0; ++times; by = c; } } back;
         return f();
@@ -215,15 +215,30 @@ struct Marks {
     static void add(const void* q, i64 size) { const auto p = uintptr_t(q); if (!p || !*within) return; flip(made, p); inside += size; if (own) { flip(mine, p); back += size; } }
     static void take(const void* q, i64 size) { const auto p = uintptr_t(q); if (!p || !has(made, p)) return; flip(made, p); inside -= size; if (has(mine, p)) { flip(mine, p); back -= size; } }
 };
-#define PADLOPER_MADE(p, size) if (padloper::Marks::on) [[unlikely]] padloper::Marks::add(p, size)
-#define PADLOPER_GONE(p, size) if (padloper::Marks::on) [[unlikely]] padloper::Marks::take(p, size)
-#define PADLOPER_INSIDE(call) if (padloper::Inside::by) [[unlikely]] return padloper::Inside::count([&] { return call; })
+// All that an allocation does only for programs that ask, behind one question: everything that stands in the allocation functions themselves
+// is counted in every call that allocates, and makes them too large to be built into operator delete.
+struct More {
+    static inline bool on{false};
+    static void set() { on = Inside::by || Marks::on; }
+    // `gone`: the piece that f gives back; `n`: what it takes.
+    template <typename F> __attribute__((noinline)) static auto ask(F&& f, void* gone, size_t n)
+    {
+        struct Back { Back() { on = false; } ~Back() { on = true; } } back; // f comes here again
+        if (Marks::on) return marked(f, gone, n);
+        return Inside::count(f);
+    }
+    template <typename F> __attribute__((noinline)) static auto marked(F& f, void* gone, size_t n)
+    {
+        if (gone) Marks::take(gone, heap_size(gone));
+        const auto all = [&] { if (Inside::by) return Inside::count(f); return f(); };
+        if constexpr (std::is_void_v<decltype(f())>) all(); else { void* const p = all(); if (void* const q = p ? p : n ? gone : nullptr) Marks::add(q, heap_size(q)); return p; }
+    }
+};
+#define PADLOPER_MORE(gone, n, call) if (padloper::More::on) [[unlikely]] return padloper::More::ask([&] { return call; }, gone, n)
 // What an adapter does for itself inside a measured call, in a callback for example: what it allocates as long as one of these lives is not the component's.
 struct OwnWork { OwnWork() { ++Marks::own; } ~OwnWork() { --Marks::own; } };
 #else
-#define PADLOPER_MADE(p, size)
-#define PADLOPER_GONE(p, size)
-#define PADLOPER_INSIDE(call)
+#define PADLOPER_MORE(gone, n, call)
 struct OwnWork { OwnWork() {} };
 #endif
 
@@ -279,7 +294,7 @@ struct Meter {
         u64 least = ~u64{0}, none = least, around = least; empty = Inside::base = Inside::around = 0;
         for (int i = 0; i < 50; ++i) {
             begin(); run([] {}); least = std::min(least, last.ns);
-            Inside::sum = 0; inside = true; begin(); run([] { Inside::count([] {}); }); inside = false;
+            Inside::sum = 0; inside = true; begin(); run([] { More::ask([] {}, nullptr, 0); }); inside = false;
             none = std::min(none, Inside::sum); around = std::min(around, last.ins);
         }
         empty = least; Inside::base = none; Inside::around = around;
@@ -380,11 +395,11 @@ struct Meter {
         begun = ins.read(); beside += begun - now;
         const u64 k0 = kins.read(), l0 = l2.read(), u0 = ins.read();
 #ifdef PADLOPER_FULL
-        const u64 got0 = g_got, i0 = Inside::sum, n0 = Inside::times; Inside::by = inside ? &ins : nullptr; const u64 t0 = ins.ns();
+        const u64 got0 = g_got, i0 = Inside::sum, n0 = Inside::times; Inside::by = inside ? &ins : nullptr; More::set(); const u64 t0 = ins.ns();
 #endif
         f();
 #ifdef PADLOPER_FULL
-        const u64 t1 = ins.ns(); Inside::by = nullptr;
+        const u64 t1 = ins.ns(); Inside::by = nullptr; More::set();
         if (Places::n) Places::turn(Places::NOBODY);
         last.ns += t1 - t0 > empty ? t1 - t0 - empty : 0; last.got += g_got - got0; last.freed += g_got - got0 - (g_live - live0); last.alloc_ins += Inside::sum - i0;
         high = std::max(high, level + std::max(g_peak, top_live) - live0); level += g_live - live0;
@@ -999,7 +1014,7 @@ struct Runner {
     {
         if (p.make) { Component::making = true; Component::made.clear(); }
 #ifdef PADLOPER_FULL
-        Marks::on = false; if (p.rounds && want("made")) Marks::begin(m.begun); // a copy has it from the state it starts from
+        Marks::on = false; if (p.rounds && want("made")) Marks::begin(m.begun); More::set(); // a copy has it from the state it starts from
 #endif
         start = m.now = m.ins.read();
         const int n = p.steps.size(); const int from = p.rounds ? p.from : n;
@@ -1405,24 +1420,24 @@ void* __real_malloc(size_t); void __real_free(void*); void* __real_calloc(size_t
 __attribute__((visibility("hidden"))) constinit inline uintptr_t padloper_large = padloper::Large::BASE; // not const: read from memory it takes no instruction of its own
 PADLOPER_WHOLE inline void* padloper_take(size_t n)
 {
-    if (void* p = padloper::g_large.take(n)) { padloper::note_alloc(padloper::g_large.size(p)); PADLOPER_MADE(p, padloper::g_large.size(p)); return p; }
-    void* p = __real_malloc(n); padloper::note_alloc(malloc_usable_size(p)); PADLOPER_MADE(p, malloc_usable_size(p)); return p;
+    if (void* p = padloper::g_large.take(n)) { padloper::note_alloc(padloper::g_large.size(p)); return p; }
+    void* p = __real_malloc(n); padloper::note_alloc(malloc_usable_size(p)); return p;
 }
-PADLOPER_WHOLE inline void padloper_give(void* p) { PADLOPER_GONE(p, padloper::g_large.size(p)); padloper::g_live -= padloper::g_large.size(p); padloper::g_large.give(p); }
-void* __wrap_malloc(size_t n) { PADLOPER_INSIDE(__wrap_malloc(n)); if (n >= padloper::Large::LEAST) [[unlikely]] return padloper_take(n); void* p = __real_malloc(n); padloper::note_alloc(malloc_usable_size(p)); PADLOPER_MADE(p, malloc_usable_size(p)); return p; }
-void* __wrap_calloc(size_t a, size_t b) { PADLOPER_INSIDE(__wrap_calloc(a, b)); void* p = __real_calloc(a, b); padloper::note_alloc(malloc_usable_size(p)); PADLOPER_MADE(p, malloc_usable_size(p)); return p; }
-void __wrap_free(void* p) { PADLOPER_INSIDE(__wrap_free(p)); if (uintptr_t(p) >= padloper_large) [[unlikely]] return padloper_give(p); PADLOPER_GONE(p, malloc_usable_size(p)); padloper::g_live -= malloc_usable_size(p); __real_free(p); }
+PADLOPER_WHOLE inline void padloper_give(void* p) { padloper::g_live -= padloper::g_large.size(p); padloper::g_large.give(p); }
+void* __wrap_malloc(size_t n) { PADLOPER_MORE(nullptr, n, __wrap_malloc(n)); if (n >= padloper::Large::LEAST) [[unlikely]] return padloper_take(n); void* p = __real_malloc(n); padloper::note_alloc(malloc_usable_size(p)); return p; }
+void* __wrap_calloc(size_t a, size_t b) { PADLOPER_MORE(nullptr, b, __wrap_calloc(a, b)); void* p = __real_calloc(a, b); padloper::note_alloc(malloc_usable_size(p)); return p; }
+void __wrap_free(void* p) { PADLOPER_MORE(p, 0, __wrap_free(p)); if (uintptr_t(p) >= padloper_large) [[unlikely]] return padloper_give(p); padloper::g_live -= malloc_usable_size(p); __real_free(p); }
 void* __wrap_realloc(void* q, size_t n)
 {
-    PADLOPER_INSIDE(__wrap_realloc(q, n));
+    PADLOPER_MORE(q, n, __wrap_realloc(q, n));
     if (uintptr_t(q) >= padloper_large) { void* p = n ? __wrap_malloc(n) : nullptr; if (p) memcpy(p, q, std::min(n, padloper::g_large.size(q))); if (p || !n) padloper_give(q); return p; }
-    PADLOPER_GONE(q, malloc_usable_size(q)); padloper::g_live -= malloc_usable_size(q); void* p = __real_realloc(q, n); if (p) padloper::note_alloc(malloc_usable_size(p)); else if (n) padloper::note_alloc(malloc_usable_size(q));
-    PADLOPER_MADE(p ? p : n ? q : nullptr, malloc_usable_size(p ? p : n ? q : nullptr)); return p;
+    padloper::g_live -= malloc_usable_size(q); void* p = __real_realloc(q, n); if (p) padloper::note_alloc(malloc_usable_size(p)); else if (n) padloper::note_alloc(malloc_usable_size(q));
+    return p;
 }
 }
 void* operator new(size_t n) { void* p = __wrap_malloc(n); if (!p) throw std::bad_alloc{}; return p; }
 void* operator new[](size_t n) { return operator new(n); }
-void* operator new(size_t n, std::align_val_t al) { PADLOPER_INSIDE(operator new(n, al)); void* p = aligned_alloc(size_t(al), (n + size_t(al) - 1) & ~(size_t(al) - 1)); if (!p) throw std::bad_alloc{}; padloper::note_alloc(malloc_usable_size(p)); PADLOPER_MADE(p, malloc_usable_size(p)); return p; }
+void* operator new(size_t n, std::align_val_t al) { PADLOPER_MORE(nullptr, n, operator new(n, al)); void* p = aligned_alloc(size_t(al), (n + size_t(al) - 1) & ~(size_t(al) - 1)); if (!p) throw std::bad_alloc{}; padloper::note_alloc(malloc_usable_size(p)); return p; }
 void operator delete(void* p) noexcept { __wrap_free(p); }
 void operator delete[](void* p) noexcept { __wrap_free(p); }
 void operator delete(void* p, size_t) noexcept { __wrap_free(p); }
