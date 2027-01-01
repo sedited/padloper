@@ -207,7 +207,7 @@ struct Marks {
     static void begin(const u64& running)
     {
         const auto map = [] { void* p = mmap(nullptr, size_t{1} << (SPACE - 4 - 3), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0); return p == MAP_FAILED ? nullptr : static_cast<u64*>(p); };
-        if (!made) { made = map(); mine = map(); }
+        if (!made) { made = map(); mine = map(); } else for (u64* const old : {made, mine}) if (old) madvise(old, size_t{1} << (SPACE - 4 - 3), MADV_DONTNEED); // of a program before in this process
         within = &running; inside = back = 0; on = made && mine;
     }
     static bool flip(u64* bits, uintptr_t p) { u64& x = bits[p >> 10]; const u64 b = u64{1} << (p >> 4 & 63); x ^= b; return x & b; }
@@ -999,7 +999,7 @@ struct Runner {
     {
         if (p.make) { Component::making = true; Component::made.clear(); }
 #ifdef PADLOPER_FULL
-        if (p.rounds && want("made")) Marks::begin(m.begun);
+        Marks::on = false; if (p.rounds && want("made")) Marks::begin(m.begun); // a copy has it from the state it starts from
 #endif
         start = m.now = m.ins.read();
         const int n = p.steps.size(); const int from = p.rounds ? p.from : n;

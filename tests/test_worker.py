@@ -136,6 +136,18 @@ class WorkerTest(unittest.TestCase):
             self.assertAlmostEqual(grown(made[name]) / 30, size, delta=30)
         self.assertNotIn("made", self.loop(step("Keep"))["loop"])
 
+    def test_who_made_what_is_not_left_on_for_the_programs_after_it(self):
+        loop = {"steps": [step("Keep", 1000), step("Look", 9000), step("Hand", 3000)], "loop": {"from": 0, "to": 2, "rounds": 40}, "digest": "none"}
+        plain = {"steps": [step("Look", 9000, n=50)], "digest": "none"}
+        fields = ["loop", "ins", "held", "calls", "max"]
+        without = self.ask({**loop, "only": fields, "tries": [plain]}, "worker_full")["tries"][0]["calls"]["Look"]["ins"]
+        after = self.ask({**loop, "only": [*fields, "made"], "tries": [plain]}, "worker_full")["tries"][0]["calls"]["Look"]["ins"]
+        self.assertAlmostEqual(after / without, 1, delta=.08)
+        _, b, c = self.ask({**loop, "tries": [plain, loop, {**loop, "only": ["loop", "held"]}]}, "worker_full")["tries"]
+        self.assertAlmostEqual(grown(b["loop"]["made"]["component"]) / 30, 1016, delta=60)
+        self.assertLess(b["loop"]["made"]["component"][-1], 45000)
+        self.assertNotIn("made", c["loop"])
+
     def test_the_rounds_have_what_a_skipped_call_had_set_off(self):
         a = self.loop(step("Fail", 1000, 5000), step("Look"), exe="worker_full")
         self.assertEqual(a["loop"]["skipped"], [1] * 40)
