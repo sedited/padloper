@@ -1291,6 +1291,35 @@ class LoopsTest(unittest.TestCase):
         rows = loops.take.lines_of_loops(l.open, "loops 2")
         self.assertEqual([(r["what"], r["cost"], r["program"]["steps"]) for r in rows], [("open", 100, steps_(2)), ("open", 150, steps_(3))])
 
+    def test_what_waits_and_beats_the_confirmed_is_confirmed_first(self):
+        one = lambda p: loops.looped([], [{"c": "Give", "a": {"t": {"r": 1, "k": [1]}, "p": p}, "n": 1}], 30)
+        line = lambda what, cost, p, rate="per_byte": {"what": what, "list": rate, "call": "Give", "cost": cost, "program": one(p)}
+        known = [line("loop", 100, 1), line("open", 101, 2), line("open", 300, 3), line("open", 200, 4), line("open", 9e9, 5, "per_second"), line("open", 999, 6)]
+        self.assertEqual(loops.ahead_of_all(known, [one(p) for p in range(1, 6)]), [one(3), one(5)])
+
+    def test_a_job_that_only_confirms_does_nothing_else(self):
+        program = loops.looped([], [{"c": "Give", "a": {"t": {"r": 1, "k": [1]}, "p": 1}, "n": 1}], 30)
+        row = {"list": "per_byte", "call": "Give", "per_byte": 7, "program": program}
+        x = loops.Loop([], program["steps"], ("person", "Give", 0, (0,)), (0, 0), {"setup": 0, "paid": [0] * 5, "loop": {"ins": [1]}})
+        for held in (True, False):
+            l = loops.Loops(Toy(), 4e9, 5, None, timed=False)
+            l.work = l.mix = lambda *a, **k: self.fail("more than confirming")
+            l.e.log = lambda line: None
+            l.keep = lambda x: kept.append(x) or [0] * held
+            kept = []
+            with mock.patch.object(loops.Loops, "run", lambda *a, **k: [{"ok": held}]), mock.patch.object(loops.Loops, "rated", lambda *a: [x] * held):
+                l.search([], saved=([], [program]), waiting=[row], ahead=[program], only=True)
+            self.assertEqual((kept, l.open), ([x] * held, []))
+        l = loops.Loops(Toy(), 4e9, 5, None, timed=False)
+        l.e.log = lambda line: None
+
+        def one_pace(*a, life, **k):
+            l.e.not_run = getattr(l.e, "not_run", 0) + (life == loops.PASS_S[1])
+            return [{"ok": True} if life == loops.PASS_S[0] else None]
+        with mock.patch.object(l, "run", one_pace), mock.patch.object(l, "rated", lambda *a: []):
+            l.search([], saved=([], [program]), waiting=[row], ahead=[program], only=True)
+        self.assertEqual([d["per_byte"] for d in l.open], [7])
+
     def grouped(self, names, one):
         schema = Schema({"component": "grouped", "meters": [], "limits": {}, "prices": [], "calls": [{"name": n, "trigger": ["person"], "args": [], **({"finish": True} if n == "Eval" else {})} for n in (*names, "Eval")]})
 

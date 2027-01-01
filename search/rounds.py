@@ -26,11 +26,15 @@ from steps import count, finished, names, settings
 HERE = Path(__file__).resolve().parent
 FAILED_JOBS_IN_A_ROW, SHORTEST_LOOPS_S, LONGEST_LOOPS_S = 3, 120, 1800
 WAITING_TURN_S, JOB_LIMIT_S = 120, 3600
+# a heavy loop needs up to 200 s for its proof
+CLOSING_LOOPS_S = 600
 # never reached: such a job ends by itself when its pairs are tried, on eight components after 7e11 to 4e12
 GROUPS_BUDGET = 1e13
 STATE_RUN_CAP, LABEL_CAP, NEW_CAUSE_GAIN = 3e11, 1e11, 10
 CHEAP_STATE_EVERY, SETTING_STATE_EVERY = 6, 10
 KEY_PREFIX_LENGTH, CARRIED_STATES_PER_JOB, MEMORIES_READ, CARRY_SOURCE = 12, 8, 64, "finds of"
+# of 43 programs in one job only 13 got a turn with the money there was
+CARRIED_FINDS_PER_JOB = 12
 ONE_AT_A_TIME = "forms", "wake", "carry", "waiting", "loops", "compared", "groups"
 GUESSED_GB_PER_PROCESS, MEMORY_MARGIN, FREE_MEMORY_SHARE, WATCH_EVERY_S = 0.5, 1.2, 0.9, 3
 JOB_KINDS = "forms", "search", "wake", "carry", "pairs", "waiting", "loops", "compared", "groups", "without"
@@ -162,10 +166,12 @@ class Component:
         for name, l in [x for turn in itertools.zip_longest(*turns) for x in turn if x][:CARRIED_STATES_PER_JOB]:
             given.setdefault(name, []).extend(l)
         least = take.least_cause(take.dearest(own))
-        finds = [d for d in own if d["what"] == "find" and d["cost"] >= least and not d.get("old") and not d.get("settings") and not by_time(d["target"]) and not made_by(d["program"]) and not d.get("from", "").startswith(CARRY_SOURCE)] if any(values.values()) else []
-        if not any(given.get(name) for name in values):
-            finds = [d for d in finds if d["n"] not in done.get(self.name, ())]
-            given |= {**values, self.name: finds} if finds else {}
+        finds = [d for d in own if d["what"] == "find" and d["cost"] >= least and not d.get("old") and not d.get("settings") and not by_time(d["target"])] if any(values.values()) else []
+        top = transfer.known_costs(finds)
+        finds = [d for d in finds if (d["cost"] == top[d["target"]] if made_by(d["program"]) else not d.get("from", "").startswith(CARRY_SOURCE))]
+        fresh, known = [d for d in finds if d["n"] not in done.get(self.name, ())], {name: [d for d in values[name] if d["n"] in done.get(name, ())] for name in values}
+        if fresh and any(known.values()):
+            given = {**known, self.name: sorted(fresh, key=lambda d: (not made_by(d["program"]), -d["cost"]))[:CARRIED_FINDS_PER_JOB]}
         elif all(len(given[name]) == len(values[name]) for name in values):
             given[self.name] = finds
         return {name: lines for name, lines in given.items() if lines}
@@ -198,11 +204,11 @@ class Component:
         return any(d["what"] == "open" and d["cost"] > CLEARLY_MORE * best.get((d["list"], d["call"]), 0) and d["cost"] >= take.LEAST_RATES[d["list"] == "per_second"] for d in lines)
 
     def loops(self, what, out):
-        seed, time_for_it = what
+        seed, time_for_it, *more = what
         open_before = [d["n"] for d in self.memory.of("open")]
         lines = lambda rows: take.lines_of_loops(rows, f"loops {seed}")
         try:
-            rows = self.call("loops", self.memory.path, "--seconds", round(time_for_it), "--seed", seed, "--untimed", "--forget", out=out)
+            rows = self.call("loops", self.memory.path, "--seconds", round(time_for_it), "--seed", seed, "--untimed", "--forget", *more, out=out)
         except Exception:
             if Path(f"{out}.json").exists():
                 self.add(lines(json.loads(Path(f"{out}.json").read_text())))
@@ -393,6 +399,11 @@ def turn_of_loops(rows, share):
     return due, min(LONGEST_LOOPS_S, max(SHORTEST_LOOPS_S, before))
 
 
+def owed(ways, late, running, most):
+    some = {way: late[way] for way in ways if late.get(way)}
+    return max(some, key=some.get, default=None) if sum(job.jobs for job in running if job.kind == "loops") < most else None
+
+
 def without_gain(rows):
     return rows[max((i for i, r in enumerate(rows) if r["score"] > 0), default=-1) + 1:]
 
@@ -407,17 +418,17 @@ def is_dry(rows, kind):
     return len(idle) > (kind in DRAWN_AT_RANDOM) and seconds(idle) > max(patience, RESTING_TIME_SHARE * seconds(rows))
 
 
-def something_new(log, component, kind, givers=None):
+def something_new(log, component, kind, givers=None, makers=()):
     last = [r for r in log if (r["component"], r["kind"]) == (component, kind)][-1]
     since = [r for r in log if r["at"] > last["at"] - last["seconds"] and r is not last]
     if kind == "pairs":
         return any(r["states"] for r in since if r["component"] == component)
-    others = {r["component"] for r in since} - {component} if givers is None else givers
-    return kind in ("loops", "carry") and any((r["score"] > 0 or r.get("woken", 0) > 0) for r in since if r["kind"] != "loops" and r["component"] in ({component} if kind == "loops" else others))
+    others = {component} if kind == "loops" else ({r["component"] for r in since} - {component} if givers is None else givers) | ({component} if makers else set())
+    return kind in ("loops", "carry") and any((r["score"] > 0 or r.get("woken", 0) > 0) for r in since if r["component"] in others and (r["kind"] != "loops" or kind == "carry" and r["component"] in makers))
 
 
-def resting(log, rows, component, givers=None):
-    return [k for k in dict.fromkeys(r["kind"] for r in rows) if is_dry(rows, k) and not something_new(log, component, k, givers)]
+def resting(log, rows, component, givers=None, makers=()):
+    return [k for k in dict.fromkeys(r["kind"] for r in rows) if is_dry(rows, k) and not something_new(log, component, k, givers, makers)]
 
 
 def brought_last(rows, component):
@@ -429,10 +440,10 @@ def brought_last(rows, component):
     return f"{component}: {', '.join([*best, f'gain {r['score']}'])} by {r['kind']} after {r['at'] / 60:.0f} minutes, then {seconds(idle) / 60:.0f} minutes of its own without anything"
 
 
-def outcome(log, rows, component, givers=None):
+def outcome(log, rows, component, givers=None, makers=()):
     last = {r["kind"]: r for r in rows}
     failing = [f"{k} {'keeps failing' if keeps_failing(rows, k) else 'failed'}, last with: {r['failed']}" for k, r in last.items() if r.get("failed")]
-    return "; ".join([brought_last(rows, component), *[f"at rest: {', '.join(l)}" for l in [resting(log, rows, component, givers)] if l], *failing])
+    return "; ".join([brought_last(rows, component), *[f"at rest: {', '.join(l)}" for l in [resting(log, rows, component, givers, makers)] if l], *failing])
 
 
 def next_job(ways, log):
@@ -508,7 +519,7 @@ def main():
     ap.add_argument("--processes", type=int, default=os.cpu_count() or 1, help="processes of all jobs together, all processors if it is left out")
     ap.add_argument("--gb", type=float, help="memory for all jobs together, most of what is free if it is left out")
     ap.add_argument("--budget", type=float, default=DEFAULT_BUDGET, help="instructions of an ordinary search")
-    ap.add_argument("--loop-share", type=float, default=0.25, help="the part of the time of a component that jobs of the kind `loops` may take")
+    ap.add_argument("--loop-share", type=float, default=0.25, help="the part of the time of a component that jobs of the kind `loops` get, ahead of all others, unless they bring nothing any more")
     ap.add_argument("--seed", type=int, default=1000, help="seed of the first search; later ones count up")
     ap.add_argument("--kinds", nargs="+", default=JOB_KINDS[:-1], help="kinds of jobs to do")
     ap.add_argument("--leave", nargs="+", default=["begin", "alone"], help="phases that the kind `without` leaves out")
@@ -542,7 +553,7 @@ def main():
     folder, before, start = Path(f"{a.log}.jobs"), log[-1]["at"] if log else 0, time.time()
     folder.mkdir(parents=True, exist_ok=True)
     a.end = start + 3600 * a.hours
-    most, running, started = a.gb or FREE_MEMORY_SHARE * memory_left() / 1e9, {}, len(log)
+    most, running, late, closed, started = a.gb or FREE_MEMORY_SHARE * memory_left() / 1e9, {}, {}, set(), len(log)
     keys = {n: c.key[:KEY_PREFIX_LENGTH] for n, c in components.items()}
     room = most * min(1, a.jobs / a.processes)
     print(f"{a.processes} processes and {most:.1f} GB for all jobs together", flush=True)
@@ -556,34 +567,42 @@ def main():
         done = active + collections.Counter((r["component"], r["kind"]) for r in log)
         crossing = {n: [job.what["n"] for job in running.values() if job.name == n and job.kind == "pairs"] for n in components}
         ways, early = {}, {}
+        late.clear()
         for kind in a.kinds:
             for n, c in components.items():
                 if kind == "wake" and "search" in a.kinds and not any(r["kind"] == "search" for r in mine[n]):
                     continue
                 better_waits, dry = kind == "loops" and c.better_loop_waits(), is_dry(mine[n], kind)
                 unproved = dry or kind not in DRAWN_AT_RANDOM and not any(r["score"] > 0 for r in mine[n] if r["kind"] == kind)
-                if keeps_failing(mine[n], kind) or active[n, kind] and (unproved or kind in ONE_AT_A_TIME) or dry and not better_waits and not something_new(log, n, kind, c.givers):
+                if keeps_failing(mine[n], kind) or active[n, kind] and (unproved or kind in ONE_AT_A_TIME) or dry and not better_waits and not something_new(log, n, kind, c.givers, transfer.makers(c.schema)):
                     continue
                 if (what := c.candidate(kind, done[n, kind], crossing[n], dry)) is not None:
                     due, turn = turn_of_loops(mine[n], a.loop_share)
                     if kind == "loops":
                         (ways if due > -turn * better_waits else early)[n, kind] = what, turn
+                        if due >= turn or better_waits and due > 0:
+                            late[n, kind] = better_waits, due / turn
                     else:
                         ways[n, kind] = what
         return ways or ({} if running else early)
+
+    def ways_at_the_end():
+        active = {job.name for job in running.values() if job.kind == "loops"}
+        done = collections.Counter(r["component"] for r in log if r["kind"] == "loops")
+        return {(n, "loops"): (c.candidate("loops", done[n]), CLOSING_LOOPS_S, "--confirm") for n, c in components.items() if "loops" in a.kinds and n not in closed | active and c.better_loop_waits()}
 
     def begin(pool, now, ways):
         free, used = a.processes - sum(job.jobs for job in running.values()), sum(job.used for job in running.values())
         left = min(memory_left() / 1e9, most - used) - sum(max(0, job.need - job.used) for job in running.values())
         while free and ways:
-            n, kind = next_job(list(ways), now)
+            n, kind = owed(ways, late, running.values(), a.loop_share * a.processes) or next_job(list(ways), now)
             if fits := fitting(log, (n, kind), min(a.jobs, a.processes), free, left, not running):
                 job = components[n].begin(kind, ways[n, kind], folder / f"{started}.{n}.{kind}", fits[0], room)
                 job.need = fits[1]
                 running[pool.submit(job.whole)] = job
-                return True
+                return job
             del ways[n, kind]
-        return False
+        return None
 
     def end(job, gains, states):
         short, starved = job.short_of_memory(), job.starved()
@@ -602,13 +621,17 @@ def main():
     with ThreadPoolExecutor(a.processes) as pool:
         changed, told = True, False
         while True:
-            if changed and time.time() < a.end:
+            over = time.time() >= a.end
+            if changed and (not over or ways_at_the_end()):
                 now = [*(r for r in log if not (r.get("failed") and r.get("short"))), *({"component": job.name, "kind": job.kind, "seconds": max(WAITING_TURN_S, job.seconds()), "score": 0} for job in running.values())]
-                ways = ways_now()
+                ways = ways_at_the_end() if over else ways_now()
                 nothing_left = not ways
-                if begin(pool, now, ways):
+                if job := begin(pool, now, ways):
+                    closed |= {job.name} if over else set()
                     started += 1
                     continue
+                if over and not running:
+                    break
                 if nothing_left and not running:
                     print("nothing is left to do: every kind of job rests, has nothing to start from or keeps failing", flush=True)
                     break
@@ -622,7 +645,7 @@ def main():
             for f in done or ():
                 end(running.pop(f), *f.result())
             changed = bool(done) or not running
-    print("what each component brought last:", *(outcome(log, of_this_worker([r for r in log if r["component"] == n], keys[n]), n, c.givers) for n, c in components.items()), sep="\n  ", flush=True)
+    print("what each component brought last:", *(outcome(log, of_this_worker([r for r in log if r["component"] == n], keys[n]), n, c.givers, transfer.makers(c.schema)) for n, c in components.items()), sep="\n  ", flush=True)
 
 
 if __name__ == "__main__":

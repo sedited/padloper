@@ -6,6 +6,7 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "search"))
 import find as finder
@@ -91,6 +92,15 @@ class ChoiceTest(unittest.TestCase):
         log += [row("pairs", 100, 50), row("waiting", 100, 0)]
         self.assertEqual(rounds.next_job(ways, log), ways[1])
         self.assertEqual(rounds.next_job(ways, log + [row("pairs", 1000, 50)]), ways[0])
+
+    def test_loops_that_are_owed_time_come_before_what_gained_more(self):
+        ways, late = {("a", "search"): 1, ("a", "loops"): 1, ("b", "loops"): 1}, {("a", "loops"): (False, 9), ("b", "loops"): (True, 1)}
+        busy = [SimpleNamespace(kind="loops", jobs=18), SimpleNamespace(kind="search", jobs=18)]
+        self.assertEqual(rounds.owed(ways, late, busy, 40), ("b", "loops"))
+        del ways["b", "loops"]
+        self.assertEqual(rounds.owed(ways, late, busy, 40), ("a", "loops"))
+        self.assertIsNone(rounds.owed(ways, late, busy, 18))
+        self.assertIsNone(rounds.owed({("a", "search"): 1}, late, busy, 40))
 
 
 class SettingTest(unittest.TestCase):
@@ -221,6 +231,20 @@ class SettingTest(unittest.TestCase):
                 {"at": 100, "component": "outer", "kind": "carry", "seconds": 10, "score": 0, "states": 0},
                 {"at": 120, "component": "maker", "kind": "wake", "seconds": 10, "score": 0, "states": 0, "woken": 1},
             ], "outer", "carry"))
+
+            own = lambda cost, **more: {"what": "find", "target": f"call:Use {cost}", "cost": cost, "program": {"steps": [{"c": "Use", "a": more}]}}
+            outer.add([own(2e8), own(4e8, v={"made_by": "maker", "program": {}, "at": 0})])
+            marked = lambda: [{"what": "worker", "carried": done}, *(d for d in outer.memory.lines() if d["what"] != "worker")]
+            new = [d["n"] for d in outer.memory.of("find")]
+            for done, due in (({}, {"maker": 1, "outer": 2}), ({"maker": [1]}, {"maker": 1, "outer": 2}), ({"maker": [1], "outer": new}, {}), ({"maker": [1], "outer": new[:1]}, {"maker": 1, "outer": 1})):
+                self.assertEqual({name: len(l) for name, l in outer.of_others(marked()).items()}, due)
+            with unittest.mock.patch.object(rounds, "CARRIED_FINDS_PER_JOB", 1):
+                done = {"maker": [1]}
+                self.assertEqual([d["n"] for d in outer.of_others(marked())["outer"]], new[1:])
+            last, loop = {"at": 100, "component": "outer", "kind": "carry", "seconds": 10, "score": 0}, {"at": 120, "component": "maker", "kind": "loops", "seconds": 10, "score": 3}
+            self.assertFalse(rounds.something_new([last, loop], "outer", "carry", {"maker"}))
+            self.assertTrue(rounds.something_new([last, loop], "outer", "carry", {"maker"}, {"maker"}))
+            self.assertTrue(rounds.something_new([last, {**loop, "component": "outer", "kind": "search"}], "outer", "carry", {"maker"}, {"maker"}))
 
             calls = []
             outer.call = lambda prog, *more, out: calls.append((prog, more, out)) or {"results": []}

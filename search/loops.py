@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import collections
 import copy
 import heapq
 import itertools
@@ -54,6 +55,10 @@ TIMED_WORK, LAST_PRIORITY, CYCLE_PRIORITY = ("mix", "saved", "unfold", "known", 
 UNFOLD_CAP_SHARES = 0.1, 0.6
 START_END, MIX_END, SEARCH_END, GROW_END, PROVE_END, RESTART_END, POLISH_END, SHAKE_END = 0.25, 0.42, 0.5, 0.6, 0.77, 0.83, 0.92, 0.97
 GIVEN_TIME_SHARE, WAKE_TIME_SHARE, MIX_TIME_SHARE, MIX_JUDGE_SHARE, SHRINK_TIME_SHARE, GROUPS_TIME_SHARE, GROUPS_END = 0.5, 0.1, 0.42, 0.12, 0.1, 0.5, 0.7
+# proofs of loops that had waited took 140 to 200 s each with three processes, in a job of 15 minutes this leaves as much for seven
+WAITING_TIME_SHARE = 0.25
+# a proof takes what time it gets: without a limit the first two used up a whole short job
+LEAST_WAITING_S = 30
 # a loop is rated with and without time going by in a round, the better one counts
 PASS_S = 22, 0
 # the last one only if a loop does not last without time going by
@@ -340,7 +345,7 @@ class Loops:
         self.slack = seconds / self.seconds
         self.aside, self.combs, self.pool, self.done, self.todo, self.lost, self.ways, self.old, self.hand, self.first, self.rest, self.failed, self.open, self.waiting = {}, {}, {}, {}, [], [], {}, {}, set(), None, [], set(), [], {}
         self.sums, self.journal = Shared({"tried": 0, "steady": 0, "written": 0, "aside": 0, "second": 0, "given": 0, "busy": 0}), engine.journal
-        self.budget = Budget(engine, money, deadline=self.start + self.seconds, clock=self.now, phases=(*TIMED_WORK, "groups", "wake", "search", "grow", "prove", "restart", "polish", "shake", "measure"))
+        self.budget = Budget(engine, money, deadline=self.start + self.seconds, clock=self.now, phases=(*TIMED_WORK, "waiting", "groups", "wake", "search", "grow", "prove", "restart", "polish", "shake", "measure"))
         self.journal.on.update({f.__name__: f for f in (self.plan, self.take, self.add, self.settle, self.note, self.comb_of, self.paid_for, self.fail)}, judged=lambda steps: self.waiting.pop(steps, None))
         self.lock, self.tell = self.journal.lock, self.journal.tell
         self.calls = [n for n in self.s.calls if n not in self.s.outside and not self.s.calls[n].get("auto") and n not in self.s.build]
@@ -409,7 +414,7 @@ class Loops:
 
     def money(self):
         left = self.budget.remaining_s()
-        return max(1, int(min(self.budget.remaining_ins(), self.width * PROCESS_SPEED * left) / 2 if self.balanced and self.by_money else INSTRUCTIONS_PER_SECOND * left / 2))
+        return max(1, int(min(self.budget.remaining_ins(), self.width * PROCESS_SPEED * left) / 2 if self.balanced and self.by_money else (PROCESS_SPEED if "waiting" in self.budget.stack else INSTRUCTIONS_PER_SECOND) * left / 2))
 
     def closing(self, name, share):
         left = self._left(share)
@@ -1331,6 +1336,17 @@ class Loops:
             self.tell("judged", json.dumps([*before, *tail]))
         self.soon(LAST_PRIORITY, origin, "known", (before, tail))
 
+    def confirmed(self, steps, at):
+        before, tail = flat(steps[:at]), flat(steps[at:])
+        runs, cut = self.cut_off(lambda: [self.run(before, [tail], cap=KNOWN_LOOP_CAP_FACTOR * self.cap, life=pace)[0] for pace in PASS_S])
+        found, good = self.rated(before, tail, (self.first, 0), runs), []
+        for x in found:
+            self.tell("add", x, None)
+            good += self.keep(x)
+        if good or not cut:
+            self.tell("judged", json.dumps(steps))
+        return bool(good)
+
     def judge_all(self, forms, waker):
         def cut_off(t):
             if not self.budget.exhausted():
@@ -1381,9 +1397,22 @@ class Loops:
                 parts.Parts(self.e, self.budget, waker).search([flat(p) for p in programs], self.cap / (2 * FIRST_ROUNDS), found, woken=woken)
             self.judge_all(emitted, waker)
 
-    def search(self, programs, loops=(), inner=(), hand=(), saved=((), ()), others=(), woken=(), waiting=()):
+    def search(self, programs, loops=(), inner=(), hand=(), saved=((), ()), others=(), woken=(), waiting=(), ahead=(), only=False):
         self.waiting = {steps: [{**{k: v for k, v in d.items() if k != "n"}, "unconfirmed": True} for d in waiting if json.dumps(d["program"]["steps"]) == steps] for steps in dict.fromkeys(json.dumps(p["steps"]) for p in saved[1])}
         self.hand, self.first = set(hand), len(programs) + len(loops) + 1
+        if ahead:
+            time_for_it = self._left(1 if only else WAITING_TIME_SHARE)
+            each = max(LEAST_WAITING_S, time_for_it * max(1, self.width // len(CONFIRM_SEEDS)) / len(ahead))
+
+            def confirm(p):
+                with self.budget.phase("waiting", seconds=each):
+                    return self.confirmed(p["steps"], p["loop"]["from"])
+            with self.budget.phase("waiting", seconds=time_for_it):
+                good = self.e.map(confirm, ahead, len(CONFIRM_SEEDS))
+            self.journal.read()
+            self.e.log(f"{sum(good)} of {len(good)} loops that waited were confirmed")
+        if only:
+            return self.ended()
         self.todo = [(10 * share, (origin, share), "unfold", self.journal.put((p, share))) for origin, p in enumerate(programs) for share in UNFOLD_CAP_SHARES]
         for i, p in enumerate(loops):
             used, at = set().union(*map(names, p["steps"])), p["loop"]["from"]
@@ -1450,6 +1479,9 @@ class Loops:
                     best = sorted(self.done, key=lambda key: (key[2], -self.done[key].rows[key[2]][self.rates[key[2]]]))
                     for key, m in zip(best, measure.measured(self.e, [(key[1], self.done[key].rows[key[2]]["program"], self.money()) for key in best], math.inf)):
                         self.tell("note", key, {"measured": m} if m else {})
+        return self.ended()
+
+    def ended(self):
         self.open, self.pool = [*self.unconfirmed(), *(d for l in self.waiting.values() for d in l)], {}
         self.write()
         return self.results()
@@ -1472,6 +1504,17 @@ def given(files, schema, least):
         loops[k], marks[k] = r["program"], marks.get(k, True) and r.get("hand", False)
     hand = [i for i, by in enumerate([*(steps not in searched for steps, _ in found), *marks.values()]) if by]
     return [(json.loads(steps), target) for (steps, _), target in found.items()], list(loops.values()), hand
+
+
+def ahead_of_all(known, saved):
+    best, out, fits = collections.Counter(), {}, {json.dumps(p["steps"]) for p in saved}
+    for d in known:
+        if take.steady(d):
+            best |= collections.Counter({(d["list"], d["call"]): d["cost"]})
+    for d in sorted((d for d in known if d["what"] == "open"), key=lambda d: -d["cost"]):
+        if d["cost"] > CLEARLY_MORE * best[d["list"], d["call"]] and json.dumps(d["program"]["steps"]) in fits:
+            out.setdefault((d["list"], d["call"]), (d["list"] == "per_second", -d["cost"] / max(LEAST_RATE, best[d["list"], d["call"]]), d["program"]))
+    return list({json.dumps(p["steps"]): p for *_, p in sorted(out.values(), key=lambda t: t[:2])}.values())
 
 
 def given_woken(files, schema):
@@ -1532,6 +1575,7 @@ def main():
     ap.add_argument("--setups", type=int, default=1, choices=(1, 2), help="calls in a setup of --groups; with 2 only calls that get no place behind a single one are looked at")
     ap.add_argument("--balance", action="store_true", help="with --groups: put together groups that leave a level as it was, by how much each call moves it")
     ap.add_argument("--seed", type=int, default=0, help="what is drawn at random")
+    ap.add_argument("--confirm", action="store_true", help="only confirm loops that are more expensive than the confirmed ones and were left open")
     ap.add_argument("--given", type=float, default=GIVEN_TIME_SHARE, help="share of the time for the programs that are given, while there is anything else to do")
     a = ap.parse_args()
     e = Engine(Path(a.adapter) if a.adapter else place("out") / a.component, UNLIMITED_BUDGET, a.jobs)
@@ -1546,7 +1590,7 @@ def main():
         e.check_seeds()
         l = Loops(e, a.cap, a.seconds, a.out, a.seed, a.given, not a.untimed, a.budget)
         l.on = e.on
-        out = l.groups(a.setups, a.balance) if a.groups else l.search(programs, loops, inner, hand, saved, [] if a.forget else [d["program"]["steps"] for _, d in replay.load([]) if d["component"] != a.component], woken=woken, waiting=[d for d in known if d["what"] == "open"])
+        out = l.groups(a.setups, a.balance) if a.groups else l.search(programs, loops, inner, hand, saved, [] if a.forget else [d["program"]["steps"] for _, d in replay.load([]) if d["component"] != a.component], woken=woken, waiting=[d for d in known if d["what"] == "open"], ahead=ahead_of_all(known, saved[1]), only=a.confirm)
     finally:
         e.close()
     print(f"{len(programs)} programs, {len(loops)} known loops, {len(saved[0])} saved programs, {len(saved[1])} saved loops, {l.sums['tried']:.0f} loops, {l.sums['steady']:.0f} steady, seed {l.seed}, {time.time() - l.begun:.0f}s, spent {e.spent:.3g}")

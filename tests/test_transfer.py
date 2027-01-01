@@ -197,11 +197,13 @@ class TransferTest(unittest.TestCase):
 
         find = lambda target, cost, *steps: {"what": "find", "target": target, "cost": cost, "program": {"steps": [{"c": c, "a": {}, "n": n} for c, n in steps]}}
         known = [find("call:fill", 2e8 - i, ("fill", 30000 + i), ("do", 1)) for i in range(20)] + [find("call:undo", 3e6, ("do", 400), ("undo", 1))]
-        e = Engine()
-        with mock.patch.object(transfer, "made_values", lambda *_: [[value(maker, ins) for ins in (5 * 10 ** 7, 10 ** 6, 10 ** 4)] for maker in "abc"]):
-            transfer.carry_values(e, [], own=known)
-        self.assertEqual(e.seen, 2e10 + 1)
-        self.assertLess(e.spent, 1.2e11)
+        has_one = {**known[-1], "program": {"steps": [value("a", 5)[2], *known[-1]["program"]["steps"]]}}
+        for last in (known[-1:], [has_one], [has_one, {**has_one, "target": "step:undo"}]):
+            e = Engine()
+            with mock.patch.object(transfer, "made_values", lambda *_: [[value(maker, ins) for ins in (5 * 10 ** 7, 10 ** 6, 10 ** 4)] for maker in "abc"]):
+                transfer.carry_values(e, [], own=known[:-1] + last)
+            self.assertEqual(e.seen, 2e10 + 1)
+            self.assertLess(e.spent, 1.2e11)
 
     def test_a_value_that_only_one_call_takes_gets_its_turn_beside_one_that_all_take(self):
         size = {"name": "size", "kind": "int", "lo": 1, "hi": 10 ** 6}

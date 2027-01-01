@@ -11,7 +11,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 import take
-from engine import CLEARLY_MORE, LARGE_STATE_CALLS, LARGEST_BATCH_DIVISOR, LARGEST_RUN_DIVISOR, MAKE_CAP, PART_SEPARATOR, TIME_PREFIX, TRY_SLACK, Schema, Shared, by_time, caller, in_turns, made, most_expensive, named, target_name, whole
+from engine import CLEARLY_MORE, LARGE_STATE_CALLS, LARGEST_BATCH_DIVISOR, LARGEST_RUN_DIVISOR, MAKE_CAP, PART_SEPARATOR, TIME_PREFIX, TRY_SLACK, Schema, Shared, by_time, caller, in_turns, made, made_by, most_expensive, named, target_name, whole
 from fill import FULLER_FACTOR, ROW_ORDER
 from steps import bounds, count, finished, is_object, names, probes, wait_steps
 
@@ -398,8 +398,15 @@ def answers(runs, value):
 def carry_into_finds(e, groups, finds, share=CARRY_SHARE, behind=frozenset(), costs=None):
     start, money, cap, programs = e.spent, share * e.budget, e.budget / LARGEST_BATCH_DIVISOR, {}
     for d in sorted((d for d in finds if d["what"] == "find" and not d.get("old") and not by_time(d["target"])), key=lambda d: -d["cost"]):
-        if not d.get("settings") and not d.get("met") and ('"made_by"' not in json.dumps(d["program"]) or caller(d["target"]).split(":")[-1] in behind):
+        if not d.get("settings") and not d.get("met"):
             programs.setdefault(json.dumps(d["program"]["steps"]), d)
+    bare = {json.dumps(d["program"]["steps"]) for d in programs.values() if not made_by(d["program"])}
+    for text, d in list(programs.items()):
+        if made_by(d["program"]) and caller(d["target"]).split(":")[-1] not in behind:
+            plain = json.dumps([s for s in d["program"]["steps"] if not made_by(s)])
+            if plain in bare or not json.loads(plain):
+                del programs[text]
+            bare.add(plain)
     records, found = {}, collections.Counter({target_name(t): int(l[0].cost) for t, l in e.finds().items()})
     for d in sorted((d for d in finds if d["what"] == "find" and not d.get("old")), key=lambda d: -d["cost"]):
         records.setdefault(d["target"], (d["cost"], json.dumps(d["program"]["steps"])))
