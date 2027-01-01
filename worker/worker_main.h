@@ -801,18 +801,25 @@ struct Runner {
             for (size_t i = 0; i < g_record.n; ++i) g_record.wholes[i].fair = g_record.wholes[i].max;
         }
         whole(s.call, ok ? m.last.ins : 0, at);
-        if (!ok) { ++st.skipped; ++q.skipped; if (p.trace) st.trace.push_back(0); for (const auto& [call, k] : m.follow) book(call, k, at, 0); return; }
+        if (!ok) {
+            ++st.skipped; ++q.skipped; if (p.trace) st.trace.push_back(0); for (const auto& [call, k] : m.follow) book(call, k, at, 0);
+#ifdef PADLOPER_FULL
+            if (!m.follow.empty()) add_to_round();
+#endif
+            return;
+        }
         if (c.refused) { ++refused; ++g_record.refused[s.call]; if (size_t(top) < PARTS) ++g_record.refused_in[top]; }
         st.ret = ret; if (p.trace) st.trace.push_back(m.last.ins);
         book(s.call, m.last, at, ret);
         for (const auto& [call, k] : m.follow) book(call, k, at, 0);
 #ifdef PADLOPER_FULL
-        turn += all(); turn.peak = std::max<i64>(turn.peak, held + m.high); held += m.level;
+        add_to_round();
 #endif
     }
 #ifdef PADLOPER_FULL
     std::map<size_t, std::map<std::string, u64>> found; // by the number of the wanted place
-    std::vector<Cost> rounds; Cost turn; i64 held{0}; // everything in one round
+    std::vector<Cost> rounds; Cost turn; i64 held{0}; // everything in one round, also what a skipped call had set off
+    void add_to_round() { turn += all(); turn.peak = std::max<i64>(turn.peak, held + m.high); held += m.level; }
     Cost all() const { Cost x = m.last; for (const auto& [_, k] : m.follow) x += k; x.peak = m.high; return x; }
     void more(std::string& o, const char* k, const Cost& c) const { const std::string s(k); field(o, (s + "ns").c_str(), c.ns); field(o, (s + "got").c_str(), c.got); field(o, (s + "freed").c_str(), c.freed); field(o, (s + "alloc_ins").c_str(), c.alloc_ins); }
     void most(std::string& o, const char* k, const Cost& c) const { const std::string s(k); field(o, (s + "kins").c_str(), c.kins); field(o, (s + "l2").c_str(), c.l2); field(o, (s + "allocs").c_str(), c.allocs); field(o, (s + "peak").c_str(), c.peak); more(o, k, c); }
