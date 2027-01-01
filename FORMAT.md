@@ -87,7 +87,8 @@ A call that ran, but whose component would not take what it was handed, as a who
 {"id":7,"ok":true,
  "steps":[{"calls":..,"skipped":..,"refused":..,"ins":..,"kins":..,"l2":..,"allocs":..,"peak":..,"sent":..,"paid":{"NAME":..},"ret":..,"odd":..,"part":"NAME",
            "room":{"LIMIT":[used,floor,of,most]},"meters":{"NAME":..},"digest":"16 hex digits","shape":"16 hex digits","trace":[..],"cov":[[edge,count],..]},...],
- "calls":{"Add":{"calls":..,"skipped":..,"refused":..,"ins":..,"max":..,"max_step":..,"max_at":..,"max_kins":..,"max_l2":..,"max_allocs":..,"max_peak":..,"max_ret":..},...},
+ "calls":{"Add":{"calls":..,"skipped":..,"refused":..,"ins":..,"max":..,"max_step":..,"max_at":..,"max_kins":..,"max_l2":..,"max_allocs":..,"max_peak":..,"max_ret":..,
+                 "top_peak":..,"top_step":..,"top_at":..,"top_ins":..},...},
  "whole":{"Add":{"PART":{"max":..,"max_step":..,"max_at":..,"with":{"NAME":..}},...},...},
  "loop":{"ins":[one for each round],"kins":[..],"l2":[..],"allocs":[..],"skipped":[..],"refused":[..],"sent":[..],"waited":[..],"paid":{"NAME":[..]},"pass":[..],
          "calls":{"Add":..},"meters":[[..],..],"looks":[..],"held":[..],"digest":[..],"shape":[..],"stable":true,"cost":..},
@@ -97,6 +98,7 @@ A call that ran, but whose component would not take what it was handed, as a who
 What it costs:
 - `ins`, `kins`: instructions of the measured calls, and those of the kernel for them. `l2`: cache misses, which are never the same twice. `allocs`: allocations. `peak`: the most heap above that at the begin of the step, or of the call.
 - `calls[NAME].max`: the most expensive single call. `max_step` and `max_at` say which: the step, and the number of the call in it, from 0 and with the skipped ones. The other `max_` fields belong to the same call.
+- `calls[NAME].top_peak`, optional: the largest `peak` of all executions of NAME, whatever they cost, each with its parts in it; `top_step` and `top_at` say which one it was, `top_ins` what it cost together with its parts. It is often not the most expensive one, to which the `max_` fields belong; and where a call has parts, `max` is without them but `max_peak` with them. What was cut off in the middle does not count here.
 - `whole[NAME][PART]`: only for calls that make others inside. For each PART that cost the most in some execution, the most expensive of these executions with everything in it, and in `with` what each call in it cost. `part` of a step is the PART of its most expensive execution.
 - `sent`, `paid`, `waited` (microseconds): what it takes to bring the calls about, in the words of the schema. A step has only those of `paid` that are not 0.
 - `room`: how far the calls went toward a limit. `used` is a level between `floor` and `of`, added up over the calls of the step, `most` the largest of one call. It is what was asked for, so it can be above `of` when a call was refused. A number can go up about `(of - floor) / (most - floor)` times before the limit stops it. A limit that is not there was not stated.

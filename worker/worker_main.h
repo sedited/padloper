@@ -221,10 +221,18 @@ struct Meter {
     struct Turn { u64 from_call{0}, from_part{0}, inside{0}, ns{0}; }; // what a change of the payer adds to the call, and to a part
     Turn turn[4], cost;     // by the counters that are open, and for those of now
     u64 turns[2]{};         // how often it changed: from the call itself, from a part
+    i64 level{0}, high{0}; // heap that the component holds now and at most, compared to the begin of the call
+    u64 together{0};       // instructions of the call that is measured, with its parts
+    struct Top { u64 peak{0}, ins{0}; }; // of the calls inside this one the run with the largest peak of its own, with the instructions of its parts
+    Top tops[NAMES]; int topped[NAMES], n_topped{0}; bool has_top[NAMES]{};
+    void top(int call, u64 peak, u64 all)
+    {
+        Top& t = tops[call];
+        if (!std::exchange(has_top[call], true)) { topped[n_topped++] = call; t = {peak, all}; } else if (peak > t.peak || (peak == t.peak && all > t.ins)) t = {peak, all};
+    }
 #ifdef PADLOPER_FULL
     bool inside{false};    // count the instructions of the allocator; the time is worth nothing then
     u64 empty{0};          // nanoseconds of an empty measurement
-    i64 level{0}, high{0}; // heap that the component holds now and at most, compared to the begin of the call
 #endif
     // Counters belong to one process: every copy opens its own.
     void open(bool kernel, bool cache)
@@ -322,13 +330,22 @@ struct Meter {
     void stop() { while (parted) open_part[order[--parted]] = false; part = -1; turns[0] = turns[1] = 0; }
     void begin()
     {
-        last = {}; follow.clear();
-#ifdef PADLOPER_FULL
-        level = high = 0;
-#endif
+        last = {}; follow.clear(); level = high = 0; together = 0;
+        while (n_topped) has_top[topped[--n_topped]] = false;
     }
     // Measure exactly one call of the component. Everything else in exec() is adapter work and is not counted as cost.
-    template <typename F> __attribute__((noinline)) void run(F&& f)
+    // What is only noted about it stands here: one value more that count() has to keep would shift what it measures by an instruction.
+    template <typename F> void run(F&& f)
+    {
+        const i64 before = g_live; const u64 ins0 = last.ins, peak0 = std::exchange(last.peak, 0); const size_t n = follow.size();
+        count(f);
+#ifndef PADLOPER_FULL
+        high = std::max(high, level + i64(last.peak)); level += g_live - before;
+#endif
+        together += last.ins - ins0; last.peak = std::max(last.peak, peak0);
+        for (size_t i = n; i < follow.size(); ++i) { const auto& [call, c] = follow[i]; together += c.ins; top(call, c.peak, c.ins); }
+    }
+    template <typename F> __attribute__((noinline)) void count(F& f)
     {
         const i64 live0 = g_live; g_peak = top_live = g_live; const u64 a0 = g_allocs;
 #ifdef PADLOPER_FULL
@@ -359,7 +376,7 @@ struct Meter {
         begun = 0;
     }
     // Measure a follow-up call that the component always makes; it is booked under its own name.
-    template <typename F> void run_as(int call, F&& f) { const Cost keep = main = last; last = {}; doing = call; run(f); doing = -1; follow.emplace_back(call, last); last = keep; }
+    template <typename F> void run_as(int call, F&& f) { const Cost keep = main = last; last = {}; together = 0; doing = call; run(f); doing = -1; top(call, last.peak, together); follow.emplace_back(call, last); last = keep; }
 };
 
 inline Meter* g_meter{nullptr};
@@ -733,13 +750,14 @@ struct Record {
     std::array<u64, CALLS> sum; std::array<u64, PARTS> most; std::array<uint8_t, PARTS> part; // of the step that runs, and of each top-level step
     std::array<Whole, WHOLES> wholes;
     std::array<Uses, PARTS> uses;
+    struct Top { u64 peak{0}, ins{0}; int step{-1}; i64 at{-1}; }; std::array<Top, CALLS> tops; // the execution of each call with the largest peak, whatever it cost
     std::array<u64, CALLS> refused; std::array<u64, PARTS> refused_in; // calls that the component refused, by call and by top-level step
     void use(size_t step)
     {
         if (step >= PARTS) return;
         for (size_t i = 0; i < g_use.n; ++i) { const Use& u = g_use.all[i]; if (Use* s = uses[step].find(u.limit)) *s = {u.limit, s->used + u.used, u.floor, u.of, std::max(s->most, u.used)}; else uses[step].add(u); }
     }
-    void clear(size_t steps) { for (size_t i = 0; i < std::min(steps, PARTS); ++i) uses[i].n = 0; fair.fill({}); more.fill(false); for (auto& x : at) x.fill(0); n = 0; sum.fill(0); refused.fill(0); std::fill_n(most.begin(), std::min(steps, PARTS), 0); std::fill_n(refused_in.begin(), std::min(steps, PARTS), 0); }
+    void clear(size_t steps) { for (size_t i = 0; i < std::min(steps, PARTS); ++i) uses[i].n = 0; fair.fill({}); more.fill(false); for (auto& x : at) x.fill(0); n = 0; sum.fill(0); refused.fill(0); tops.fill({}); std::fill_n(most.begin(), std::min(steps, PARTS), 0); std::fill_n(refused_in.begin(), std::min(steps, PARTS), 0); }
 };
 inline Record g_record;
 inline std::string named(const std::string& s) { return '"' + s + '"'; }
@@ -801,7 +819,7 @@ struct Runner {
             for (size_t i = 0; i < cs.size(); ++i) g_record.fair[i] = {cs[i].max.ins, cs[i].step, cs[i].at};
             for (size_t i = 0; i < g_record.n; ++i) g_record.wholes[i].fair = g_record.wholes[i].max;
         }
-        whole(s.call, ok ? m.last.ins : 0, at);
+        whole(s.call, ok ? m.last.ins : 0, at); heaps(s.call, ok, at);
         if (!ok) {
             ++st.skipped; ++q.skipped; if (p.trace) st.trace.push_back(0); for (const auto& [call, k] : m.follow) book(call, k, at, 0);
 #ifdef PADLOPER_FULL
@@ -841,6 +859,14 @@ struct Runner {
 #endif
         }
         x.sum[call] = 0; for (const auto& [inner, _] : m.follow) x.sum[inner] = 0;
+    }
+    void heaps(int call, bool ok, i64 at)
+    {
+        const auto see = [&](int c, u64 peak, u64 ins) { if (Record::Top& t = g_record.tops[c]; t.step < 0 || peak > t.peak) t = {peak, ins, top, at}; };
+        for (int i = 0; i < m.n_topped; ++i) see(m.topped[i], m.tops[m.topped[i]].peak, m.tops[m.topped[i]].ins);
+        if (!ok) return;
+        u64 all = m.last.ins; for (const auto& [_, k] : m.follow) all += k.ins;
+        see(call, m.high, all);
     }
     void book(int call, const Cost& k, i64 at, i64 ret)
     {
@@ -1008,6 +1034,7 @@ struct Runner {
             const CallStat& q = cs[i]; if (!q.calls && !q.skipped) continue;
             o += '"' + sc.calls[i].name + "\":{"; field(o, "calls", q.calls); field(o, "skipped", q.skipped); if (g_record.refused[i]) field(o, "refused", g_record.refused[i]); field(o, "ins", q.ins); field(o, "max", q.max.ins); ifield(o, "max_step", q.step); ifield(o, "max_at", q.at);
             field(o, "max_kins", q.max.kins); field(o, "max_l2", q.max.l2); field(o, "max_allocs", q.max.allocs); field(o, "max_peak", q.max.peak); ifield(o, "max_ret", q.ret);
+            if (const Record::Top& t = g_record.tops[i]; t.step >= 0) { field(o, "top_peak", t.peak); ifield(o, "top_step", t.step); ifield(o, "top_at", t.at); field(o, "top_ins", t.ins); }
 #ifdef PADLOPER_FULL
             more(o, "max_", q.max);
 #endif
