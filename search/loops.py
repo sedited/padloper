@@ -1227,9 +1227,12 @@ class Loops:
         return [EQUAL_RATE_SHARE * worth(h.rows[i], name) if h else 0 for i, (name, h) in enumerate(zip(self.rates, have))]
 
     def check(self, x):
-        y, cut = self.cut_off(self.plainly, x)
+        (y, lacking), cut = self.cut_off(self.plainly, x)
         y = y if y and y.key[0] == x.key[0] else None
-        x.plain, x.checked = y.values if y else (0, 0), not cut
+        x.plain = y.values if y else (0, 0)
+        if lacking and self.needed(x) and not cut:
+            self.e.not_run, cut = getattr(self.e, "not_run", 0) + 1, True
+        x.checked = not cut
         return y, cut
 
     def needed(self, x):
@@ -1253,7 +1256,7 @@ class Loops:
         ways = [y for a in runs if (y := self.like(x, before, x.tail, a))]
         for y in ways[:1]:
             y.values = tuple(map(max, zip(*(z.values for z in ways))))
-            return y
+        return ways[0] if ways else None, not all(runs)
 
     def keep(self, x):
         good, lives = self.tested(x)
@@ -1282,8 +1285,8 @@ class Loops:
 
     def restarted(self, x, lives):
         good = []
-        for y in (y for life in lives for y in self.endless(x, *life)):
-            y.plain, y.rows = x.plain, self.proved(y, self.best(y.key))
+        for y in (z for life in lives for y in self.endless(x, *life) for z in self.sifted([y])[:1]):
+            y.rows = self.proved(y, self.best(y.key))
             if y.rows and not any(row["lasts"] for row in y.rows):
                 good += self.place(y)
                 break

@@ -1544,6 +1544,32 @@ class LoopsTest(unittest.TestCase):
             self.assertFalse([r for r in [*rows, *search.open] if "settings" in r and r["call"] in ("Chat", "Sort")])
             self.assertTrue({"Chat", "Sort"} <= {r["call"] for r in rows})
 
+    def test_a_loop_that_starts_again_is_looked_at_anew(self):
+        one = lambda c, **a: {"c": c, "a": a, "n": 1}
+        front = [one("Open", v=3)]
+        for tail, kept in (("Chat", []), ("Ask", [0, 1])):
+            search = loops.Loops(Desk(), 4e6, 99, timed=False)
+            search.judge((0, 0), front, [[one("Ask", v=0)]])
+            x = search.ranked()["person", "Ask", 0, engine.OUTSIDE][0]
+            a, = search.run(front, [[one(tail, **({"v": 1} if tail == "Ask" else {}))]], 30)
+            y = search.like(x, front, [one(tail, **({"v": 1} if tail == "Ask" else {}))], a)
+            search.endless = lambda *_: [y]
+            search.restarted(x, [(5, 0)])
+            self.assertEqual([k[2] for k in search.done if engine.OUTSIDE in k], kept)
+            self.assertEqual({k[1] for k in search.done}, {tail})
+
+    def test_a_check_without_an_answer_says_nothing(self):
+        one = lambda c, **a: {"c": c, "a": a, "n": 1}
+        search = loops.Loops(Desk(), 4e6, 99, timed=False)
+        run, steps_ = search.run, [one("Open", v=3), one("Chat")]
+        search.run = lambda before, *a, **k: run(before, *a, **k) if before else [None]
+        search.waiting, search.first = {json.dumps(steps_): []}, 1
+        self.assertFalse(search.confirmed(steps_, 1))
+        self.assertEqual(({k for k, l in search.pool.items() if l}, [*search.waiting]), (set(), [json.dumps(steps_)]))
+        search.run = run
+        self.assertTrue(search.confirmed(steps_, 1))
+        self.assertEqual(([*search.waiting], {k[4:] for k in search.pool}), ([], {()}))
+
     def test_a_loop_that_is_refused_without_such_a_call_keeps_it(self):
         class Gate(Desk):
             def play(self, held, program):
