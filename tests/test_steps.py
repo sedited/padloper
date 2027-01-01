@@ -86,6 +86,17 @@ class StepsTest(unittest.TestCase):
         for mod in ("engine", "take", "waiting", "combine", "pairs", "shapes", "fill", "transfer", "find"):
             self.assertNotIn("loops", deps[mod], f"{mod} must not import loops")
 
+    def test_what_stands_before_a_call_is_told_from_all_steps(self):
+        s = Schema({"component": "c", "meters": [], "limits": {}, "calls": [{"name": n, "trigger": [t], "args": []} for n, t in (("Add", "person"), ("Fill", "person"), ("Open", "operator"), ("Shut", "operator"), ("Tune", "setting"))]})
+        one = lambda *names: [{"c": n, "a": {}} for n in names]
+        group = {"n": 3, "s": one("Open", "Add")}
+        for program, call, want in ((one("Open", "Fill", "Add"), "Add", ["Open"]), (one("Fill", "Add", "Open"), "Add", []), ([group], "Add", ["Open"]), ([group], "Open", []), (one("Open", "Shut"), "Shut", ["Open"]),
+                                    (one("Fill", "Open"), "Inner", []), (one("Open", "Fill", "Shut"), "Inner", ["Open"]), (one("Add"), "Add", [])):
+            self.assertEqual(steps.behind(s, program, call), want)
+        line = lambda what, program, **more: steps.labelled(s, {"what": what, "program": {"steps": program}, **more})
+        self.assertEqual([(d.get("operator"), d.get("settings")) for d in (line("find", one("Tune", "Add"), target="call:Add"), line("find", one("Tune", "Open", "Add"), target="step:Add+Fill"), line("state", one("Open", "Fill")), line("state", one("Tune", "Fill")), line("loop", one("Open", "Add")), line("value", one("Open")))],
+                         [(None, ["Tune"]), (True, ["Tune"]), (True, None), (None, ["Tune"]), (None, ["Open"]), (None, None)])
+
 
 if __name__ == "__main__":
     unittest.main()

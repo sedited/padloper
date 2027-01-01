@@ -13,7 +13,7 @@ from pathlib import Path
 
 import shapes
 from engine import COST_FIELDS, COST_GUESS_MARGIN, COST_MARGIN, LARGEST_BATCH_DIVISOR, PART_SEPARATOR, SHORT_RUN_CAP, TRY_SLACK, UNLIMITED_BUDGET, Engine, caller, causes, counts, estimated_time, in_turns, is_plain_list, kept_counts, long_lists, named, refused
-from steps import arg_variants, count, finished, is_object, maker_shapes, settings, text, wait_steps
+from steps import arg_variants, behind, count, finished, is_object, maker_shapes, settings, text, wait_steps
 
 PAIR_FIELDS = [*COST_FIELDS, "sent", "ret"]
 FIRST_CALL_CAP, SECOND_CALL_CAP, LIGHT_CALL_COST = 2e10, 5e9, 1e7
@@ -597,9 +597,10 @@ class PairsBehindState:
         return True
 
     def rows_for_table(self):
+        in_pair = lambda r: any(caller(x.split(" ")[0]) in self.s.outside for x in (r["target"], r["a"]))
         for r in self.rows:
             r["best"], r["rise"] = self.best.get(r["target"], (0, ""))[0], r["cost"] - r["alone"]
-            r["operator"] = any(caller(x.split(" ")[0]) in self.s.outside for x in (r["target"], r["a"]))
+            r["operator"] = in_pair(r) or bool({*behind(self.s, [*self.steps, *r["steps"]], caller(r["target"]))} - self.s.settings)
         high = [r for r in self.rows if r["cost"] - r["best"] >= max(LEAST_RISE, LEAST_RISE_SHARE * r["best"])]
         orders = {"above every call alone": (high, lambda r: r["cost"] - r["best"]), "by the rise": (self.rows, lambda r: r["rise"]),
                   f"by the cost of b for each {self.s.one}": ([r for r in self.rows if r["sent"]], lambda r: r["cost"] / r["sent"])}
@@ -607,7 +608,7 @@ class PairsBehindState:
         for name, (rows, by) in orders.items():
             first = {}
             for r in sorted(rows, key=by, reverse=True):
-                first.setdefault((r["target"].split(PART_SEPARATOR)[-1], r["a"].split(" ")[0], r["alone_was"].split(" ")[0], r["operator"]), r)
+                first.setdefault((r["target"].split(PART_SEPARATOR)[-1], r["a"].split(" ")[0], r["alone_was"].split(" ")[0], in_pair(r)), r)
             out[name] = list(first.values())[:TABLE_ROWS]
         return out
 

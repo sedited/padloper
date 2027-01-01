@@ -1475,6 +1475,33 @@ class LoopsTest(unittest.TestCase):
             self.assertIn("1 calls by nobody outside setup", behind)
             self.assertNotIn(own[0], usual)
 
+    def test_no_size_makes_more_of_such_calls(self):
+        class Stack(Desk):
+            def call(self, held, name, a):
+                cost = super().call(held, name, a)
+                if name == "Open":
+                    held["Opens", 0] = held.get(("Opens", 0), 0) + 1
+                return (10000 * held.get(("Opens", 0), 0) + 300, 10) if name == "Ask" else cost
+        one = lambda c, n=1, **a: {"c": c, "a": a, "n": n}
+        _, rows = self.searched(Stack(), [([one("Open", 4, v=3), one("Ask", v=0)], "Ask")], 20)
+        apart = [r for r in rows if "settings" in r]
+        self.assertTrue(apart)
+        self.assertEqual({(r["setup_settings"], r["per_byte"]) for r in apart if r["call"] == "Ask"}, {(4, 4030)})
+
+    def test_a_loop_that_is_refused_without_such_a_call_keeps_it(self):
+        class Gate(Desk):
+            def play(self, held, program):
+                a = super().play(held, program)
+                if "loop" in program:
+                    a["loop"]["refused"] = [int(("Open", 0) not in held)] * len(a["loop"]["ins"])
+                return a
+        one = lambda c, **a: {"c": c, "a": a, "n": 1}
+        for desk, own in ((Gate(), {0: ["Open"], 1: ["Open"]}), (Desk(), {})):
+            search = loops.Loops(desk, 4e6, 99, timed=False)
+            search.judge((0, 0), [one("Open", v=3)], [[one("Chat")]])
+            search.keep(search.ranked()["person", "Chat", 0, engine.OUTSIDE][0])
+            self.assertEqual({k[2]: x.rows[k[2]]["settings"] for k, x in search.done.items() if k[-1] == engine.OUTSIDE}, own)
+
     def test_a_call_of_the_operator_that_changes_nothing_goes(self):
         one = lambda c, **a: {"c": c, "a": a, "n": 1}
         search, rows = self.searched(Desk(), [([one("Open", v=3), one("Count"), one("Chat")], "Chat")])
@@ -1515,6 +1542,9 @@ class LoopsTest(unittest.TestCase):
         line = lambda what, cost, program, **more: {"what": what, "list": "per_byte", "who": "person", "call": "Ask", "cost": cost, "per_byte": cost, "program": program, **more}
         known = [line("loop", 5000, behind, settings=["Open"]), line("open", 40, plain), line("loop", 30, plain), line("open", 5100, behind, settings=["Open"])]
         self.assertEqual(loops.ahead_of_all(known, [plain, behind]), [plain])
+        other = loops.looped([], [one("Sort")], 30)
+        known = [line("loop", 3000, other, call="Sort"), line("open", 30000, loops.looped([], [one("Sort"), one("Sort")], 30), call="Sort"), line("open", 1200, behind, settings=["Open"])]
+        self.assertEqual(loops.ahead_of_all(known, [d["program"] for d in known]), [known[1]["program"], behind])
         with tempfile.TemporaryDirectory() as folder:
             memory = loops.take.Memory(folder, "desk")
             memory.change(lambda lines: lines.append({**line("loop", 30, plain), "n": 1}))
@@ -1530,6 +1560,12 @@ class LoopsTest(unittest.TestCase):
         search = loops.Loops(Desk(), 4e6, 99, timed=False)
         search.carry((0, 0), [one("Open", v=3), one("Shut")], [one("Ring")], inner)
         jobs = [search.journal.get(job[3]) for job in search.todo if job[2] == "known"]
+        tried, desk = [], Desk()
+        other = loops.Loops(desk, 4e6, 99, timed=False)
+        other.run = lambda before, tails, *a, **k: tried.extend(tails) or [None] * len(tails)
+        other.carry((0, 0), [], [one("Open", v=3), one("Ring", v=1)], inner)
+        self.assertTrue(tried)
+        self.assertFalse([t for t in tried if steps.outside(other.s, t)])
         self.assertTrue([tail for before, tail in jobs if [z["c"] for z in before] == ["Open"] and [z["c"] for z in tail] == ["Ask"]])
         self.assertFalse([before for before, _ in jobs if "Shut" in str(before)])
         self.assertFalse([tail for _, tail in jobs if steps.outside(search.s, tail)])

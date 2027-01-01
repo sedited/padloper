@@ -219,6 +219,50 @@ class SettingTest(unittest.TestCase):
             c.add([loop("open", 60)])
             self.assertTrue(c.better_loop_waits())
 
+    def operated(self, d):
+        raw = {"sent": {"name": "bytes", "speed": 1}, "prices": [], "triggers": {"person": 0}, "component": "c", "meters": [{"name": "m", "max": 100}], "calls": [{"name": n, "trigger": [t], "args": []} for n, t in (("Add", "person"), ("Fill", "person"), ("Open", "operator"))]}
+        (Path(d) / "schema.json").write_text(json.dumps(raw))
+        return rounds.Component("c", d, SimpleNamespace(memory=d, seed=1, grow=False)), lambda target, cost, *steps, **more: {"what": "find", "target": target, "a": "", "operator": False, "cost": cost, "program": {"steps": [{"c": n, "a": {}, "n": k} for n, k in steps]}, "from": "x", **more}
+
+    def test_states_and_finds_behind_a_call_of_the_operator_stand_apart_also_in_an_old_memory(self):
+        with tempfile.TemporaryDirectory() as d:
+            c, f = self.operated(d)
+            gains = c.add([f("call:Add", 9e8, ("Open", 1), ("Fill", 200), ("Add", 1), a="Open", operator=True)])
+            with mock.patch.object(rounds.replay, "run", lambda *_: {"ok": True, "meters": {"m": 50}, "setup": 5, "spent": 5, "steps": [], "tries": []}), mock.patch.object(rounds.pairs, "light_calls", lambda *_: []):
+                c.add(c.states([line for *_, line in gains]))
+            plain = {"what": "state", "meters": {"m": 50}, "spent": 9, "program": {"steps": [{"c": "Fill", "a": {}, "n": 200}]}}
+            c.add([plain])
+            self.assertEqual(sorted((x.get("operator", False), len(x["program"]["steps"])) for x in c.memory.of("state")), [(False, 1), (True, 2)])
+            self.assertEqual([c.candidate("pairs", done).get("operator") for done in range(10)], [None] * 9 + [True])
+            c.add([f("call:Add", 1e8, ("Add", 1)), f("call:Add", 5e8, ("Open", 1), ("Fill", 200), ("Add", 2), a="Fill")])
+            self.assertEqual(sorted((x["cost"], x["operator"]) for x in c.memory.of("find")), [(1e8, False), (5e8, True), (9e8, True)])
+        with tempfile.TemporaryDirectory() as d:
+            c, f = self.operated(d)
+            old = [f("call:Add", 5e8, ("Fill", 9), ("Open", 1), ("Add", 1)), f("call:Open", 7e8, ("Fill", 9), ("Open", 1)), f("call:Fill", 6e8, ("Fill", 9), ("Open", 1)), {**plain, "program": {"steps": [{"c": "Open", "a": {}}, *plain["program"]["steps"]]}}]
+            c.memory.path.write_text("".join(json.dumps({**x, "n": n}) + "\n" for n, x in enumerate(old)))
+            self.assertEqual([x.get("operator", False) for x in c.memory.lines()], [True, False, False, True])
+            c.add([f("call:Add", 2e8, ("Add", 1))])
+            self.assertEqual(sorted((x["cost"], x["operator"]) for x in c.memory.of("find") if x["target"] == "call:Add"), [(2e8, False), (5e8, True)])
+
+    def test_a_find_behind_a_call_of_the_operator_is_no_bar_in_the_memory(self):
+        with tempfile.TemporaryDirectory() as d:
+            c, f = self.operated(d)
+            first, behind = f("call:Add", 1e6, ("Add", 1)), f("call:Add", 9e9, ("Open", 1), ("Add", 1), a="Open", estimate=9e9)
+            for new in (f("time:Add", 3e9, ("Add", 3), instructions=2e8, estimate=3e9), f("call:Add", 3e9, ("Add", 4), estimate=3e9), f("call:Add", 3e9, *[("Add", k) for k in range(1, 1001)]), f("call:Fill", 5e4, ("Fill", 1))):
+                seen = []
+                for before in ([first], [first, behind]):
+                    c.memory.path.unlink(missing_ok=True)
+                    c.add(before)
+                    left = []
+                    gains = c.add([new], left)
+                    seen.append((take.doublings(gains, 1e8), left, new["cost"] in [x["cost"] for x in c.memory.of("find")], c.memory.dearest()))
+                self.assertEqual(seen[0], seen[1])
+                self.assertTrue(seen[0][2])
+            same = [{**x, "places": [["here", 1.0]], "beside": 7} for x in (f("call:Add", 2e8, ("Add", 1)),)]
+            lines = [{**behind, "operator": True, "places": [["here", 1.0]]}, *same]
+            with mock.patch.object(take, "alike", lambda *_: True):
+                self.assertEqual(take.only_causes(lines), [])
+
     def test_woken_unlocks_loops_and_starved_phases_surface(self):
         with tempfile.TemporaryDirectory() as d:
             raw = {"sent": {"name": "bytes", "speed": 1}, "prices": [], "triggers": {"person": 0}, "component": "c", "meters": [], "calls": [{"name": n, "trigger": [t], "args": []} for n, t in (("Add", "person"), ("Tune", "setting"))]}

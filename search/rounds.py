@@ -21,7 +21,7 @@ import replay
 import take
 import transfer
 from engine import CAUSE_COST, CLEARLY_MORE, COST_FIELDS, DEFAULT_BUDGET, ENDED_BY_THE_KERNEL, LARGE_STATE_CALLS, LOST_TO_MEMORY, PART_SEPARATOR, Schema, by_time, caller, counts, estimated_time, instructions, kept_counts, made_by, memory_left, named, same_execution, taken_by_the_kernel, target_name, times, warn_of_other_processor
-from steps import count, finished, names, outside, settings
+from steps import count, finished, labelled, names
 
 HERE = Path(__file__).resolve().parent
 FAILED_JOBS_IN_A_ROW, SHORTEST_LOOPS_S, LONGEST_LOOPS_S = 3, 120, 1800
@@ -51,13 +51,13 @@ class Component:
 
     def __init__(self, name, folder, a):
         self.name, self.folder, self.a = name, Path(folder), a
-        self.memory = take.Memory(a.memory, name)
         self.schema = schema_in(self.folder)
+        self.memory = take.Memory(a.memory, name, self.schema)
         self.calls = set(self.schema.calls)
         self.key = (self.folder / "key").read_text() if (self.folder / "key").exists() else ""
 
     def add(self, lines, left=None):
-        lines = [{**d, "settings": l} if "program" in d and (l := (outside if d["what"] in ("loop", "open") else settings)(self.schema, d["program"]["steps"])) else d for d in lines if "program" not in d or set().union(*map(names, d["program"]["steps"])) <= self.calls]
+        lines = [labelled(self.schema, d) for d in lines if "program" not in d or set().union(*map(names, d["program"]["steps"])) <= self.calls]
         return self.memory.add(lines, left)
 
     def mark(self, lines):
@@ -77,7 +77,7 @@ class Component:
             mark = self.mark(lines)
             states = [d for d in lines if d["what"] == "state" and d.get("crossed") != mark and not d.get("failed") and d["n"] not in crossing]
             turn = done % SETTING_STATE_EVERY == SETTING_STATE_EVERY - 1
-            states = [d for d in states if bool(d.get("settings")) == turn] or [d for d in states if turn or not d.get("settings")]
+            states = [d for d in states if take.usual(d) != turn] or [d for d in states if turn or take.usual(d)]
             finds = [(json.dumps(d["program"]["steps"]), instructions(d)) for d in lines if d["what"] == "find"]
 
             def value(d):
@@ -167,7 +167,7 @@ class Component:
         for name, l in [x for turn in itertools.zip_longest(*turns) for x in turn if x][:CARRIED_STATES_PER_JOB]:
             given.setdefault(name, []).extend(l)
         least = take.least_cause(take.dearest(own))
-        finds = [d for d in own if d["what"] == "find" and d["cost"] >= least and not d.get("old") and not d.get("settings") and not by_time(d["target"])] if any(values.values()) else []
+        finds = [d for d in own if d["what"] == "find" and d["cost"] >= least and not d.get("old") and take.usual(d) and not by_time(d["target"])] if any(values.values()) else []
         top = transfer.known_costs(finds)
         finds = [d for d in finds if (d["cost"] == top[d["target"]] if made_by(d["program"]) else not d.get("from", "").startswith(CARRY_SOURCE))]
         fresh, known = [d for d in finds if d["n"] not in done.get(self.name, ())], {name: [d for d in values[name] if d["n"] in done.get(name, ())] for name in values}
@@ -263,9 +263,9 @@ class Component:
             found = dict(x for l in pool.map(one, programs) for x in l)
         self.memory.change(lambda lines: ([d.update(places=found[d["n"]]) for d in lines if d.get("n") in found], self.left.extend(take.only_causes(lines))))
         found |= {d["n"]: d["places"] for d in rows if d.get("places")}
-        new = [c[0] for c in places.causes([(d["cost"], found[d["n"]], d) for d in rows if d["n"] in found and d["n"] not in again])]
-        known = [*known, *(found[n] for n in again if n in found)]
-        return [(d, where) for _, where, d in new if all(places.common(where, x) < places.SAME_CAUSE_SHARE for x in known)]
+        new = [c[0] for kind in dict.fromkeys(map(take.standing, rows)) for c in places.causes([(d["cost"], found[d["n"]], d) for d in rows if d["n"] in found and d["n"] not in again and take.standing(d) == kind])]
+        known = [*known, *({**d, "places": found[d["n"]]} for d in rows if d["n"] in again and d["n"] in found)]
+        return [(d, where) for _, where, d in new if all(places.common(where, x["places"]) < places.SAME_CAUSE_SHARE for x in known if take.standing(x) == take.standing(d))]
 
     def begin(self, kind, what, out, jobs, room):
         job = copy.copy(self)
@@ -275,7 +275,7 @@ class Component:
     def whole(self):
         try:
             found = self.run(self.kind, self.what, self.out)
-            known = [d["places"] for d in self.memory.of("find") if d.get("places")]
+            known = [d for d in self.memory.of("find") if d.get("places")]
             gains = self.add(found, self.left)
             self.least = take.least_cause(self.memory.dearest())
             self.new = self.causes(gains, known)
@@ -286,7 +286,7 @@ class Component:
             return [], []
 
     def left_behind(self):
-        known, out = transfer.known_costs(self.memory.of("find")), []
+        known, out = transfer.known_costs(filter(take.usual, self.memory.of("find"))), []
         for file in Path(self.out).parent.glob(f"{Path(self.out).name}*.json.part"):
             with contextlib.suppress(OSError, ValueError):
                 for name, (cost, program) in json.loads(file.read_text()).items():

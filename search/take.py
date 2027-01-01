@@ -16,11 +16,11 @@ import places as causes
 import replay
 from engine import (
     CAUSE_COST, CLEARLY_MORE, COST_CLASS_FACTOR, HIGH_LEVEL_SHARE, INSTRUCTIONS_PER_SECOND, LEAST_RATE, LEAST_TIME_LEAD,
-    LOOP_ROUNDS, PART_SEPARATOR, STEADY_SHARE, Schema, by_time, estimated_time, in_turns, instructions, loop_key, loop_left, loop_rare,
+    LOOP_ROUNDS, OUTSIDE, PART_SEPARATOR, STEADY_SHARE, Schema, by_time, estimated_time, in_turns, instructions, loop_key, loop_left, loop_rare,
     loop_rates, loop_settled, loop_span, made_by, priced,
 )
 from project import place
-from steps import clock_int_args, count, later, names, nodes, outside, text, without, wrapped_leaves
+from steps import clock_int_args, count, labelled, later, names, nodes, outside, text, without, wrapped_leaves
 
 REPLAY_CAP, LEAST_SAVED_COST, LONGEST_LINE, LONG_LINES = 2e11, 1e5, 20000, 1e7
 SMALL_CAUSE_SHARE = 0.1
@@ -208,7 +208,7 @@ def states_by_high_levels(states):
         for m, v in d["meters"].items():
             top[m] = max(top.get(m, 0), v or 0)
     for d in sorted(states, key=lambda d: d["spent"]):
-        out.setdefault(frozenset(d.get("settings", ())) | frozenset(m for m, v in d["meters"].items() if top[m] > LEAST_METER_TOP and (v or 0) >= HIGH_LEVEL_SHARE * top[m]), []).append(d)
+        out.setdefault(frozenset(d.get("settings", ())) | frozenset([OUTSIDE] * bool(d.get("operator"))) | frozenset(m for m, v in d["meters"].items() if top[m] > LEAST_METER_TOP and (v or 0) >= HIGH_LEVEL_SHARE * top[m]), []).append(d)
     return out
 
 
@@ -232,8 +232,17 @@ def built_differently(states, least=LEAST_SAVED_COST):
     return groups
 
 
+def standing(d):
+    return bool(d.get("settings")), bool(d.get("operator"))
+
+
+def usual(d):
+    return not any(standing(d))
+
+
 def dearest(lines):
-    return max((instructions(d) for d in lines if d["what"] == "find"), default=0)
+    finds = [d for d in lines if d["what"] == "find"]
+    return max((instructions(d) for d in [d for d in finds if usual(d)] or finds), default=0)
 
 
 def least_saved(most):
@@ -271,11 +280,11 @@ def alike(a, b):
 def only_causes(lines):
     known, apart = [d for d in lines if d["what"] == "find" and d.get("places") and not d.get("beside")], collections.Counter()
     for d in sorted((d for d in lines if d.get("beside")), key=lambda d: -d["cost"]):
-        if apart[d["target"]] == CAUSES_BESIDE or any(x["cost"] >= replay.CHEAPER_FACTOR * d["cost"] and alike(d, x) for x in known):
+        if apart[d["target"], standing(d)] == CAUSES_BESIDE or any(standing(x) == standing(d) and x["cost"] >= replay.CHEAPER_FACTOR * d["cost"] and alike(d, x) for x in known):
             d["gone"] = True
         else:
             known.append(d)
-            apart[d["target"]] += 1
+            apart[d["target"], standing(d)] += 1
     gone = [(d["cost"], "beside") for d in lines if d.get("beside") and d.get("gone")]
     lines[:] = [d for d in lines if not d.get("gone")]
     return gone
@@ -284,8 +293,8 @@ def only_causes(lines):
 class Memory:
     kept = None, ()
 
-    def __init__(self, folder, component):
-        self.component, self.path = component, Path(folder) / f"{component}.jsonl"
+    def __init__(self, folder, component, schema=None):
+        self.component, self.path, self.schema = component, Path(folder) / f"{component}.jsonl", schema
 
     def lines(self):
         if not self.path.exists():
@@ -299,7 +308,8 @@ class Memory:
         return [{**d} for d in lines]
 
     def read(self):
-        return [timed(priced(json.loads(line))) for line in self.path.read_text().splitlines()] if self.path.exists() else []
+        lines = [timed(priced(json.loads(line))) for line in self.path.read_text().splitlines()] if self.path.exists() else []
+        return [labelled(self.schema, d) for d in lines] if self.schema and self.schema.outside else lines
 
     def of(self, what):
         return [d for d in self.lines() if d["what"] == what]
@@ -341,17 +351,18 @@ class Memory:
         left = [] if left is None else left
 
         def f(lines):
-            least, least_apart = least_saved(dearest([*lines, *new])), least_cause(dearest([*lines, *new]))
+            most = {k: dearest([d for d in [*lines, *new] if standing(d) == k]) for k in {*map(standing, [*lines, *new])}}
+            least = least_saved(dearest([*lines, *new]))
             number, gains, places = max((d.get("n", 0) for d in lines), default=0), [], {}
             first = number
 
             def part(d):
-                return kind_of_loop(d) if steady(d) else (d["target"].split(":", 1)[1].split(PART_SEPARATOR)[-1], by_time(d["target"]), bool(d.get("settings")))
+                return kind_of_loop(d) if steady(d) else (d["target"].split(":", 1)[1].split(PART_SEPARATOR)[-1], by_time(d["target"]), *standing(d))
             known, unseen = {}, set()
             program = lambda d: json.dumps(d["program"]["steps"], sort_keys=True)
 
             def parts(d):
-                return {part(d), *([(d["target"].split(":", 1)[1].split(PART_SEPARATOR)[0], True, bool(d.get("settings")))] if d["what"] == "find" and by_time(d["target"]) else [])}
+                return {part(d), *([(d["target"].split(":", 1)[1].split(PART_SEPARATOR)[0], True, *standing(d))] if d["what"] == "find" and by_time(d["target"]) else [])}
 
             def known_for(d):
                 return max(known.get(k, 0) for k in parts(d))
@@ -359,10 +370,10 @@ class Memory:
             def know(d):
                 known[part(d)] = max(known.get(part(d), 0), d["cost"])
                 if d["what"] == "find":
-                    name, _, own = part(d)
-                    known[name, True, own] = max(known.get((name, True, own), 0), d.get("estimate", d["cost"]))
+                    name, _, *own = part(d)
+                    known[name, True, *own] = max(known.get((name, True, *own), 0), d.get("estimate", d["cost"]))
                     if unseen_kernel(d):
-                        unseen.add(((name, True, own), program(d)))
+                        unseen.add(((name, True, *own), program(d)))
             for d in lines:
                 if d["what"] == "find" or steady(d):
                     know(d)
@@ -370,12 +381,12 @@ class Memory:
                 places.setdefault(self.place(d), d)
             beside = lambda d: [x for x in lines if x.get("beside") and self.place({**x, "beside": 0}) == self.place(d)]
             for d in new:
-                if d["what"] == "find" and d["cost"] < least:
+                if d["what"] == "find" and d["cost"] < least_saved(most[standing(d)]):
                     left.append((d["cost"], False))
                     continue
                 old = None if d["what"] == "state" else places.get(self.place(d))
-                size = lambda out: sum(n for n in (len(json.dumps(x)) for x in [d, *lines] if x is not out) if n >= LONGEST_LINE)
-                apart = d["what"] == "find" and old is not None and old.get("places") and min(d["cost"], old["cost"]) >= least_apart and not (d.get("places") and alike(d, old))
+                size = lambda out: sum(n for n in (len(json.dumps(x)) for x in [d, *lines] if x is not out and (usual(x) or not usual(d))) if n >= LONGEST_LINE)
+                apart = d["what"] == "find" and old is not None and old.get("places") and min(d["cost"], old["cost"]) >= least_cause(most[standing(d)]) and not (d.get("places") and alike(d, old))
                 if apart and d.get("places") and not self.better(d, old):
                     same = next((x for x in beside(d) if alike(d, x)), None)
                     d, old = {**d, "beside": same["beside"] if same else number + 1}, same

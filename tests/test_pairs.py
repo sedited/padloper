@@ -65,11 +65,14 @@ class PairsTest(unittest.TestCase):
 
     def test_a_pair_that_needs_the_operator_does_not_hide_the_one_that_does_not(self):
         p = pairs.PairsBehindState.__new__(pairs.PairsBehindState)
-        p.s, p.best = SCHEMA, {}
+        p.s, p.best, p.steps = SCHEMA, {}, []
         row = {"alone": 0, "alone_was": "skipped", "sent": 10, "a": "Clear (old) once", "b": "b", "steps": []}
         p.rows = [{**row, "target": t, "cost": c} for t, c in (("Undo+Work", 9000), ("Add+Work", 5000), ("Add+Work", 4000))]
         for rows in p.rows_for_table().values():
             self.assertEqual([(r["target"], r["cost"], r["operator"]) for r in rows], [("Undo+Work", 9000, True), ("Add+Work", 5000, False)])
+        p.steps, p.rows = [{"c": "Undo", "a": {"x": 1}, "n": 1}], [{**r, "steps": [{"c": r["target"].split("+")[0], "a": {}, "n": 1}]} for r in p.rows]
+        for rows in p.rows_for_table().values():
+            self.assertEqual([(r["target"], r["operator"]) for r in rows], [("Undo+Work", True), ("Add+Work", True)])
 
     def test_nothing_more_is_asked_when_the_money_is_spent(self):
         class Paid:

@@ -75,10 +75,25 @@ class BudgetTest(unittest.TestCase):
         f = find.Finish.__new__(find.Finish)
         f.e, f.held = e, lambda finds: ([(t, l[0]._replace(seeds=[1, 1])) for t, l in finds.items()], {})
         e.sums = engine.Shared({"spent": 0})
+        e.budget, e.map = 1e9, lambda g, items: [g(x) for x in items]
+
+        def answer(steps):
+            last, opened = steps[-1]["c"], any(z["c"] == "Open" for z in steps)
+            cost = {"Add": 9 * 10 ** 8 if opened else 10 ** 6, "Look": 5100}[last] if steps[-1]["c"] in ("Add", "Look") else 1
+            calls = {z["c"]: {"max": {"Add": 9 * 10 ** 8 if opened else 10 ** 6, "Look": 5100, "Open": 1}[z["c"]], "max_step": i, "max_at": 0} for i, z in enumerate(steps)}
+            return {"ok": True, "odd": 0, "spent": cost, "calls": calls, "steps": [{} for _ in steps]}
+        e.ask = lambda program, cap, limit=1: answer(program["steps"])
         rows = f.behind({n: l[0] for n, l in e.finds().items()}, 100)
         self.assertEqual([(r["target"], r["a"], r["operator"], r["claim"]) for r in rows], [("call:Add", "Open", True, 9 * 10 ** 8)])
         line, = take.lines_of_result({"results": rows}, "search 1")
         self.assertEqual((line["a"], line["operator"], line["cost"]), ("Open", True, 9 * 10 ** 8))
+        count = {"c": "Look", "a": {}, "n": 7}
+        for cheap, refused, want in ((9 * 10 ** 8, 0, [("call:Add", None, None)]), (9 * 10 ** 8, 1, [("call:Add", "Open", True)]), (10 ** 6, 0, [("call:Add", "Open", True)])):
+            e.ask = lambda program, cap, limit=1: {"ok": True, "odd": 0, "spent": 9, "calls": {"Add": {"max": 9 * 10 ** 8 if len(program["steps"]) == 3 else cheap, "max_step": len(program["steps"]) - 1, "max_at": 0}}, "steps": [{"refused": refused * (len(program["steps"]) == 2)} for _ in program["steps"]]}
+            e.best = {("Add", engine.OUTSIDE): [find.Find(9 * 10 ** 8, 9, {"steps": [one("Open"), count, one("Add")]}, at=(2, 0))]}
+            rows = f.behind({"Add": find.Find(10 ** 6, 9, {"steps": [one("Add")]})}, 100)
+            self.assertEqual([(r["target"], r.get("a"), r.get("operator")) for r in rows], want)
+            self.assertEqual([z["c"] for z in rows[0]["program"]["steps"]], ["Open", "Look", "Add"] if want[0][2] else ["Look", "Add"])
 
     def test_a_slow_find_from_the_beginning_is_not_confirmed_behind_the_state_of_another(self):
         fill, steps = {"c": "Fill", "a": {}}, lambda n: [{"c": "Add", "a": {"n": n}}]

@@ -519,9 +519,16 @@ class Loops:
             return a["steps"][-1]["ins"] if a and not a.get("stopped") else 0
         whole = cost(before, [one])
         before, (one,) = self.walked((before, [one]), self.less, lambda b, t: cost(b, t) >= share * whole)
-        if whole_front and (not outside(self.s, before) or CLEARLY_MORE * cost(self.inside(before), [one]) >= cost(before, [one])):
+        if whole_front and (not outside(self.s, before) or self.as_expensive(self.inside(before), before, one, cap)):
             return None
         return before, one, steps[expensive_call["max_step"]]
+
+    def as_expensive(self, less, before, one, cap):
+        ways = [self.e.ask({"steps": [*steps, one], "digest": "none"}, cap) for steps in (less, before)]
+        if not all(ways) or any(a.get("stopped") for a in ways):
+            return False
+        new, old = (a["steps"][-1] for a in ways)
+        return bool(new.get("refused")) == bool(old.get("refused")) and CLEARLY_MORE * new["ins"] >= old["ins"]
 
     def seeds(self, front, one, whole):
         before = front
@@ -902,7 +909,7 @@ class Loops:
             if self.late(START_END):
                 break
             a, b = (translated([lessened(s, CARRIED_REPEATS) for s in part], way) for part in (before, tail))
-            if b:
+            if b and self.allowed(a, b):
                 groups.setdefault(json.dumps(a), {}).setdefault(json.dumps(b), (a, b, way))
         jobs = [l[i:i + 8 * TAILS_PER_RUN] for l in (list(g.values()) for g in groups.values()) for i in range(0, len(l), 8 * TAILS_PER_RUN)]
         found = [(self.valued(*t[:2], a)[0], *t[1:], a) for job in jobs for t, a in zip(job, self.run(job[0][0], [t[1] for t in job])) if a and a["loop"]["calls"]]
@@ -1006,6 +1013,8 @@ class Loops:
         self.judge(x.key[3], x.before, tails, x)
 
     def rerun(self, x, before, tail):
+        if not self.allowed(before, tail, x):
+            return None
         a, = self.run(before, [tail], scaled(LOOP_ROUNDS, tail), cap=STEADY_RUN_CAP_FACTOR * self.room(x), life=PASS_S[x.key[2]])
         return self.like(x, before, tail, a)
 
@@ -1224,6 +1233,7 @@ class Loops:
         good = []
         if x.rows is None and reached(x.key) and x.value >= self.best(x.key)[x.key[2]]:
             y, cut = self.cut_off(self.plainly, x)
+            y = y if y and y.key[:2] == x.key[:2] else None
             x.plain = y.values if y else x.plain
             if y and any(CLEARLY_MORE * v >= w for v, w in zip(y.values, x.values)):
                 self.tell("add", y, None)
@@ -1590,8 +1600,8 @@ def ahead_of_all(known, saved):
     for d in sorted((d for d in known if d["what"] == "open"), key=lambda d: -d["cost"]):
         key = take.kind_of_loop(d)
         if d["cost"] > CLEARLY_MORE * best[key] and json.dumps(d["program"]["steps"]) in fits:
-            out.setdefault(key, (d["list"] == "per_second", -d["cost"] / max(LEAST_RATE, best[key]), d["program"]))
-    return list({json.dumps(p["steps"]): p for *_, p in sorted(out.values(), key=lambda t: t[:2])}.values())
+            out.setdefault(key, (key[-1], d["list"] == "per_second", -d["cost"] / max(LEAST_RATE, best[key]), d["program"]))
+    return list({json.dumps(p["steps"]): p for *_, p in sorted(out.values(), key=lambda t: t[:3])}.values())
 
 
 def given_woken(files, schema):

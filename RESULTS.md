@@ -29,7 +29,8 @@ Add                       97,800,512  in one step: Add 93,201,400, Sort 4,599,11
   has nothing that the component does by itself, and the run says nothing about what other calls would have done in between. The steps are equally
   long; if a program waits several times, only N is known. In the file it is `in_small_steps`; nothing is ranked by it.
 - `after CALL, which nobody outside can bring about`: a second find for the same call, more than a tenth more expensive than without CALL in front. In the file it has
-  `operator` and, in `a`, that call. It counts for nothing in the search, but `loops.py` begins with it too.
+  `operator` and, in `a`, that call. It counts for nothing in the search, but `loops.py` begins with it too. Each was run without these calls as well: if it costs about as much then
+  and is accepted in the same way, it is listed without them, as an ordinary find.
 - Times and cache misses come from runs at the end. `THE MACHINE WAS LOADED` means that they are too high; instructions are not affected.
 - With `--places` the finds come a second time, grouped by cause. Two finds have the same cause if at least half of their work is in the
   same functions. The number of causes says more about a search than its most expensive find.
@@ -53,7 +54,7 @@ There are two lists, one by work for each unit sent, one by work in a second. Fo
 saved loop (`from a saved loop or program`) and one from this run are both good.
 - `after calls that nobody outside can bring about`: two more lists, shown only if they have a loop. What stands in front of these loops has calls that only the operator
   can make, or settings (`after 1 Open`, `with the setting Size`), and without them the loop would cost at least a tenth less. They are never part of a round, and the search does not make
-  more of them than the program that it began with. `setup` says how many there are: one is usual, thousands are not. Such loops compete only with each other, here and in
+  more of them than the program that it began with. If a loop is refused without them, they stay, whatever it costs. `setup` says how many there are: one is usual, thousands are not. Such loops compete only with each other, here and in
   the memory (`settings`, `setup_settings`).
 - First comes who can keep the loop going: a trigger of the schema, or the word of a price if the rounds pay it. With `, refused` behind it the component
   refuses rounds of the loop: it costs so much only as long as somebody hands in what is refused. Such loops come last, and only if they are
@@ -154,7 +155,8 @@ Jobs of the kind `groups` run `loops.py --groups`, which ends by itself when all
 The memory (`--memory`) has a file for each component, a line for each find, `woken` call, and state with its program. Only the best for each place
 stays, and beside it up to four finds for the same call or part whose work is done at other places in the code; for loops the best of each call, list and trigger; `open` are loops that were not confirmed in time, the next job of the kind `loops`
 begins with them. Of the states in which the same levels are high two stay: the cheapest, and the one in which the most light calls cost
-clearly more or less than there. Each state is asked for these costs (`light`) when it is checked. Finds by time have places of their own, and one counts as better or as a gain only if it is more than a quarter above
+clearly more or less than there. States and finds with a call in front that only the operator can make are marked `operator`: they have places of their own, are compared only with each other, and
+pairs are tried behind such a state as seldom as behind one with a setting. Lines of an older memory get the mark when they are read. Each state is asked for these costs (`light`) when it is checked. Finds by time have places of their own, and one counts as better or as a gain only if it is more than a quarter above
 what the memory knows for the same part or the same calling step, by time or by the estimate of an ordinary find.
 It belongs to a worker: after a new build the finds run again before they count. `--fill` puts earlier results and
 saved programs into it; without that the run begins from nothing. What is

@@ -436,7 +436,7 @@ def answers(runs, value):
 def carry_into_finds(e, groups, finds, share=CARRY_SHARE, behind=frozenset(), costs=None):
     start, money, cap, programs = e.spent, share * e.budget, e.budget / LARGEST_BATCH_DIVISOR, {}
     for d in sorted((d for d in finds if d["what"] == "find" and not d.get("old") and not by_time(d["target"])), key=lambda d: -d["cost"]):
-        if not d.get("settings") and not d.get("met"):
+        if not d.get("settings") and not d.get("operator") and not d.get("met"):
             programs.setdefault(json.dumps(d["program"]["steps"]), d)
     bare = {json.dumps(d["program"]["steps"]) for d in programs.values() if not made_by(d["program"])}
     for text, d in list(programs.items()):
@@ -604,7 +604,7 @@ def carry_values(e, files, share=CARRY_SHARE, own=()):
         for call in {way[0] for _, way, *_ in l}:
             judged[call].append(max((x for x in l if x[1][0] == call), key=lambda x: x[0]))
     e.log(f"{len(some)} values tried, {sum(map(len, judged.values()))} work in {', '.join(sorted(judged)) or 'no call'}; spent {paid:.3g} to make them and {e.spent - start - paid:.3g} to try them")
-    best = known_costs(own)
+    best = known_costs(d for d in own if not d.get("settings") and not d.get("operator"))
     for x in some:
         groups[frozenset(way[0] for l in rows for _, way, _, t, put in l if put == x[2] and not t.get("refused"))].append(x)
 

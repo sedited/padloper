@@ -24,7 +24,7 @@ import time
 import traceback
 from pathlib import Path
 
-from steps import bounds, count, ended, is_object, last_call, names, until, wrapped_leaves
+from steps import PART_SEPARATOR, behind, bounds, count, ended, is_object, last_call, names, until, wrapped_leaves
 
 
 ANSWER_FIELDS = ["steps", "calls", "skipped", "ins", "max", "max_step", "max_at", "odd", "whole", "cut", "meters", "shape", "digest", "sent", "loop", "waited", "pass", "looks", "paid", "room", "refused"]
@@ -41,7 +41,7 @@ SHARED_SLOTS, PLACES_PER_CALL, PLACE_BYTES = 1 << 16, 1 << 20, 16
 PR_SET_PDEATHSIG, ENDING_TAKES_S = 1, 1
 FIRST_TO_END_WITHOUT_MEMORY, ENDED_BY_THE_KERNEL = "1000", "signal 9"
 LOST_TO_MEMORY = "THE KERNEL TOOK A PROCESS AWAY, THERE WAS NO MEMORY LEFT"
-PART_SEPARATOR, ODD_COST_WEIGHT = "+", 0.5
+ODD_COST_WEIGHT = 0.5
 EXPENSIVE_PART_SHARE, EXPENSIVE_PART_COST, OTHER_EXPENSIVE_PARTS = 0.1, 1e9, 4
 CAUSE_COST, COST_CLASS_FACTOR = 1e8, 4
 NEGLIGIBLE_COST, USUAL_COST, LEAST_FIND_COST = 1000, 300, 2000
@@ -878,7 +878,7 @@ class Engine:
             at = len(before) + c.get("max_step", 0)
             kind = None if odd or c["max"] < CAUSE_COST or n in self.schema.build or by_time(n) else (n, " ".join(sorted(names(steps[at - 1]))) if at else "", int(math.log(c["max"], COST_CLASS_FACTOR)), lists_of(self.schema, last_call(ended(steps[at], c.get("max_at", 0)))))
             new = bool(only_worth and kind and c["max"] > SLIGHTLY_MORE * (self.seen[kind].cost if kind in self.seen else 0))
-            if behind := any(names(s) & self.schema.outside for s in steps[:at]):
+            if late := behind(self.schema, steps, caller(untimed(n)), at):
                 if not only_worth or odd or by_time(n) or caller(n) in self.schema.outside or c["max"] <= LEAST_FIND_COST:
                     continue
                 odd, kind, new = OUTSIDE, None, False
@@ -886,7 +886,7 @@ class Engine:
                 run = {"steps": steps, "digest": "none"}
                 short = until(run, {**c, "max_step": at}) if a.get("stopped") or a.get("odd") else run
                 rest = json.dumps(steps[at]) if a.get("stopped") and not a.get("odd") and count(short["steps"][at]) < count(steps[at]) else None
-                out.append(((n, odd), kind, Find(c["max"], spent, short, len(before), setup, None, [i for i in own if i <= at] if odd and not behind else (), at=(at, c["max_at"]), rest=rest, other=c.get("other"))))
+                out.append(((n, odd), kind, Find(c["max"], spent, short, len(before), setup, None, [i for i in own if i <= at] if odd and not late else (), at=(at, c["max_at"]), rest=rest, other=c.get("other"))))
         for q, b in zip(program.get("tries", ()), a.get("tries", ())):
             if b.get("ok"):
                 out += self.extract_finds(q, b, spent + b["spent"], steps, spent, only_worth)

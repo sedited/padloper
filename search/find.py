@@ -36,7 +36,7 @@ from engine import (
 )
 from project import place
 from recipes import Recipes
-from steps import bounds, copied_all, count, finished, is_object, last_call, names, objects, outside, rename_objects, until
+from steps import behind, bounds, copied_all, count, finished, is_object, last_call, names, objects, rename_objects, until, without
 from transfer import CARRY_ALONE_SHARE, CARRY_SHARE, carry_values, known_costs, states as carried_states
 
 REPEATING_WAYS = ("each", "group", "many")
@@ -1272,12 +1272,32 @@ class Finish:
         known = {t: f.cost for t, f in out.items()}
         finds = {t: l for t, l in self.e.finds(OUTSIDE).items() if l[0].cost > CLEARLY_MORE * known.get(t, 0)}
         self.end = self.e.spent + money
-        rows = []
-        for t, f in by_step(dict(self.held(finds)[0])).items() if finds else ():
-            front = [n for s in f.program["steps"][:f.at[0]] for n in outside(self.e.schema, [s])]
-            if front and f.cost > CLEARLY_MORE * known.get(t, 0):
-                rows.append({"target": target_name(t), "a": front[-1], "operator": True, "claim": f.ins, **measure.estimate(f, None), "seeds": f.seeds, "program": f.program, **({"with": f.inner} if f.inner else {})})
-        return rows
+
+        def told(found, **more):
+            return [{"target": target_name(t), "claim": f.ins, **measure.estimate(f, None), "seeds": f.seeds, "program": f.program, **({"with": f.inner} if f.inner else {}), **more, **({"a": front[-1]} if front else {})}
+                    for t, f in by_step(found).items() if f.cost > CLEARLY_MORE * known.get(t, 0) for front in [behind(self.e.schema, f.program["steps"], caller(t), f.at[0]) if more else ()]]
+        claims = self.held(finds)[0] if finds else []
+        needed, plain = {}, {}
+        for (t, f), (without_it, least) in zip(claims, self.e.map(lambda claim: self.without_front(*claim), claims)):
+            if least:
+                needed[t] = f
+            elif without_it and without_it.cost > CLEARLY_MORE * known.get(t, 0):
+                plain[t] = [without_it]
+        return [*told(needed, operator=True), *(told(dict(self.held(plain)[0])) if plain else ())]
+
+    def without_front(self, t, f):
+        steps = f.program["steps"]
+        less, runs = without(steps, self.e.schema.outside), []
+        for some in (steps, less):
+            a = whole(self.e.ask({"steps": some, "digest": "none"}, CAP_MARGIN * f.spent + TRY_SLACK, self.end / self.e.budget))
+            c = most_expensive(a).get(t) if a and not a.get("odd") else None
+            runs.append((a, c, bool(c and a["steps"][c["max_step"]].get("refused"))))
+        (old, _, refused_before), (new, c, refused_now) = runs
+        if not old or not new:
+            return None, False
+        if not c or refused_now != refused_before or CLEARLY_MORE * c["max"] < f.cost:
+            return None, True
+        return Find(c["max"], new["spent"], {"steps": less, "digest": "none"}, at=(c["max_step"], c["max_at"]), other=c.get("other")), False
 
     def held(self, finds, least={}):
         left, seen, claims, rest, once = shared_first(finds), {}, [], {}, {}
