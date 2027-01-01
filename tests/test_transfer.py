@@ -56,6 +56,15 @@ class TransferTest(unittest.TestCase):
         got = transfer.most_promising(groups, with_parts(INNER), with_parts(OUTER), [find("call:sort", 1e8), find("step:send", 4e9), find("step:time+store", 2e7)])
         self.assertEqual([groups.index(l) for l in got], [1, 4, 3, 0, 2])
 
+    def test_a_group_that_leaves_no_state_takes_no_place(self):
+        find = lambda n, *steps: {"what": "find", "n": n, "target": "call:Add", "cost": 1e9, "program": {"steps": [*steps]}}
+        add, many = {"c": "Add", "a": {"thing": 1}, "n": 1}, {"c": "Add", "a": {"thing": {"k": [1]}}, "n": 300}
+        groups = [[find(1, add)], [find(2, many, add)], [{"what": "state", "n": 3, "program": {"steps": [many]}}, find(4, many, add)], [find(5, {"c": "Look", "a": {"thing": 1}, "n": 300}, add)], [find(6, {**many, "n": 990}, add)]]
+        known = {}
+        self.assertEqual([l[0]["n"] for l in transfer.with_states(groups, INNER, OUTER, known)], [2, 3])
+        self.assertEqual(known, {1: False, 2: True, 3: True, 5: False, 6: False})
+        self.assertEqual(transfer.with_states(groups[:2], None, None, known), [groups[1]])
+
     def test_a_call_that_defines_is_followed_by_one_that_sends(self):
         person = {"name": "person", "kind": "id", "of": "person", "lo": 0, "hi": 9}
         wide = schema("wide", [("define", "build", [THING, OLD, SIZE]), ("thing", "person", [person, THING]), ("ask", "person", [person, OLD]), ("mode", "person", [FILL]), ("found", "person", [person, THING, WAIT])])

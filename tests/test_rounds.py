@@ -148,6 +148,32 @@ class ChoiceTest(unittest.TestCase):
         self.assertIsNone(place(True, True, *over, row("loops", 9900, 1800, 0)))
         self.assertIsNotNone(place(True, True, *over, row("loops", 9900, 50, 0, failed="ended")))
 
+
+class HandOverTest(unittest.TestCase):
+    def test_only_a_group_that_leaves_a_state_gets_a_place(self):
+        thing = {"name": "thing", "kind": "id", "of": "thing", "lo": 0, "hi": 999}
+        raw = lambda component, call: {"sent": {"name": "bytes", "speed": 1}, "prices": [], "triggers": {"person": 0}, "limits": {}, "component": component, "meters": [], "calls": [{"name": call, "trigger": ["person"], "args": [thing, {**thing, "name": "parents", "kind": "list", "max_len": 9}]}]}
+        find = lambda cost, estimate, target="call:add", **more: {"what": "find", "target": target, "a": f"{cost}", "cost": cost, **({"estimate": estimate} if estimate else {}), "program": {"steps": [{"c": "add", "a": {"thing": {"k": [1]}}, "n": 300}, {"c": "add", "a": {"thing": int(cost / 1e8)}, "n": 1}]}, **more}
+        with tempfile.TemporaryDirectory() as d:
+            for name, call in (("giver", "add"), ("taker", "send")):
+                (Path(d) / name).mkdir()
+                (Path(d) / name / "schema.json").write_text(json.dumps(raw(name, call)))
+            memory = Path(d) / "memory"
+            memory.mkdir()
+            giver, taker = (rounds.Component(name, Path(d) / name, SimpleNamespace(memory=memory, seed=1, budget=1e10)) for name in ("giver", "taker"))
+            for c in (giver, taker):
+                c.memory.worker("v1")
+            giver.add([find(5e9, 6e9), find(9e9, 4e10, "time:add", instructions=8e8), find(3e9, None), {**find(7e9, 7e9), "program": {"steps": [{"c": "add", "a": {"thing": 7}, "n": 1}]}}])
+            taker.add([{"what": "find", "target": "call:send", "cost": 1e9, "estimate": 1e9, "program": {"steps": [{"c": "send", "a": {"thing": 1}, "n": 1}]}}])
+            with unittest.mock.patch.object(rounds, "CARRIED_STATES_PER_JOB", 1):
+                own, got = taker.memory.lines(), []
+                while given := taker.of_others(own):
+                    got += [(len(given["giver"]), given["giver"][0]["target"], given["giver"][0]["cost"])]
+                    worker = next(d for d in own if d["what"] == "worker")
+                    worker.setdefault("carried", {}).setdefault("giver", []).extend(d["n"] for d in given["giver"])
+            self.assertEqual(got, [(1, "call:add", 5e9), (1, "time:add", 8e8), (1, "call:add", 3e9)])
+
+
 class SettingTest(unittest.TestCase):
     def test_a_state_with_a_setting_has_places_of_its_own(self):
         with tempfile.TemporaryDirectory() as d:

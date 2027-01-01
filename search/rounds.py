@@ -162,6 +162,7 @@ class Component:
                 values[name] = [d for d in lines if d["what"] in ("find", "loop", "open", "woken")]
                 given[name] = [d for d in values[name] if d["n"] not in old]
             elif transfer.shares_objects(inner := schema_in(folder), self.schema):
+                groups = transfer.with_states(groups, inner, self.schema, known_states(path, inner, self.schema))
                 turns.append([(name, l) for l in transfer.most_promising(groups, inner, self.schema, own) if any(d["n"] not in old for d in l)])
         for name, l in [x for turn in itertools.zip_longest(*turns) for x in turn if x][:CARRIED_STATES_PER_JOB]:
             given.setdefault(name, []).extend(l)
@@ -341,6 +342,11 @@ def schema_at(path, _):
 def remembered(path, _):
     lines = take.Memory(path.parent, path.stem).lines()
     return lines, [[*([state] if state else []), *finds] for state, finds in take.remembered_groups(lines)]
+
+
+@functools.cache
+def known_states(path, inner, outer):
+    return {}
 
 
 def execution_of(a, target):

@@ -73,6 +73,7 @@ def shares_objects(inner, outer):
     return any(is_object(a) for n in pairs(inner, outer) for a in inner.calls[n]["args"])
 
 
+@functools.cache
 def sender(outer, call):
     made = outer.calls[call]["args"][0]
     takes = [(len(c["args"]), n) for n, c in outer.calls.items() if not c.get("auto") and n not in outer.build and n not in outer.outside and any(equal(made, a) for a in c["args"])]
@@ -158,6 +159,23 @@ def sizes(schema, steps):
         top[k] = max(top[k], last + 1)
         groups[k][wide] += 1
     return {k: (n, max((w for w in groups[k] if w > 1), default=1)) for k, n in top.items()}
+
+
+def leaves_room(schema, steps):
+    return all(n < TOP_NUMBER_SHARE * schema.top[k] for k, (n, _) in sizes(schema, steps).items())
+
+
+def has_state(group, inner, outer):
+    first = group[0]["program"]["steps"]
+    steps = carried(first if group[0]["what"] == "state" else before(first), pairs(inner, outer), outer)
+    return bool(steps) and leaves_room(outer, steps)
+
+
+def with_states(groups, inner, outer, known):
+    for l in groups:
+        if l[0]["n"] not in known:
+            known[l[0]["n"]] = has_state(l, inner, outer)
+    return [l for l in groups if known[l[0]["n"]]]
 
 
 class Carried:
@@ -254,7 +272,7 @@ def states(e, files, fills, aside={}, share=CARRY_SHARE):
             claims[json.dumps(steps)] = max(claims[json.dumps(steps)], claim)
             if last and last not in expensive[json.dumps(steps)]:
                 expensive[json.dumps(steps)].append(last)
-            if steps and steps not in [r[2] for r in rows] and all(n < TOP_NUMBER_SHARE * e.schema.top[k] for k, (n, _) in sizes(e.schema, steps).items()):
+            if steps and steps not in [r[2] for r in rows] and leaves_room(e.schema, steps):
                 rows.append((claim, state.get("spent"), steps, state.get("meters")))
     own = highest([getattr(f, "seen", None) or {m: v * e.schema.maxima[m] for m, v in getattr(f, "levels", {}).items()} for f in fills])
     for spent, steps, meters in wanted(rows, own):
