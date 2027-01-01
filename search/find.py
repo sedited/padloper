@@ -44,6 +44,7 @@ SEARCH_PHASES = "begin", "alone", "changes", "levels", "combine"
 SEARCH_SHARE = 0.9
 CHANGE_SHARE, BEGIN_SHARE, EXPLORE_SHARE, PAIRS_SHARE, PLAIN_SHARE, SETTING_SHARE = 0.11, 0.04, 0.04, 0.2, 0.15, 0.1
 COMBINE_SHARE, CLOSING_SHARE, CONFIRM_SHARE, LATE_SHARE, SLOWEST_SHARE = 0.13, 0.2, 0.1, 0.05, 0.1
+PLACES_TIME_SHARE = 0.5  # of the time until then: calls with millions of parts took up to 2.7 times as long, nearly all others less than half
 REPAIR_SHARE, SHORTEN_SHARE, LONGER_SHARE, LONGER_FINDS, LABEL_SHARE, BESIDE_SHARE = 0.04, 0.03, 0.06, 3, 0.2, 0.1
 # chosen: a third goes on, and as all levels get the same money each survivor has three times more
 SURVIVORS_PER_LEVEL = 81, 27, 9, 3
@@ -1064,6 +1065,20 @@ def together(finds, money=math.inf):
     return out, paid
 
 
+def spread(groups, n):
+    def own(group):
+        return sum(f.spent - f.setup for f, _ in group.values())
+    out, share = [], sum(map(own, groups)) / n
+    for group in groups:
+        least, parts = max(share, *(f.setup for f, _ in group.values())), [{}]
+        for text, (f, cap) in sorted(group.items(), key=lambda x: x[1][0].setup - x[1][0].spent):
+            if own(parts[-1]) >= least:
+                parts.append({})
+            parts[-1][text] = f, cap
+        out += parts
+    return sorted(out, key=own, reverse=True)
+
+
 def unrepaired(engine):
     fine, odd = engine.finds(), engine.finds(True)
     return {n: l for n, l in odd.items() if l[0].cost > max(LEAST_FIND_COST, CLEARLY_MORE * fine.get(n, [NO_FIND])[0].cost)}
@@ -1333,7 +1348,7 @@ class Finish:
             return [(t, f.text, places.shares(x, str(self.e.folder / exe))) for f, b in zip(group, a["tries"]) for (t, _), x in zip(wanted[f.text], b.get("places", ())) if x] if whole(a) else []
 
         heads, _ = together(sorted((l[0][1] for l in wanted.values()), key=lambda f: -f.cost), LABEL_SHARE * self.e.budget)
-        found = {(t, text): w for l in self.e.map(one, list(heads.values())) for t, text, w in l}
+        found = {(t, text): w for l in self.e.map(one, spread(heads.values(), self.e.jobs)) for t, text, w in l}
         self.e.log(f"{len(found)} of {sum(map(len, wanted.values()))} results have their places, spent {self.e.spent - start:.3g} more")
         return found
 
@@ -1480,7 +1495,8 @@ def find(folder, seed, budget, jobs, log, groups=False, save=lambda best: None, 
 def search(folder, seed, budget, jobs, log, groups=False, save=lambda best: None, given=(), label=False, leave=(), crossing=PAIRS_SHARE, timed=True, compared=False, setting=()):
     e = Engine(folder, budget, jobs, log, setting)
     e.known = known_costs(known_finds(bool(setting)))
-    ctl = Budget(e, max_ins=None, phases=("search", "begin", "explore", "fill", "pairs", "alone", "carry", "levels", "combine", "finish", "improve", "slowest", "label", "measure", "waiting"))
+    ctl = Budget(e, max_ins=None, phases=("search", "begin", "explore", "fill", "pairs", "alone", "carry", "levels", "combine", "finish", "improve", "slowest", "label", "places", "measure", "waiting"))
+    begun = ctl.clock()
     try:
         with ctl.phase("search", ins=budget):
             e.check_seeds()
@@ -1562,7 +1578,8 @@ def search(folder, seed, budget, jobs, log, groups=False, save=lambda best: None
         label_rows = [*rows, *known.items(), *((t, x) for (t, *_), x in e.seen.items())]
         if label and any(x.ins >= places.LEAST_LABEL_COST and x.at for _, x in label_rows):
             with ctl.phase("label"):
-                where = f.label(label_rows)
+                with ctl.phase("places", seconds=PLACES_TIME_SHARE * (ctl.clock() - begun)):
+                    where = f.label(label_rows)
                 f.end = max(f.end, e.spent + 2 * BESIDE_SHARE * budget)
                 others = f.beside(rows, where, known, known_finds(bool(setting)))
                 known = {t: x for t, x in known.items() if (t, x.text) not in {(t, x.text) for t, _, x, _ in others}}

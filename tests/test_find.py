@@ -614,6 +614,13 @@ class FindTest(unittest.TestCase):
         self.assertAlmostEqual(paid, 1.1 * (1000 + 100 + 50 + 40 + 30))
         self.assertEqual([[f.cost for f, _ in l.values()] for l in find.together(finds, 1.1 * 1160)[0].values()], [[9, 8]])
 
+    def test_programs_behind_one_long_start_are_spread_over_the_processes(self):
+        group = lambda setup, costs: {f"{setup}/{c}": (find.Find(c, setup + c, {"steps": [{"c": "a", "n": c}]}, 1, setup), c) for c in costs}
+        costs = lambda groups: [[f.cost for f, _ in g.values()] for g in groups]
+        self.assertEqual(costs(find.spread([group(10, [5, 90, 80, 70, 60]), group(50, [20, 30, 10])], 4)), [[90, 80], [70, 60], [30, 20, 10], [5]])
+        self.assertEqual(costs(find.spread([group(10, range(100, 114))], 18)), [[c] for c in range(113, 99, -1)])
+        self.assertEqual(costs(find.spread([group(1000, [5, 4, 3])], 4)), [[5, 4, 3]])
+
     def test_the_most_expensive_program_is_confirmed_first(self):
         class Tight:
             budget, spent = 1.4e8, 0

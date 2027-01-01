@@ -47,7 +47,7 @@ class PlacesTest(unittest.TestCase):
 
     def test_finds_on_the_same_state_are_labelled_in_one_run(self):
         class Fake:
-            budget, spent, folder, asked, lines = 1e12, 0, Path("folder"), [], []
+            budget, spent, jobs, folder, asked, lines = 1e12, 0, 4, Path("folder"), [], []
 
             def renew(self, exe):
                 pass
@@ -74,6 +74,26 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual((asked["steps"], exe), ([fill], "worker_full"))
         self.assertEqual([t["places"] for t in asked["tries"]], [[[0, 7, 300_000, ""], [0, 7, 300_000, "Sort"]], [[0, 3, 300_000, "thing"]]])
         self.assertTrue(e.lines[0].startswith("3 of 3 results have their places"))
+
+    def test_programs_that_ran_out_of_time_have_no_places(self):
+        class Fake:
+            budget, spent, jobs, folder, lines = 1e12, 0, 4, Path("folder"), []
+            renew, log = lambda self, exe: None, lambda self, line: self.lines.append(line)
+
+            def map(self, f, jobs):
+                return [f(j) for j in jobs]
+
+            def ask(self, program, cap, limit, exe):
+                return None if program["tries"][0]["max_ins"] > 1e11 else {"tries": [{"places": [{"5": 1} for _ in t["places"]]} for t in program["tries"]]}
+
+        f = find.Finish.__new__(find.Finish)
+        f.e = e = Fake()
+        fill, last = {"c": "fill", "n": 9}, lambda n: {"c": "thing", "n": n}
+        rows = [("slow", Find(9e10, 9.5e10, {"steps": [fill, last(1)]}, 1, 1e9, at=(1, 0))), ("fast", Find(8e8, 2e9, {"steps": [fill, last(2)]}, 1, 1e9, at=(1, 0)))]
+        with mock.patch.object(places, "names", lambda exe: ([1], [exe])):
+            got = f.label(rows)
+        self.assertEqual([t for t, _ in got], ["fast"])
+        self.assertTrue(e.lines[0].startswith("1 of 2 results have their places"))
 
 
 if __name__ == "__main__":
