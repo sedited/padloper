@@ -836,7 +836,7 @@ class Engine:
             self.not_run += 1
             return None
         a = {"ok": False, "spent": 0}
-        program = {"only": ANSWER_FIELDS if exe != "worker" or "loop" in program else [*ANSWER_FIELDS, "max_l2"], **program, "max_ins": cap}
+        program = {"only": ANSWER_FIELDS if exe != "worker" or "loop" in program else [*ANSWER_FIELDS, "max_kins", "max_l2"], **program, "max_ins": cap}
         try:
             if state:
                 reach = {k: v for k, v in program.items() if k != "tries"} | {"only": ANSWER_FIELDS}

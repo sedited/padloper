@@ -38,6 +38,13 @@ def mock_engine(budget=1000, record=True):
 
 
 class BudgetTest(unittest.TestCase):
+    def test_a_recorded_run_asks_for_all_that_the_estimate_needs(self):
+        e = mock_engine()
+        for program in ({"steps": []}, {"steps": [], "loop": {}}):
+            e.ask(program, 50)
+        plain, loop = (set(p["only"]) for p, *_ in e.recorded)
+        self.assertEqual(plain - loop, {"max_kins", "max_l2"})
+
     def test_a_try_behind_a_state_says_nothing_of_the_kernel(self):
         def run(steps):
             e, call = mock_engine(), {"max": 9000, "max_step": 0, "max_at": 0, "max_kins": 5000, "max_l2": 0}
