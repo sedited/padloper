@@ -10,6 +10,7 @@ import math
 import os
 import pickle
 import random
+import statistics
 import sys
 import time
 from functools import cached_property
@@ -25,7 +26,7 @@ import take
 import wake
 from engine import (
     CLEARLY_MORE, CONFIRM_SEEDS, COST_FIELDS, INSTRUCTIONS_PER_SECOND, LEAST_RATE, LONG_LOOP_ROUNDS, LOOP_ROUNDS,
-    LOOP_TOTALS, MICROSECONDS_PER_SECOND, REFUSED, STEADY_SHARE, UNLIMITED_BUDGET, Budget, Engine, Schema, Shared, caller,
+    LOOP_TIMES, LOOP_TOTALS, MICROSECONDS_PER_SECOND, REFUSED, STEADY_SHARE, UNLIMITED_BUDGET, Budget, Engine, Schema, Shared, caller,
     in_turns, is_plain_list, later_refused, long_lists, loop_columns, loop_drifts, loop_key, loop_left, loop_payer, loop_period, loop_rare,
     loop_rates, loop_seconds, loop_settled, loop_span, most_expensive,
 )
@@ -45,7 +46,7 @@ USUAL_NUMBER, LARGEST_REPEAT, CARRIED_REPEATS = 1000, 1000, 6
 SAME_RATE_SHARE, EQUAL_RATE_SHARE = 0.97, 0.998
 LOOPS_KEPT, DENSE_PROGRAMS = 3, 8
 KNOWN_LOOP_CAP_FACTOR, STEADY_RUN_CAP_FACTOR, HEAVY_LOOP_DIVISOR = 10, 5, 10
-EVERY_CALL_ALIKE = "every call alike"
+EVERY_CALL_ALIKE, MIDDLE = "every call alike", "_middle"
 COMBED_WAYS, COMBED_LEAD, COMB_RUNS = 1000, 1.2, 20
 # about what these changes took before slices held them to a share; with 0.3 one of two searches lost most of its rate (one seed)
 COMB_TIME_SHARE = 0.65
@@ -231,6 +232,13 @@ def ran(a, refused=False):
     while not refused and later_refused(l, n):
         n = next(i for i in range(n // 2, n) if l["refused"][i])
     return l if n == whole else {**{k: v[:n] if k in (*LOOP_TOTALS, "pass", "meters", "refused") else v for k, v in l.items()}, "paid": {k: v[:n] for k, v in l["paid"].items()}}
+
+
+def typical(l):
+    if not l["ins"] or "l2" not in l:
+        return {}
+    n, p = len(l["ins"]), loop_period(l) or 1
+    return {k: statistics.median(sum(l.get(k, [0] * n)[i - p:i]) / p for i in range(n, n // 2 + min(p, n - n // 2) - 1, -p)) for k in LOOP_TIMES}
 
 
 def is_refused(who):
@@ -1085,13 +1093,14 @@ class Loops:
 
     def measured(self, x, l, paid):
         n, each, first, end, out = len(l["ins"]), loop_span(self.s, x.tail), loop_span(self.s, x.before), loop_settled(l, x.long), []
+        seldom = typical(l)
         whole = list(zip(*(itertools.accumulate(v, initial=s) for v, s in zip(loop_columns(l), (0, *paid[:2], *(0 if p.get("assumed") else v for p, v in zip(self.s.prices, paid[2:])))))))
         ways = [(None, loop_rates(*end[:3], each, self.s.speed), end)] if end else []
         ways += [(i, loop_rates(*whole[i][:3], i * each + first, self.s.speed), [v / i for v in whole[i]]) for i in range(min(n, x.many(LOOP_ROUNDS)), n + 1)]
         for rate in range(len(self.rates)):
             high = EQUAL_RATE_SHARE * max(values[rate] for i, values, _ in ways if i)
             top = ways[:bool(end)] + [[w for w in ways if w[0] and w[1][rate] >= high][-1]]
-            out.append([{**dict(zip(self.rates, values)), "ins": round(ins), self.s.sent: round(sent), **{p["name"]: round(v, 2) for p, v in zip(self.s.prices, beside)}, "wait_s": round(waited / MICROSECONDS_PER_SECOND, 1), "period": loop_period(l), "rounds": n, "lasts": i}
+            out.append([{**dict(zip(self.rates, values)), "ins": round(ins), self.s.sent: round(sent), **{p["name"]: round(v, 2) for p, v in zip(self.s.prices, beside)}, "wait_s": round(waited / MICROSECONDS_PER_SECOND, 1), "period": loop_period(l), "rounds": n, "lasts": i, **({"sent": sent, "idle_s": loop_seconds(0, sent, waited, self.s.speed), "apart_s": each if i is None else each + first / i, **seldom} if seldom else {})}
                         for i, values, (ins, sent, waited, *beside) in sorted(top, key=lambda w: -w[1][rate] * (SAME_RATE_SHARE if w[0] else 1))])
         return out, n >= x.long or end and n >= x.many(8 * LOOP_ROUNDS)
 
@@ -1151,8 +1160,12 @@ class Loops:
         def held(row, i, name):
             again, ins = [self.measured(x, l, [0] * len(x.paid))[0][i][0] for l in runs[row["pass_s"]]], runs[row["pass_s"]][0]["calls"]
             low = min([row, *again], key=lambda row: row[name])
-            return {"list": name, "who": loop_payer(self.s, x.key[0], low), "call": x.key[1], **row, **{k: low[k] for k in (*self.rates, "ins", self.s.sent, *(p["name"] for p in self.s.prices), "wait_s")}, "seeds": [round(r[name]) for r in again], f"setup_{self.s.sent}": x.paid[0], **{f"setup_{p['name']}": v for p, v in zip(self.s.prices, x.paid[2:]) if not p.get("assumed")}, **({"settings": l} if (l := settings(self.s, [*x.before, *x.tail])) else {}), **self.source(x), **self.turned(x, low, runs[row["pass_s"]][0]),
-                    "share": {n: round(v / sum(ins.values()), 2) for n, v in ins.items() if v >= 0.01 * sum(ins.values())}, "paces": [found[i][0] for found in paces], "program": looped(x.before, x.tail, x.many(LOOP_ROUNDS))}
+            slow = {}
+            if "l2" in row:
+                fast, middle, *_ = sorted([row, *again], key=lambda row: take.timed(row)[take.TIME_COLUMN + name])
+                slow = {**{k: low[k] for k in ("sent", "idle_s", "apart_s")}, **{k: fast[k] for k in LOOP_TIMES}, **{k + MIDDLE: middle[k] for k in LOOP_TIMES}}
+            return take.timed({"list": name, "who": loop_payer(self.s, x.key[0], low), "call": x.key[1], **row, **{k: low[k] for k in (*self.rates, "ins", self.s.sent, *(p["name"] for p in self.s.prices), "wait_s")}, **slow, "seeds": [round(r[name]) for r in again], f"setup_{self.s.sent}": x.paid[0], **{f"setup_{p['name']}": v for p, v in zip(self.s.prices, x.paid[2:]) if not p.get("assumed")}, **({"settings": l} if (l := settings(self.s, [*x.before, *x.tail])) else {}), **self.source(x), **self.turned(x, low, runs[row["pass_s"]][0]),
+                    "share": {n: round(v / sum(ins.values()), 2) for n, v in ins.items() if v >= 0.01 * sum(ins.values())}, "paces": [found[i][0] for found in paces], "program": looped(x.before, x.tail, x.many(LOOP_ROUNDS))})
         rows = [[held(row, i, name) for row in rows if all(runs[row["pass_s"]])] for i, name in enumerate(self.rates)]
         rows = [chosen([row for row in some if row[self.rates[0]] >= LEAST_RATE], self.rates[i], self.rates[1 - i]) for i, some in enumerate(rows)]
         return rows if all(rows) else None
@@ -1539,10 +1552,12 @@ def remembered(schema, saved, rows, given):
 
 def print_loops(out, schema):
     sent, one, beside = schema.sent, schema.one, [p["name"] for p in schema.prices]
+    slow = [take.TIME_COLUMN + rate for rate in schema.rates]
     for name, title in zip(schema.rates, (f"most work per {one}", "most work per second")):
         print(title)
         for o in (o for o in out if o["list"] == name):
             more = ["with the setting " + ", ".join(o.get("settings", ()))] * ("settings" in o) + ["from a program written by hand"] * o.get("hand", False) + ["from a saved loop or program"] * o.get("saved", False)
+            more += [f"estimated time {o[slow[0]]:,.0f} per {one} {o[slow[1]] / take.ESTIMATE_PER_SECOND:.3%} busy" + (f", in the middle {m[slow[0]]:,.0f} and {m[slow[1]] / take.ESTIMATE_PER_SECOND:.3%}" if m else "") for m in [take.timed({**o, **{k: o[k + MIDDLE] for k in LOOP_TIMES}}) if "l2" + MIDDLE in o else None]] if slow[0] in o else []
             more += [f"with {t['what']} for {', '.join(f'{t[p]:g} {p}' for p in beside if p in t)} {t[schema.rates[0]]:,.0f} per {one}, {t['per_second'] / INSTRUCTIONS_PER_SECOND:.1%} busy" for t in [o.get("turns")] if t]
             more += [f"mean of {o['lasts']:,} rounds with the setup, not at its end"] if o["lasts"] else []
             more += [f"{i['rounds']:,} inner rounds of {i['ins']:,} for {i[sent]:,} {sent}, and {o[sent] - i['rounds'] * i[sent]:,} {sent} between them" for i in [o.get("inner")] if i]

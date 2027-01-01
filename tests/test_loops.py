@@ -226,6 +226,26 @@ class Formula:
     aside = map
 
 
+class Cold(Formula):
+    # the unit that a round begins with decides how often the cache misses
+    def __init__(self, ins, misses, told=True):
+        super().__init__(ins)
+        self.misses, self.told = misses, told
+
+    def map(self, f, items, each=1):
+        return [f(i) for i in items]
+
+    def answer(self, steps, loop, seed, start=0):
+        a = super().answer(steps, loop, seed, start)
+        l = a["loop"]
+        used = [a["t"] for s in steps[loop.get("from", 0):] for c, a in expand(s) if c == "Give"] or [0]
+        return {**a, "loop": {**l, "kins": [0] * len(l["ins"]), "l2": [self.misses(used)] * len(l["ins"])}} if self.told else a
+
+
+def given_unit(t, n=1):
+    return [{"c": "Give", "a": {"t": {"b": t, "k": [1]}, "p": 1}, "n": n}]
+
+
 def fresh(engine, n=1, out=None):
     search = loops.Loops(engine, 4e9, 9, out)
     before, tail = [{"c": "Look", "a": {"p": 1}, "n": 1}], [{"c": "Give", "a": {"t": {"r": 1, "k": [1]}, "p": 1}, "n": n}]
@@ -1319,6 +1339,69 @@ class LoopsTest(unittest.TestCase):
         with mock.patch.object(l, "run", one_pace), mock.patch.object(l, "rated", lambda *a: []):
             l.search([], saved=([], [program]), waiting=[row], ahead=[program], only=True)
         self.assertEqual([d["per_byte"] for d in l.open], [7])
+
+    def judged(self, engine, *tails):
+        search = loops.Loops(engine, 4e9, 99, timed=False)
+        search.work = lambda process: None
+        for i, tail in enumerate(tails):
+            search.judge((i, 0), [], [tail])
+        return search, search.search_on()
+
+    def test_a_confirmed_loop_says_its_estimated_time_beside_its_instructions(self):
+        search, rows = self.judged(Cold(lambda used, turn: 1000 if used[0] == 500 else 5000, lambda used: 50 if used[0] == 500 else 1), given_unit(1), given_unit(500))
+        self.assertEqual([(r["list"], r["per_byte"], r["kins"], r["l2"], r["l2_middle"], r["time_per_byte"]) for r in rows], [("per_byte", 500, 0, 1, 1, 540), ("per_second", 500, 0, 1, 1, 540)])
+        self.assertAlmostEqual(rows[1]["time_per_second"], 5400 / (10 / 1e7 + 5400 / 13.3e9))
+        with contextlib.redirect_stdout(io.StringIO()) as text:
+            loops.print_loops([{**r, "sizes": [], "breaks": []} for r in rows], search.s)
+        self.assertIn("estimated time 540 per byte", text.getvalue())
+        with tempfile.TemporaryDirectory() as folder:
+            memory = loops.take.Memory(folder, "toy")
+            memory.add(loops.take.lines_of_loops([{**r, "component": "toy"} for r in rows], "loops 1"))
+            self.assertEqual([(d["cost"], d["ins"], d["l2"], d["time_per_byte"]) for d in memory.lines()][:1], [(500, 5000, 1, 540)])
+            with mock.patch("engine.MISS_INSTRUCTIONS", 800):
+                self.assertEqual([(d["cost"], d["time_per_byte"]) for d in loops.take.Memory(folder, "toy").lines()][:1], [(500, 580)])
+
+    def test_kernel_and_misses_are_asked_for_wherever_a_loop_is(self):
+        e = engine.Engine.__new__(engine.Engine)
+        e.jobs, e.journal, e.best = 1, Journal(), {}
+        e.schema, e.budget, e.sums, e.lock, e.record_finds, e.until, e.own = Schema(RAW), 1e9, engine.Shared({k: 0 for k in ("spent", "held", "runs", "heap", "full", "lost")}), contextlib.nullcontext(), False, None, 0
+        sent = []
+        e._send = lambda exe, program: sent.append(program["only"]) or {"ok": True, "spent": 0, "tries": []}
+        search = loops.Loops(e, 1e3, 99)
+        give = given_unit(1)
+        for before in ([], [{"c": "Look", "a": {"p": 1}, "n": 1}]):
+            search.run(before, [give])
+        e.ask(loops.fair([], give, 5), 1e3)
+        e.ask({"steps": give}, 1e3)
+        self.assertEqual([{"kins", "l2"} <= {*only} for only in sent], [True, True, True, False])
+        self.assertEqual(["max_l2" in only for only in sent], [True, False, False, True])
+
+    def test_the_columns_of_time_change_no_run(self):
+        class Warm(Toy):
+            asked, factor = 0, None
+
+            def play(self, held, program):
+                self.asked += 1
+                a = super().play(held, program)
+                if self.factor is not None:
+                    l = a["loop"]
+                    l["kins"], l["l2"] = [[v * self.factor // 400 for v in l["ins"]] for _ in range(2)]
+                return a
+
+        def whole(factor):
+            toy = Warm()
+            toy.factor = factor
+            give = {"n": 2, "s": [{"c": "Give", "a": {"t": {"k": [0, 1]}, "p": {"k": [1, 0]}}, "n": 20}]}
+            number = iter(range(10 ** 9))
+            with mock.patch.object(loops, "time", Clock()), mock.patch.object(loops.os, "urandom", lambda n: next(number).to_bytes(n, "big")):
+                search = loops.Loops(toy, 4e4, 4, timed=False)
+                rows = search.search([([give, {"c": "Leave", "a": {"p": 0}, "n": 1}], "Leave")])
+            return toy.asked, [{k: v for k, v in r.items() if k != "paces" and not k.startswith(("time_", "kins", "l2", "sent", "idle_s", "apart_s"))} for r in rows]
+        without = whole(None)
+        self.assertGreater(without[0], 300)
+        self.assertTrue(without[1])
+        for factor in (0, 1, 3):
+            self.assertEqual(whole(factor), without)
 
     def grouped(self, names, one):
         schema = Schema({"component": "grouped", "meters": [], "limits": {}, "prices": [], "calls": [{"name": n, "trigger": ["person"], "args": [], **({"finish": True} if n == "Eval" else {})} for n in (*names, "Eval")]})

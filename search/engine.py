@@ -58,6 +58,7 @@ LEARNED_PER_ARGUMENT, LIST_LENGTHS = 4, 3
 LOOP_ROUNDS, LONG_LOOP_ROUNDS = 30, 3840
 STEADY_SHARE, LEAST_RATE = 0.8, 10
 LOOP_TOTALS = "ins", "sent", "waited"
+LOOP_TIMES = "kins", "l2"
 REFUSED = ", refused"
 INSTRUCTIONS_PER_SECOND, MICROSECONDS_PER_SECOND = 3e9, 1e6
 
@@ -838,7 +839,8 @@ class Engine:
             self.not_run += 1
             return None
         a = {"ok": False, "spent": 0}
-        program = {"only": ANSWER_FIELDS if exe != "worker" or "loop" in program else [*ANSWER_FIELDS, "max_kins", "max_l2"], **program, "max_ins": cap}
+        looped = any("loop" in p for p in (program, *program.get("tries", ())))
+        program = {"only": ANSWER_FIELDS if exe != "worker" else [*ANSWER_FIELDS, *LOOP_TIMES * looped, *["max_kins", "max_l2"] * ("loop" not in program)], **program, "max_ins": cap}
         try:
             if state:
                 reach = {k: v for k, v in program.items() if k != "tries"} | {"only": ANSWER_FIELDS}

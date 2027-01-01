@@ -16,7 +16,7 @@ import places as causes
 import replay
 from engine import (
     CAUSE_COST, CLEARLY_MORE, COST_CLASS_FACTOR, HIGH_LEVEL_SHARE, INSTRUCTIONS_PER_SECOND, LEAST_RATE, LEAST_TIME_LEAD,
-    LOOP_ROUNDS, PART_SEPARATOR, STEADY_SHARE, Schema, by_time, in_turns, instructions, loop_key, loop_left, loop_rare,
+    LOOP_ROUNDS, PART_SEPARATOR, STEADY_SHARE, Schema, by_time, estimated_time, in_turns, instructions, loop_key, loop_left, loop_rare,
     loop_rates, loop_settled, loop_span, made_by, priced,
 )
 from project import place
@@ -29,6 +29,9 @@ CAUSES_BESIDE = 4
 SAVED_VALUE_SHARE, NEAR_BEST_SHARE = 0.98, 0.9
 BEGUN_ROUNDS, SAVED_ROUNDS, WHOLE_PROGRAMS = (0, 2), 4, 20
 LEAST_RATES = LEAST_RATE, INSTRUCTIONS_PER_SECOND / 2
+TIME_COLUMN = "time_"
+# an instruction takes about 0.075 ns where nothing misses the cache, on the processor of price.json
+ESTIMATE_PER_SECOND = 13.3e9
 DAY_S = 24 * 3600
 LEAST_METER_TOP, STATES_OF_THE_SAME_LEVELS = 8, 2
 
@@ -237,6 +240,14 @@ def steady(d):
     return d["what"] == "loop" and "list" in d
 
 
+def timed(d):
+    if "l2" not in d or "idle_s" not in d:
+        return d
+    estimate = estimated_time(d["ins"], d["kins"], d["l2"])
+    each = lambda rate: d["sent"] if rate != "per_second" else max(d["apart_s"], d["idle_s"] + estimate / ESTIMATE_PER_SECOND)
+    return {**d, **{TIME_COLUMN + rate: estimate / each(rate) for rate in d if rate.startswith("per_")}}
+
+
 def alike(a, b):
     return causes.common(a["places"], b["places"]) >= causes.SAME_CAUSE_SHARE
 
@@ -272,7 +283,7 @@ class Memory:
         return [{**d} for d in lines]
 
     def read(self):
-        return [priced(json.loads(line)) for line in self.path.read_text().splitlines()] if self.path.exists() else []
+        return [timed(priced(json.loads(line))) for line in self.path.read_text().splitlines()] if self.path.exists() else []
 
     def of(self, what):
         return [d for d in self.lines() if d["what"] == what]
