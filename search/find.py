@@ -36,7 +36,7 @@ from engine import (
 )
 from project import place
 from recipes import Recipes
-from steps import at_step, behind, bounds, copied_all, count, finished, is_object, last_call, names, objects, rename_objects, until, without
+from steps import at_step, behind, bounds, by_operator, copied_all, count, finished, is_object, last_call, names, objects, rename_objects, until, without
 from transfer import CARRY_ALONE_SHARE, CARRY_SHARE, carry_values, known_costs, states as carried_states
 
 REPEATING_WAYS = ("each", "group", "many")
@@ -1100,8 +1100,17 @@ def known_finds(own):
     return [d for d in json.loads(Path(path).read_text()) if d["settings"] == own] if path else []
 
 
+def marked(engine, f):
+    return bool(engine.schema.outside and f.at) and by_operator(engine.schema, f.program["steps"][:f.at[0] + 1])
+
+
+def known_cost(engine, target, f):
+    name, known, inside = target_name(target), getattr(engine, "known", {}), getattr(engine, "known_inside", {})
+    return inside[name] if name in inside and marked(engine, f) else known.get(name, 0)
+
+
 def is_new(engine, target, f):
-    return f.cost > (LEAST_TIME_LEAD if by_time(target) else replay.SLOWER_FACTOR) * getattr(engine, "known", {}).get(target_name(target), 0)
+    return f.cost > (LEAST_TIME_LEAD if by_time(target) else replay.SLOWER_FACTOR) * known_cost(engine, target, f)
 
 
 def would_be_new(engine, finds):
@@ -1110,7 +1119,9 @@ def would_be_new(engine, finds):
 
 def new_ones(engine):
     finds = engine.finds()
-    if not getattr(engine, "known", None):
+    if getattr(engine, "known_inside", None):
+        finds = {t: [f for f in l if not marked(engine, f) or is_new(engine, t, f)] or l for t, l in finds.items()}
+    if not getattr(engine, "known", None) and not getattr(engine, "known_inside", None):
         return finds
     new = would_be_new(engine, {t: l[0] for t, l in finds.items()})
     return {t: l for t, l in finds.items() if (l[0].text, l[0].cost) in new}
@@ -1387,14 +1398,14 @@ class Finish:
     def beside(self, rows, where, listed=(), known=()):
         mine, names = collections.defaultdict(list), {(f.text, f.cost): t for t, f in self.known.items()}
         for d in known:
-            mine[caller(untimed(d["target"]).split(":", 1)[-1])].append(d.get("places") or {})
+            mine[caller(untimed(d["target"]).split(":", 1)[-1]), bool(d.get("operator"))].append(d.get("places") or {})
         for t, f in rows:
-            mine[caller(untimed(t))].append(where.get((t, f.text), {}))
+            mine[caller(untimed(t)), marked(self.e, f)].append(where.get((t, f.text), {}))
         more = []
         for (t, before, *_), f in sorted([*(((t, ""), f) for t, f in dict(listed).items()), *self.e.seen.items()], key=lambda x: -x[1].cost):
             w = where.get((t, f.text))
-            if w and all(places.common(w, x) < places.SAME_CAUSE_SHARE for x in mine[caller(t)]):
-                mine[caller(t)].append(w)
+            if w and all(places.common(w, x) < places.SAME_CAUSE_SHARE for x in mine[caller(t), marked(self.e, f)]):
+                mine[caller(t), marked(self.e, f)].append(w)
                 more.append((t, before, f, w))
         runs = self.again(together([f for _, _, f, _ in more], BESIDE_SHARE * self.e.budget)[0].values()) if more else {}
         out = []
@@ -1530,7 +1541,7 @@ def find(folder, seed, budget, jobs, log, groups=False, save=lambda best: None, 
 
 def search(folder, seed, budget, jobs, log, groups=False, save=lambda best: None, given=(), label=False, leave=(), crossing=PAIRS_SHARE, timed=True, compared=False, setting=()):
     e = Engine(folder, budget, jobs, log, setting)
-    e.known = known_costs(known_finds(bool(setting)))
+    e.known, e.known_inside = (known_costs(d for d in known_finds(bool(setting)) if bool(d.get("operator")) == inside) for inside in (False, True))
     ctl = Budget(e, max_ins=None, phases=("search", "begin", "explore", "fill", "between", "pairs", "alone", "carry", "levels", "combine", "finish", "improve", "slowest", "behind", "label", "places", "measure", "waiting"))
     since = ctl.clock()
     try:
@@ -1653,7 +1664,7 @@ def search(folder, seed, budget, jobs, log, groups=False, save=lambda best: None
         log(ctl.summary())
         results = [{"target": target_name(t), **({"a": before} if before else {}), "claim": x.ins, **measure.estimate(x, m), "seeds": x.seeds, "program": x.program, **(at_step(e.schema, x.program["steps"], x.at[0]) if x.at else {}), **({"with": x.inner} if x.inner else {}), **({"places": where[t, x.text]} if (t, x.text) in where else {}), **({"measured": m} if m else {}), **({"in_small_steps": slowly[i]} if i in slowly else {})}
                    for i, (t, before, x) in enumerate(rows) for m in [more.get(i)]]
-        as_known = [{"target": target_name(t), "claim": x.ins, **measure.estimate(x, None), "known": e.known.get(target_name(t), 0), "program": x.program} for t, x in known.items()]
+        as_known = [{"target": target_name(t), "claim": x.ins, **measure.estimate(x, None), "known": known_cost(e, t, x), "program": x.program} for t, x in known.items()]
         return {"component": e.schema.raw["component"], "seed": seed, "budget_ins": int(budget), "spent": int(e.spent), "odd": f.odd, "held_once": f.once, **({"learned": s.source.learned()} if compared else {}), **({"on": on} if (on := e.on) else {}),
                 "variants": [{"target": ("step:" if PART_SEPARATOR in t else "call:") + t, "claim": cost, "program": p} for t, cost, p in variants],
                 **({"unconfirmed": as_known} if as_known else {}),

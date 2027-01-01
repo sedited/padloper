@@ -255,11 +255,38 @@ class SettingTest(unittest.TestCase):
             c.memory.worker("v1")
             self.assertEqual(lines(), [("call:Fill", 0, False), ("call:Inner", 1, True), ("step:Fill", 2, True)])
             known = json.loads(c.known_finds(Path(d) / "known").read_text())
-            self.assertEqual([x["target"] for x in known], ["call:Fill", "call:Inner"])
+            self.assertEqual([(x["target"], x["operator"]) for x in known], [("call:Fill", False), ("call:Inner", True)])
             late = {"what": "later", "target": "call:Inner", "a": "", "operator": False, "cost": 5, "program": {"steps": steps_[:2]}, "from": "x"}
             c.a.jobs, c.jobs = 2, 2
             with mock.patch.object(rounds.replay, "run", lambda *_: {"ok": True, "calls": {"Inner": {"max": 5, "max_step": 1, "max_at": 0}}, "steps": [{}, {}]}):
                 self.assertEqual([(x["step"], x["operator"]) for x in c.waiting([{**late, "n": 99}], None)], [(1, True)])
+
+    def test_a_saved_program_keeps_its_mark_when_a_memory_is_filled(self):
+        with tempfile.TemporaryDirectory() as d:
+            c, _ = self.operated(d)
+            (Path(d) / "saved").mkdir()
+            path = Path(d) / "saved" / "c.jsonl"
+            path.write_text(take.replay.text([{"costs": {"Add": v}, "program": {"steps": [{"c": n, "a": {}} for n in (*front, "Add")]}, **more} for v, front, more in ((9e9, ["Open"], {"operator": True}), (3e8, [], {}))]))
+            with mock.patch.object(rounds.Component, "states", lambda *_: []):
+                list(rounds.fill_memory(d, {"c": c}, [str(path)]))
+            self.assertEqual(sorted((x["cost"], x["operator"]) for x in c.memory.of("find")), [(3e8, False), (9e9, True)])
+
+    def test_a_known_find_inside_a_call_of_the_operator_is_no_bar_for_ordinary_ones(self):
+        with tempfile.TemporaryDirectory() as d:
+            c, f = self.operated(d)
+            c.add([f("call:Inner", 1e10, ("Fill", 200), ("Open", 1), operator=True, step=1), f("call:Inner", 1e8, ("Add", 1), step=0)])
+            path = c.known_finds(Path(d) / "known")
+            with mock.patch.dict("os.environ", {"PADLOPER_KNOWN": str(path)}):
+                known = finder.known_finds(False)
+            e = SimpleNamespace(schema=c.schema)
+            e.known, e.known_inside = (finder.known_costs(x for x in known if x["operator"] == inside) for inside in (False, True))
+            of = lambda cost, *names: finder.Find(cost, 1, {"steps": [{"c": n, "a": {}} for n in names]}, at=(len(names) - 1, 0))
+            inside, ordinary = of(1e10, "Fill", "Open"), of(5e9, "Fill", "Add")
+            self.assertEqual([finder.is_new(e, "Inner", x) for x in (inside, ordinary, of(1.1e8, "Add"), of(2e10, "Open"))], [False, True, False, True])
+            e.finds = lambda odd=False: {"Inner": [inside, ordinary]}
+            self.assertEqual({t: [x.cost for x in l] for t, l in finder.new_ones(e).items()}, {"Inner": [5e9]})
+            e.finds = lambda odd=False: {"Inner": [inside]}
+            self.assertEqual(finder.new_ones(e), {})
 
     def test_a_find_behind_a_call_of_the_operator_is_no_bar_in_the_memory(self):
         with tempfile.TemporaryDirectory() as d:

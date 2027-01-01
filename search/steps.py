@@ -62,6 +62,11 @@ def by_operator(schema, steps):
     return bool({*outside(schema, steps)} - schema.settings)
 
 
+def pair_by_operator(schema, steps, cut):
+    last = {n for s in steps[cut[1]:] for n in names(s)} - {*schema.build}
+    return by_operator(schema, steps[:cut[1]]) or bool(last) and last <= schema.outside - schema.settings
+
+
 def at_step(schema, steps, at):
     return {"step": at, **({"operator": True} if by_operator(schema, steps[:at + 1]) else {})}
 
@@ -71,7 +76,7 @@ def labelled(schema, d):
         return d
     steps = d["program"]["steps"]
     own = outside(schema, steps) if d["what"] in ("loop", "open") else settings(schema, steps)
-    made = by_operator(schema, steps if d["what"] == "state" else steps[:d["cut"][0]] if d.get("cut") else ())
+    made = by_operator(schema, steps) if d["what"] == "state" else bool(d.get("cut")) and pair_by_operator(schema, steps, d["cut"])
     return {**d, **({"settings": own} if own else {}), **({"operator": True} if made else {})}
 
 

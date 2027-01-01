@@ -94,9 +94,11 @@ class StepsTest(unittest.TestCase):
         for program, call, at, want, marked in ((one("Open", "Fill", "Add"), "Add", 2, ["Open"], True), (one("Fill", "Add", "Open"), "Add", 1, [], False), (twice, "Add", 0, [], False), (twice, "Add", 2, ["Open"], True),
                                                 ([group], "Add", 0, ["Open"], True), (one("Open", "Shut"), "Shut", 1, ["Open"], True), (one("Fill", "Open"), "Inner", 1, [], True), (one("Tune", "Add"), "Add", 1, ["Tune"], False), (one("Add"), "Add", 0, [], False)):
             self.assertEqual((steps.behind(s, program, call, at), steps.at_step(s, program, at)), (want, {"step": at, **({"operator": True} if marked else {})}))
+        for program, cut, marked in ((one("Fill", "Add", "Open"), [1, 2], True), (one("Fill", "Open", "Add"), [1, 2], True), (one("Fill", "Add", "Add"), [1, 2], False), ([*one("Fill"), group], [1, 1], False), (one("Fill", "Tune"), [1, 1], False), (one("Fill", "Add"), [1, 2], False)):
+            self.assertEqual((steps.pair_by_operator(s, program, cut), steps.labelled(s, {"what": "find", "target": "call:Inner", "program": {"steps": program}, "cut": cut}).get("operator", False)), (marked, marked))
         line = lambda what, program, **more: steps.labelled(s, {"what": what, "program": {"steps": program}, **more})
         self.assertEqual([(d.get("operator"), d.get("settings")) for d in (line("find", one("Tune", "Add"), target="call:Add"), line("find", one("Tune", "Open", "Add"), target="step:Add+Fill"), line("find", one("Tune", "Open", "Add"), target="step:Add+Fill", cut=[2, 2]), line("find", one("Fill", "Open", "Add"), target="call:Add", cut=[1, 2]), line("state", one("Open", "Fill")), line("state", one("Tune", "Fill")), line("loop", one("Open", "Add")), line("value", one("Open")))],
-                         [(None, ["Tune"]), (None, ["Tune"]), (True, ["Tune"]), (None, None), (True, None), (None, ["Tune"]), (None, ["Open"]), (None, None)])
+                         [(None, ["Tune"]), (None, ["Tune"]), (True, ["Tune"]), (True, None), (True, None), (None, ["Tune"]), (None, ["Open"]), (None, None)])
 
 
 if __name__ == "__main__":

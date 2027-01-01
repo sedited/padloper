@@ -1598,7 +1598,7 @@ class FindTest(unittest.TestCase):
         mine, same, other, less, gone = seen(9e9, "mine"), seen(4e9, "same"), seen(3e8, "other"), seen(2e8, "less"), seen(1.5e8, "gone")
         where = {("Add+", mine.text): {"x": 1.0}, ("Add+Work", same.text): {"x": 0.9, "y": 0.1}, ("Add", other.text): {"y": 1.0}, ("Add", less.text): {"y": 0.8, "x": 0.2}, ("Add", gone.text): {"z": 1.0}}
         f = find.Finish.__new__(find.Finish)
-        f.e = types.SimpleNamespace(budget=1e12, log=lambda m: None, seen={("Add+Work", "a", 1, ()): same, ("Add", "b", 2, ()): other, ("Add", "c", 3, ()): less, ("Add", "d", 4, ()): gone})
+        f.e = types.SimpleNamespace(schema=types.SimpleNamespace(outside=set()), budget=1e12, log=lambda m: None, seen={("Add+Work", "a", 1, ()): same, ("Add", "b", 2, ()): other, ("Add", "c", 3, ()): less, ("Add", "d", 4, ()): gone})
         f.again = lambda heads: {t: [{"Add": {"max": x.cost if x is not gone else 1}}] * 2 for g in heads for t, (x, _) in ((t, (next(y for y in (other, gone) if y.text == t), 0)) for t in g)}
         self.assertEqual([(t, before, x.cost, x.seeds) for t, before, x, _ in f.beside([("Add+", mine)], where)], [("Add", "b", 3e8, [3e8] * 3)])
         self.assertEqual([find.target_name(t) for t in ("Add", "Add+", "Add+Add", "Add+Work")], ["call:Add", "step:Add", "step:Add", "step:Add+Work"])

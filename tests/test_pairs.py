@@ -73,6 +73,10 @@ class PairsTest(unittest.TestCase):
         p.steps, p.rows = [{"c": "Undo", "a": {"x": 1}, "n": 1}], [{**r, "steps": [{"c": r["target"].split("+")[0], "a": {}, "n": 1}]} for r in p.rows]
         for rows in p.rows_for_table().values():
             self.assertEqual([(r["target"], r["operator"]) for r in rows], [("Undo+Work", True), ("Add+Work", True)])
+        one = lambda c: {"c": c, "a": {}, "n": 1}
+        p.steps = [one("Add")]
+        p.rows = [{**row, "target": "Work", "cost": 9000, "a": a, "b": b, "before": 1, "steps": [one("Add"), one(b)]} for a, b in (("Add x", "Undo"), ("Clear y", "Add"))]
+        self.assertEqual({r["b"]: r["operator"] for r in p.rows_for_table()["by the rise"]}, {"Undo": True, "Add": False})
 
     def test_nothing_more_is_asked_when_the_money_is_spent(self):
         class Paid:

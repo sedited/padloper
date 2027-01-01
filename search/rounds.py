@@ -107,7 +107,7 @@ class Component:
         return json.loads(Path(f"{out}.json").read_text())
 
     def known_finds(self, path):
-        path.write_text(json.dumps([{"what": "find", "target": d["target"], "cost": d["cost"], "settings": bool(d.get("settings")), "program": named(d["program"]["steps"]), **({"places": d["places"]} if d.get("places") else {})} for d in self.memory.of("find") if not (d.get("a") or d.get("old"))]))
+        path.write_text(json.dumps([{"what": "find", "target": d["target"], "cost": d["cost"], "settings": bool(d.get("settings")), "operator": bool(d.get("operator")), "program": named(d["program"]["steps"]), **({"places": d["places"]} if d.get("places") else {})} for d in self.memory.of("find") if not (d.get("a") or d.get("old"))]))
         return path
 
     def forms(self, _, out):
@@ -519,7 +519,7 @@ def fill_memory(memory, components, files):
         d, name = Path(path).read_text(), Path(path).stem
         if Path(path).suffix == ".jsonl" and name in components:
             c, saved = components[name], [json.loads(line) for line in d.splitlines()]
-            new = [{"what": "find", "target": f"call:{t}", "a": "", "operator": False, "cost": v, "program": {"steps": x["program"]["steps"]}, "from": x.get("from", "saved")} for x in saved if "loop" not in x["program"] for t, v in x["costs"].items()]
+            new = [{"what": "find", "target": f"call:{t}", "a": "", "operator": x.get("operator", False), "cost": v, "program": {"steps": x["program"]["steps"]}, "from": x.get("from", "saved")} for x in saved if "loop" not in x["program"] for t, v in x["costs"].items()]
             loops = [{"what": "loop", "program": x["program"], "cost": x["costs"].get("loop", 0), "from": x.get("from", "saved")} for x in saved if "loop" in x["program"]]
             c.add([*new, *loops])
             yield path, len(new) + len(loops), len(c.add(c.states(new)))
