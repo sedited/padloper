@@ -62,6 +62,8 @@ saved loop (`from a saved loop or program`) and one from this run are both good.
 - `estimated time` is what a round costs with its kernel instructions and cache misses, in instructions (see `price.json`): the lowest of the confirming runs, and behind it
   the one in the middle. `busy` beside it counts 13,300 million of them a second. It decides nothing. The `out` file and the memory keep `ins`, `kins` and
   `l2` apart, and a memory is read with the price of the day.
+  It can be several times too high for a loop whose data stays in the shared cache: what is counted are misses of a core's own cache, and each has the
+  same price, whether the data then comes from the shared cache or from memory. Only a measured time can tell the two apart.
 - `size N doubled x0.7`: with this number doubled the value is 0.7 times as high, whatever call costs most then.
 - Before loops are confirmed (`grow`), the best ones found so far and those of the memory are made larger with short runs, one number of repeats at a
   time, also of steps that ran once, as long as each step gains more than a tenth. What is confirmed is the largest one that the time for it allows;
