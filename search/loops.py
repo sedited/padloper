@@ -517,8 +517,19 @@ class Loops:
         def cost(before, tail):
             a = self.e.ask({"steps": before + tail, "digest": "none"}, cap)
             return a["steps"][-1]["ins"] if a and not a.get("stopped") else 0
-        whole = cost(before, [one])
-        before, (one,) = self.walked((before, [one]), self.less, lambda b, t: cost(b, t) >= share * whole)
+        made = lambda steps: [json.dumps(l) for s in steps for l in wrapped_leaves(s) if names(l) & self.s.outside] if whole_front else None
+        whole = now = most = cost(before, [one])
+        front = made(before)
+
+        def good(b, t):
+            nonlocal now, most, front
+            new, own = cost(b, t), made(b)
+            if new < share * whole or own != front and CLEARLY_MORE * new < most:
+                return False
+            most = most * new / max(1, now) if own == front else most
+            now, front = new, own
+            return True
+        before, (one,) = self.walked((before, [one]), self.less, good)
         if whole_front and (not outside(self.s, before) or self.as_expensive(self.inside(before), before, one, cap)):
             return None
         return before, one, steps[expensive_call["max_step"]]

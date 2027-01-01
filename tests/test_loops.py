@@ -1488,6 +1488,24 @@ class LoopsTest(unittest.TestCase):
         self.assertTrue(apart)
         self.assertEqual({(r["setup_settings"], r["per_byte"]) for r in apart if r["call"] == "Ask"}, {(4, 4030)})
 
+    def test_a_start_keeps_such_a_call_if_it_matters_by_more_than_a_tenth(self):
+        class Tuned(Desk):
+            def call(self, held, name, a):
+                cost = super().call(held, name, a)
+                return (self.tuned if held.get(("Tune", 0), 0) >= 50 else 10000, 10) if name == "Sort" else cost
+        one = lambda c, n=1, **a: {"c": c, "a": a, "n": n}
+        for tuned, kept in ((15000, True), (10800, False), (200000, True)):
+            desk = Tuned()
+            desk.tuned = tuned
+            search = loops.Loops(desk, 4e6, 99, timed=False)
+            program = [one("Chat", 8), one("Open", 4, v=3), one("Tune", v=100), one("Chat", 4), one("Sort")], "Sort"
+            for share in loops.UNFOLD_CAP_SHARES:
+                x = search.lighter(program, share, True)
+                self.assertEqual([(z["c"], z["a"]["v"] >= 50, z["n"]) for z in x[0]] if x else None, [("Tune", True, 1)] if kept else None)
+                self.assertEqual([z["c"] for z in search.lighter(program, share)[0]], [])
+            _, rows = self.searched(desk, [([one("Chat", 8), one("Tune", v=100), one("Sort")], "Sort")], 20)
+            self.assertEqual({(r["call"], tuple(r["settings"]), r["setup_settings"], r["per_byte"]) for r in rows if "settings" in r and (r["list"], r["call"]) == ("per_byte", "Sort")}, {("Sort", ("Tune",), 1, tuned / 10)} if kept else set())
+
     def test_a_loop_that_is_refused_without_such_a_call_keeps_it(self):
         class Gate(Desk):
             def play(self, held, program):
