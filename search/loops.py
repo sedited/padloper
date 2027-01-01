@@ -513,6 +513,8 @@ class Loops:
             return None
         done, one = split(steps[expensive_call["max_step"]], expensive_call["max_at"])
         before = steps[: expensive_call["max_step"]] + done
+        if outside(self.s, [one]):
+            return None
 
         def cost(before, tail):
             a = self.e.ask({"steps": before + tail, "digest": "none"}, cap)
@@ -1267,6 +1269,8 @@ class Loops:
     def tested(self, x):
         self.journal.read()
         good = []
+        if x.rows is None and reached(x.key) and self.places()(self.listed(x.key), x.value)[0]:
+            return good, set()
         if x.rows is None and reached(x.key) and not x.checked and x.value >= self.best(x.key)[x.key[2]]:
             y, cut = self.check(x)
             if y and any(CLEARLY_MORE * v >= w for v, w in zip(y.values, x.values)):
@@ -1412,6 +1416,11 @@ class Loops:
     def standing(self):
         found = {k: x.value for k, x in self.waiting_ones().items()}
         return {**found, **{k: max(x.rows[k[2]][self.rates[k[2]]], found.get(k, 0)) for k, x in self.done.items()}}
+
+    def places(self):
+        standing = self.standing()
+        top = [max((v for k, v in standing.items() if k[2] == rate and not reached(k)), default=0) for rate in range(len(self.rates))]
+        return lambda key, value: (key not in self.told({**standing, key: value}), value <= CLEARLY_MORE * top[key[2]]) if reached(key) else (False, False)
 
     def unconfirmed(self):
         self.journal.read()
@@ -1585,15 +1594,16 @@ class Loops:
         if self._left(SEARCH_END):
             with self.budget.phase("search", seconds=self._left(SEARCH_END)):
                 self.e.map(self.work, range(self.e.jobs))
-        kept = [sorted(((i > 0, x.setup + FIRST_ROUNDS * x.each, x) for k, l in self.ranked().items() if k[2] == rate for i, x in enumerate(l) if not rate or INSTRUCTIONS_PER_SECOND > CLEARLY_MORE * x.value), key=lambda t: t[:2]) for rate in range(len(self.rates))]
+        place = self.places()
+        kept = [sorted(((i > 0, place(k, x.value), x.setup + FIRST_ROUNDS * x.each, x) for k, l in self.ranked().items() if k[2] == rate for i, x in enumerate(l) if (not rate or INSTRUCTIONS_PER_SECOND > CLEARLY_MORE * x.value) and not place(k, x.value)[0]), key=lambda t: t[:3]) for rate in range(len(self.rates))]
         self.most = INSTRUCTIONS_PER_SECOND * (PROVE_END - GROW_END) * self.seconds / 2 / (2 * LOOP_ROUNDS)
         if some := list({json.dumps(x.steps): x for *_, x in reversed([*itertools.chain(*kept)])}.values())[::-1]:
             with self.closing("grow", GROW_END):
                 self.e.map(self.grow, some)
-        queue, seen = [], set()
+        queue, seen, place = [], set(), self.places()
         for key, found in self.ranked().items():
             near = sorted(found, key=lambda x: (x.later, *((0, x.weight) if x.value >= EQUAL_RATE_SHARE * found[0].value else (1, -x.value))))
-            queue += [(i, key[2], -x.value, x) for i, x in enumerate(near)]
+            queue += [((held, i, late), key[2], -x.value, x) for i, x in enumerate(near) for held, late in [place(key, x.value)]]
         orders = sorted(queue, key=lambda t: t[:3]), sorted(queue, key=lambda t: (t[0], t[3].setup + t[3].long * t[3].each))
         queue = [x for both in zip(*orders) for *_, x in both if (text := json.dumps([x.before, x.tail, self.listed(x.key)[3:]])) not in seen and not seen.add(text)]
         ends = []
@@ -1605,16 +1615,24 @@ class Loops:
                 self.e.map(lambda t: self.restarted(*t), ends, len(CONFIRM_SEEDS))
         self.lost = [f"{r['who']} {r['call']} {r[self.rates[0]]:,.0f}" for r in self.unconfirmed() if r["list"] == self.rates[0]]
         if self.done:
+            order = self.in_order(lambda key: self.done[key].on(key[2]).value)
             with self.closing("polish", POLISH_END):
-                self.e.map(self.polish, in_turns(sorted(self.done, key=lambda key: -self.done[key].on(key[2]).value), lambda key: key[2]))
+                self.e.map(self.polish, in_turns(order, lambda key: key[2]))
             with self.closing("shake", SHAKE_END):
-                self.e.map(self.shake, self.done)
+                place = self.places()
+                self.e.map(self.shake, sorted((key for key, x in self.done.items() if not place(key, x.on(key[2]).value)[0]), key=reached))
             if self.timed:
                 with self.budget.phase("measure", seconds=self._left(1)):
-                    best = sorted(self.done, key=lambda key: (key[2], -self.done[key].rows[key[2]][self.rates[key[2]]]))
+                    best = sorted(self.in_order(lambda key: self.done[key].rows[key[2]][self.rates[key[2]]]), key=lambda key: key[2])
                     for key, m in zip(best, measure.measured(self.e, [(key[1], self.done[key].rows[key[2]]["program"], self.money()) for key in best], math.inf)):
                         self.tell("note", key, {"measured": m} if m else {})
         return self.ended()
+
+    def in_order(self, value):
+        self.journal.read()
+        place = self.places()
+        places = {key: place(key, value(key)) for key in self.done}
+        return sorted((key for key, (held, _) in places.items() if not held), key=lambda key: (places[key][1], -value(key)))
 
     def ended(self):
         self.open, self.pool = [*self.unconfirmed(), *(d for l in self.waiting.values() for d in l)], {}

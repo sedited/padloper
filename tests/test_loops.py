@@ -1598,6 +1598,66 @@ class LoopsTest(unittest.TestCase):
                 search.write()
                 self.assertEqual([r["per_byte"] for r in json.loads(search.out.read_text()) if r["call"] == "Ask" and "settings" in r], [v for v in want if v == 400])
 
+    def closed(self, kinds, failing=(), jobs=None):
+        search, seen = loops.Loops(Desk(), 4e6, 99, timed=False), {"grow": [], "prove": [], "polish": [], "shake": []}
+        one = lambda c, n=1, **a: {"c": c, "a": a, "n": n}
+        for origin, (call, value, behind) in enumerate(kinds):
+            x = loops.Loop([one("Open", v=3)] * behind, [one(call, origin + 1)], ("person", call, 0, (origin, 0), *[engine.OUTSIDE] * behind), (value, value), {"setup": 0, "paid": [0] * 5, "loop": {"ins": [1]}})
+            x.checked = True
+            search.pool[x.key] = [x]
+        told = lambda x: (x.key[1], x.value, loops.reached(x.key))
+        search.work, search.grow = lambda process: None, lambda x: seen["grow"].append(told(x))
+
+        def proved(x, least):
+            seen["prove"].append(told(x))
+            return None if x.value in failing else [{"per_byte": x.value, "per_second": x.value, "lasts": None, "visits": 0}] * 2
+        search.proved = proved
+        search.polish = lambda key: seen["polish"].append((key[1], loops.reached(key)))
+        search.shake = lambda key: seen["shake"].append((key[1], loops.reached(key)))
+        search.tell("plan", 1, (0, 0), "none", (0, 0))
+        search.todo = []
+        search.search_on()
+        return search, {k: list(dict.fromkeys(l)) for k, l in seen.items()}
+
+    def test_ordinary_loops_come_first_in_the_closing_phases(self):
+        kinds = [("Ask", 90, True), ("Chat", 100, False), ("Sort", 40, False), ("Sort", 41, True), ("Chat", 95, True)]
+        search, seen = self.closed(kinds)
+        self.assertEqual(seen["prove"][:3], [("Chat", 100, False), ("Sort", 40, False), ("Ask", 90, True)])
+        self.assertEqual(set(seen["prove"]), {("Chat", 100, False), ("Sort", 40, False), ("Ask", 90, True)})
+        for phase in ("grow", "polish", "shake"):
+            self.assertEqual([t[-1] for t in seen[phase]], [False, False, True], phase)
+        self.assertEqual([r["program"]["steps"] for r in search.open if "settings" in r], [])
+
+    def test_a_loop_behind_such_a_call_gets_its_turn_if_the_ordinary_one_fails(self):
+        _, seen = self.closed([("Chat", 100, False), ("Chat", 95, True), ("Sort", 40, False)], failing=(100,))
+        self.assertEqual(seen["prove"], [("Chat", 100, False), ("Sort", 40, False), ("Chat", 95, True)])
+        self.assertEqual(seen["polish"], [("Chat", True), ("Sort", False)])
+
+    def test_loops_behind_such_calls_do_not_wait_where_they_are_far_better(self):
+        _, seen = self.closed([("Chat", 100, False), ("Sort", 40, False), ("Ask", 9000, True), ("Ask", 30, False)])
+        self.assertEqual(seen["prove"][0], ("Ask", 9000, True))
+
+    def test_a_find_inside_such_a_call_is_no_start_for_a_loop(self):
+        class Inside(Desk):
+            def __init__(self):
+                super().__init__()
+                self.schema = Schema({**self.schema.raw, "component": "inside", "calls": [*self.schema.raw["calls"], {"name": "Inner", "trigger": ["person"], "args": [], "auto": True}]})
+
+            def ask(self, program, cap, limit=1, exe="worker"):
+                a = super().ask(program, cap, limit, exe)
+                for p, b in zip((program, *program.get("tries", ())), (a, *a.get("tries", ()))) if a else ():
+                    for i, z in enumerate(p["steps"]):
+                        if z.get("c") == "Open" and i:
+                            cost = 90000 if "Tune" in str(p["steps"][:i]) else 100
+                            b["calls"]["Inner"] = {"max": cost, "max_step": i, "max_at": 0}
+                            b["steps"][i]["ins"] = cost
+                return a
+        one = lambda c, **a: {"c": c, "a": a, "n": 1}
+        desk = Inside()
+        search, rows = self.searched(desk, [([one("Tune", v=5), one("Chat"), one("Open", v=3)], "Inner"), ([one("Chat")], "Chat")])
+        self.assertIsNone(search.lighter(([one("Tune", v=5), one("Chat"), one("Open", v=3)], "Inner"), 0.1, True))
+        self.assertIn("Chat", {r["call"] for r in [*rows, *search.open]})
+
     def test_a_loop_that_starts_again_is_looked_at_anew(self):
         one = lambda c, **a: {"c": c, "a": a, "n": 1}
         front = [one("Open", v=3)]
@@ -1649,6 +1709,9 @@ class LoopsTest(unittest.TestCase):
         search.judge((0, 0), before, [tail])
         self.assertEqual({k: [y.before for y in l] for k, l in search.ranked().items()}, {("person", "Chat", i): [[]] for i in (0, 1)})
         x = loops.Loop(before, tail, ("person", "Chat", 0, (0, 0), engine.OUTSIDE), (300, 2e9), {"setup": 0, "paid": [0] * 5, "loop": {"ins": [3000]}})
+        search.keep(x)
+        self.assertEqual(search.done, {})
+        search.pool.clear()
         search.keep(x)
         self.assertEqual({k: y.before for k, y in search.done.items()}, {("person", "Chat", i): [] for i in (0, 1)})
         self.assertEqual(search.unconfirmed(), [])
