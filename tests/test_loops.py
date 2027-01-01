@@ -1544,6 +1544,37 @@ class LoopsTest(unittest.TestCase):
             self.assertFalse([r for r in [*rows, *search.open] if "settings" in r and r["call"] in ("Chat", "Sort")])
             self.assertTrue({"Chat", "Sort"} <= {r["call"] for r in rows})
 
+    def test_making_a_start_smaller_never_comes_back_to_the_same_program(self):
+        class Below(Desk):
+            def __init__(self):
+                super().__init__()
+                raw = json.loads(json.dumps(self.schema.raw))
+                next(c for c in raw["calls"] if c["name"] == "Open")["args"][0]["lo"] = -1000
+                self.schema, self.programs = Schema(raw), []
+
+            def ask(self, program, cap, limit=1, exe="worker"):
+                self.programs.append(json.dumps(program["steps"]))
+                return super().ask(program, cap, limit, exe)
+        one = lambda c, n=1, **a: {"c": c, "a": a, "n": n}
+        for v in (700, -900, -1000):
+            desk = Below()
+            x = loops.Loops(desk, 4e6, 99, timed=False).lighter(([one("Chat", 8), one("Open", 2, v=v), one("Ask", v=90)], "Ask"), 0.6, True)
+            self.assertEqual(([(z["c"], z["n"], z["a"]) for z in x[0]], x[1]["a"]), ([("Open", 1, {"v": -1000})], {"v": 0}))
+            self.assertLess(len(desk.programs), 2 * len({*desk.programs}))
+        search = loops.Loops(Below(), 4e6, 99, timed=False)
+        values = lambda v: {b[0]["a"]["v"] for b, _ in search.less([one("Open", v=v)], [one("Ask", v=0)]) if b}
+        self.assertEqual([values(v) - {v} for v in (9, 1, 0, -1, -999, -1000)], [{-1000, 4}, {-1000, 0}, {-1000}, {-1000}, {-1000}, set()])
+
+    def test_a_call_that_is_not_needed_ends_a_start_before_it_is_made_smaller(self):
+        one = lambda c, n=1, **a: {"c": c, "a": a, "n": n}
+        desk = Desk()
+        search = loops.Loops(desk, 4e6, 99, timed=False)
+        self.assertIsNone(search.lighter(([one("Chat", 8), one("Open", 2, v=3), one("Chat", 9), one("Sort")], "Sort"), 0.1, True))
+        self.assertEqual(desk.asked, 3)
+        before = desk.asked
+        self.assertIsNone(search.lighter(([one("Chat", 8), one("Sort"), one("Open", 2, v=3)], "Sort"), 0.1, True))
+        self.assertEqual(desk.asked - before, 1)
+
     def test_a_loop_that_cannot_run_without_such_a_call_needs_it(self):
         class Odd(Desk):
             def ask(self, program, cap, limit=1, exe="worker"):

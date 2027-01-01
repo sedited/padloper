@@ -513,12 +513,12 @@ class Loops:
             return None
         done, one = split(steps[expensive_call["max_step"]], expensive_call["max_at"])
         before = steps[: expensive_call["max_step"]] + done
-        if outside(self.s, [one]):
+        known = {}
+        if outside(self.s, [one]) or whole_front and (not outside(self.s, before) or self.as_expensive(self.inside(before), before, one, cap, known)):
             return None
 
         def cost(before, tail):
-            a = self.e.ask({"steps": before + tail, "digest": "none"}, cap)
-            return a["steps"][-1]["ins"] if a and not a.get("stopped") else 0
+            return (self.last_step(before + tail, cap, known) or (0,))[0]
         made = lambda steps: [json.dumps(l) for s in steps for l in wrapped_leaves(s) if names(l) & self.s.outside] if whole_front else None
         whole = now = most = cost(before, [one])
         front = made(before)
@@ -534,16 +534,22 @@ class Loops:
             now, front = new, own
             return True
         before, (one,) = self.walked((before, [one]), self.less, good)
-        if whole_front and (not outside(self.s, before) or self.as_expensive(self.inside(before), before, one, cap, most)):
+        if whole_front and (not outside(self.s, before) or self.as_expensive(self.inside(before), before, one, cap, known, most)):
             return None
         return before, one, steps[expensive_call["max_step"]]
 
-    def as_expensive(self, less, before, one, cap, most=0):
-        ways = [self.e.ask({"steps": [*steps, one], "digest": "none"}, cap) for steps in (less, before)]
-        if not all(ways) or any(a.get("stopped") for a in ways):
-            return False
-        new, old = (a["steps"][-1] for a in ways)
-        return bool(new.get("refused")) == bool(old.get("refused")) and CLEARLY_MORE * new["ins"] >= max(old["ins"], most)
+    def last_step(self, steps, cap, known):
+        text = json.dumps(steps)
+        if text not in known:
+            a = self.e.ask({"steps": steps, "digest": "none"}, cap)
+            if not a:
+                return None
+            known[text] = None if a.get("stopped") else (a["steps"][-1]["ins"], bool(a["steps"][-1].get("refused")))
+        return known[text]
+
+    def as_expensive(self, less, before, one, cap, known, most=0):
+        new, old = (self.last_step([*steps, one], cap, known) for steps in (less, before))
+        return bool(new and old) and new[1] == old[1] and CLEARLY_MORE * new[0] >= max(old[0], most)
 
     def seeds(self, front, one, whole):
         before = front
@@ -1102,7 +1108,9 @@ class Loops:
             for j, n in enumerate(nodes(step)):
                 for a in self.s.calls[n["c"]]["args"] if "c" in n else ():
                     v = n["a"].get(a["name"])
-                    for w in sorted({a["lo"], max(a["lo"], v // 2)} - {v}) if a["kind"] == "int" and isinstance(v, int) else ():
+                    for w in sorted({a["lo"], max(a["lo"], v // 2)}) if a["kind"] == "int" and isinstance(v, int) else ():
+                        if w >= v:
+                            continue
                         steps = altered(before + tail, i, j, {a["name"]: w})
                         yield steps[:len(before)], steps[len(before):]
 
