@@ -55,6 +55,31 @@ class BudgetTest(unittest.TestCase):
         self.assertEqual(run([{"c": "Fill"}]), ([5000, None, None], None, [0, 0]))
         self.assertEqual(run([]), ([5000, 5000, 5000], 5000, [7, 8]))
 
+    def test_finds_behind_a_call_of_the_operator_are_kept_apart(self):
+        schema = Schema({"component": "c", "limits": {}, "meters": [], "calls": [{"name": n, "trigger": [t], "args": []} for n, t in (("Add", "person"), ("Look", "person"), ("Open", "operator"))]})
+        e = engine.Engine.__new__(engine.Engine)
+        e.schema, e.cheap, e.best, e.seen, e.journal = schema, 1e9, {}, {}, engine.Journal()
+        e.journal.on.update(best=e.keep, seen=e.see)
+        one = lambda c: {"c": c, "a": {}}
+
+        def ran(steps, **costs):
+            at = [z["c"] for z in steps]
+            e.record({"steps": steps}, {"odd": 0, "spent": 9, "calls": {n: {"max": v, "max_step": at.index(n), "max_at": 0} for n, v in costs.items()}, "steps": [{}] * len(steps)}, 9)
+        ran([one("Add")], Add=10 ** 6)
+        ran([one("Look"), one("Open")], Look=5000, Open=9 * 10 ** 9)
+        before = {k: [f.cost for f in l] for k, l in e.best.items()}
+        ran([one("Open"), one("Add"), one("Look")], Add=9 * 10 ** 8, Look=5100, Open=1)
+        self.assertEqual({k: [f.cost for f in l] for k, l in e.best.items() if k[1] != engine.OUTSIDE}, {**before, ("Open", False): [9 * 10 ** 9, 1]})
+        self.assertEqual({n: l[0].cost for n, l in e.finds(engine.OUTSIDE).items()}, {"Add": 9 * 10 ** 8, "Look": 5100})
+        self.assertEqual({n: l[0].cost for n, l in e.finds().items()}, {"Add": 10 ** 6, "Look": 5000, "Open": 9 * 10 ** 9})
+        f = find.Finish.__new__(find.Finish)
+        f.e, f.held = e, lambda finds: ([(t, l[0]._replace(seeds=[1, 1])) for t, l in finds.items()], {})
+        e.sums = engine.Shared({"spent": 0})
+        rows = f.behind({n: l[0] for n, l in e.finds().items()}, 100)
+        self.assertEqual([(r["target"], r["a"], r["operator"], r["claim"]) for r in rows], [("call:Add", "Open", True, 9 * 10 ** 8)])
+        line, = take.lines_of_result({"results": rows}, "search 1")
+        self.assertEqual((line["a"], line["operator"], line["cost"]), ("Open", True, 9 * 10 ** 8))
+
     def test_a_slow_find_from_the_beginning_is_not_confirmed_behind_the_state_of_another(self):
         fill, steps = {"c": "Fill", "a": {}}, lambda n: [{"c": "Add", "a": {"n": n}}]
         behind = find.Find(900, 90, {"steps": [fill, *steps(1)]}, 1, 50)

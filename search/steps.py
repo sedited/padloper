@@ -46,6 +46,21 @@ def settings(schema, steps):
     return sorted({n for s in steps for n in names(s)} & schema.settings)
 
 
+def outside(schema, steps):
+    return sorted({n for s in steps for n in names(s)} & schema.outside)
+
+
+def without(steps, calls):
+    if not any(names(s) & calls for s in steps):
+        return steps
+    rest = [{**s, "s": without(s["s"], calls)} if "s" in s else s for s in steps if "s" in s or s["c"] not in calls]
+    return [s for s in rest if "c" in s or s["s"]]
+
+
+def times_called(steps, calls):
+    return sum(s.get("n", 1) * (times_called(s["s"], calls) if "s" in s else s["c"] in calls) for s in steps)
+
+
 def count(step):
     return step.get("n", 1) * (sum(map(count, step["s"])) if "s" in step else 1)
 

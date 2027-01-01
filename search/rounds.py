@@ -21,7 +21,7 @@ import replay
 import take
 import transfer
 from engine import CAUSE_COST, CLEARLY_MORE, COST_FIELDS, DEFAULT_BUDGET, ENDED_BY_THE_KERNEL, LARGE_STATE_CALLS, LOST_TO_MEMORY, PART_SEPARATOR, Schema, by_time, caller, counts, estimated_time, instructions, kept_counts, made_by, memory_left, named, same_execution, taken_by_the_kernel, target_name, times, warn_of_other_processor
-from steps import count, finished, names, settings
+from steps import count, finished, names, outside, settings
 
 HERE = Path(__file__).resolve().parent
 FAILED_JOBS_IN_A_ROW, SHORTEST_LOOPS_S, LONGEST_LOOPS_S = 3, 120, 1800
@@ -57,7 +57,7 @@ class Component:
         self.key = (self.folder / "key").read_text() if (self.folder / "key").exists() else ""
 
     def add(self, lines, left=None):
-        lines = [{**d, "settings": l} if "program" in d and (l := settings(self.schema, d["program"]["steps"])) else d for d in lines if "program" not in d or set().union(*map(names, d["program"]["steps"])) <= self.calls]
+        lines = [{**d, "settings": l} if "program" in d and (l := (outside if d["what"] in ("loop", "open") else settings)(self.schema, d["program"]["steps"])) else d for d in lines if "program" not in d or set().union(*map(names, d["program"]["steps"])) <= self.calls]
         return self.memory.add(lines, left)
 
     def mark(self, lines):
@@ -201,8 +201,8 @@ class Component:
         lines, best = self.memory.lines(), {}
         for d in lines:
             if take.steady(d):
-                best[d["list"], d["call"]] = max(best.get((d["list"], d["call"]), 0), d["cost"])
-        return any(d["what"] == "open" and d["cost"] > CLEARLY_MORE * best.get((d["list"], d["call"]), 0) and d["cost"] >= take.LEAST_RATES[d["list"] == "per_second"] for d in lines)
+                best[take.kind_of_loop(d)] = max(best.get(take.kind_of_loop(d), 0), d["cost"])
+        return any(d["what"] == "open" and d["cost"] > CLEARLY_MORE * best.get(take.kind_of_loop(d), 0) and d["cost"] >= take.LEAST_RATES[d["list"] == "per_second"] for d in lines)
 
     def loops(self, what, out):
         seed, time_for_it, *more = what
@@ -644,7 +644,7 @@ def main():
         row = {"at": round(before + time.time() - start), "component": job.name, "kind": job.kind, "seconds": job.seconds(), "score": round(take.doublings(gains, job.least) + NEW_CAUSE_GAIN * len(job.new), 2), "states": len(states), "learned": sum(what == "value" for what, *_ in gains),
                "causes": [[d["target"], d["cost"], places.told(where)] for d, where in job.new],
                "gains": [[f"{line['target']} after {line.get('a') or 'nothing'}", old or 0, now] for what, _, old, now, line in gains if what == "find" and now >= job.least],
-               "loops": [[f"{line['call']} {line['list']}", old or 0, now] for old, now, line in take.better_loops(gains)],
+               "loops": [[f"{line['call']}{' after ' + ', '.join(line['settings']) if line.get('settings') else ''} {line['list']}", old or 0, now] for old, now, line in take.better_loops(gains)],
                "worker": keys[job.name], "jobs": job.jobs, "memory": round(job.peak, 2), **({"woken": woken} if woken else {}), **({"failed": job.failed} if job.failed else {}), **({"short": True} if short else {}), **({"starved": starved} if starved else {})}
         log.append(row)
         with open(a.log, "a") as f:

@@ -172,6 +172,23 @@ class ReplayTest(unittest.TestCase):
                 t.take_finds([{"from": "f", "target": "call:Go", "claim": 10 ** 6, "program": {"steps": [first, step("Go", 10 ** 6)]}}], pool, 1e9)
             self.assertEqual((len(t.saved), len(t.told), t.told[0][2] is None), (taken, 1, not taken))
 
+    def test_what_needs_a_call_of_the_operator_is_taken_beside_the_rest(self):
+        t = self.taken([])
+        raw = {**t.s.raw, "calls": [*t.s.raw["calls"], {"name": "Open", "trigger": ["operator"], "args": []}]}
+        t.s, opened, costs = take.Schema(raw), {"c": "Open", "a": {}}, {"loop": 300}
+
+        def ask(program, plain=t.ask):
+            return {**plain(program), "steps": [{"ins": z["a"].get("v", 9 ** 9) * (1 if opened in program["steps"] else 0.5), "sent": 10 ** 6 * ("v" in z["a"])} for z in program["steps"]]}
+        t.ask, t.replayed = ask, lambda d: d["costs"]
+        t.saved = [{"costs": costs, "program": {"steps": [step("Go", 300)], "loop": {"from": 0, "to": 0, "rounds": 4}}}]
+        row = lambda v, *front, **more: {"from": "l", "list": "per_byte", "who": "person", "call": "Go", "per_byte": v, "per_second": 0, "program": {"steps": [*front, step("Go", v)], "loop": {"from": len(front), "to": len(front)}}, **more}
+        with ThreadPoolExecutor(1) as pool:
+            dense = t.take_loops([row(9000, opened, settings=["Open"]), row(200)], pool)
+            self.assertEqual(dense, 300)
+            self.assertEqual([(len(d["program"]["steps"]), d["costs"]["loop"]) for d in t.saved], [(1, 300), (2, 9000)])
+            t.take_finds([{"from": "f", "target": "step:Go", "claim": 10 ** 6, "program": {"steps": [*front, step("Go", v)]}} for front, v in (([opened], 2 * 10 ** 8), ([], 4 * 10 ** 8))], pool, dense)
+        self.assertEqual([d["program"]["steps"][0]["c"] for d in t.saved[2:]], ["Open"])
+
     def test_the_component_of_a_result(self):
         known = ("store", "store_small", "sort_all_down")
         for path, data, expected in (("x/store/1.json", {"component": "store_small"}, "store_small"), ("x/1.json", [{"component": "store"}], "store"), ("loops/sort_all_down.1.json", [{}], "sort_all_down"),

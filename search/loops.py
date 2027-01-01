@@ -26,14 +26,14 @@ import take
 import wake
 from engine import (
     CLEARLY_MORE, CONFIRM_SEEDS, COST_FIELDS, INSTRUCTIONS_PER_SECOND, LEAST_RATE, LONG_LOOP_ROUNDS, LOOP_ROUNDS,
-    LOOP_TIMES, LOOP_TOTALS, MICROSECONDS_PER_SECOND, REFUSED, STEADY_SHARE, UNLIMITED_BUDGET, Budget, Engine, Schema, Shared, caller,
+    LOOP_TIMES, LOOP_TOTALS, MICROSECONDS_PER_SECOND, OUTSIDE, REFUSED, STEADY_SHARE, UNLIMITED_BUDGET, Budget, Engine, Schema, Shared, caller,
     in_turns, is_plain_list, later_refused, long_lists, loop_columns, loop_drifts, loop_key, loop_left, loop_payer, loop_period, loop_rare,
     loop_rates, loop_seconds, loop_settled, loop_span, most_expensive,
 )
 from project import place
 from steps import (
     bound, bounds, copied, copied_all, count, counts, deeper, finished, flat, is_object, last_call, later, names,
-    nodes, object_refs, renamed, settings, split, spread, wrapped_leaves,
+    nodes, object_refs, outside, renamed, split, spread, times_called, without, wrapped_leaves,
 )
 
 FIRST_ROUNDS = 5
@@ -298,11 +298,17 @@ def chosen(rows, name, other):
     return max((row for row in rows if worth(row, name) >= EQUAL_RATE_SHARE * top), key=lambda row: worth(row, other), default=None)
 
 
+def reached(key):
+    return OUTSIDE in key[3:]
+
+
 def alike(a, b):
     return min(a, b) > EQUAL_RATE_SHARE * max(a, b)
 
 
 class Loop:
+    plain = 0, 0
+
     def __init__(self, before, tail, key, values, answer):
         self.key, self.values, self.rows, self.lives, self.id, self.later = key, values, None, set(), os.urandom(8), False
         self.top, self.packed = self.value, pickle.dumps((before, tail), -1)
@@ -333,7 +339,7 @@ class Loop:
 
     def on(self, rate):
         x = copy.copy(self)
-        x.key = (*self.key[:2], rate, self.key[3])
+        x.key = (*self.key[:2], rate, *self.key[3:])
         return x
 
     def smaller(self, x):
@@ -455,7 +461,7 @@ class Loops:
         self.journal.read()
         values = tuple(map(max, zip(*(self.valued(before, tail, a) for a in runs)))) or (0, 0)
         for rate, v in enumerate(values) if min(values) else ():
-            x = Loop(before, tail, (*loop_key(self.s, tail, runs[0]), rate, origin), values, runs[0])
+            x = Loop(before, tail, self.key(before, tail, runs[0], rate, origin), values, runs[0])
             x.top = max(v, parent.top) if parent and parent.key == x.key else v
             have = self.pool.get(x.key, [])
             known = any(alike(h.value, v) and h.length <= x.length and h.weight <= x.weight for h in have)
@@ -463,8 +469,19 @@ class Loops:
             found += [] if known or low else [x]
         return found
 
+    def inside(self, steps):
+        return without(steps, self.s.outside)
+
+    def key(self, before, tail, a, *more):
+        return *loop_key(self.s, tail, a), *more, *[OUTSIDE] * bool(outside(self.s, before))
+
+    def allowed(self, before, tail, parent=None):
+        return not self.s.outside or not outside(self.s, tail) and (not parent or times_called(before, self.s.outside) <= times_called(parent.before, self.s.outside))
+
     def judge(self, origin, before, tails, parent=None, cap=None):
-        before, tails = flat(before), [flat(t) for t in tails]
+        before, tails, given = flat(before), [flat(t) for t in tails if self.allowed(before, t, parent)], len(tails)
+        if given and not tails:
+            return
         cap = cap or (self.room(parent) if parent else self.cap)
         self.sums.add("tried", len(tails))
         for tail, a in zip(tails, self.run(before, tails, cap=cap, life=PASS_S[parent.key[2] if parent else 0])):
@@ -482,9 +499,9 @@ class Loops:
                 self.soon(1, origin, "wind", (x, life))
             self.write(WRITE_PAUSE_S)
 
-    def lighter(self, program, share):
+    def lighter(self, program, share, whole_front=False):
         steps, target = program
-        steps = [s for s in steps if not names(s) & self.s.outside]
+        steps = steps if whole_front else [s for s in steps if not names(s) & self.s.outside]
         cap, sizes = share * self.cap, counts(steps)
         a = self.e.ask({"steps": steps, "digest": "none"}, cap) if steps else None
         while a and a.get("stopped") and sizes and not self.late(START_END):
@@ -502,9 +519,13 @@ class Loops:
             return a["steps"][-1]["ins"] if a and not a.get("stopped") else 0
         whole = cost(before, [one])
         before, (one,) = self.walked((before, [one]), self.less, lambda b, t: cost(b, t) >= share * whole)
+        if whole_front and (not outside(self.s, before) or CLEARLY_MORE * cost(self.inside(before), [one]) >= cost(before, [one])):
+            return None
         return before, one, steps[expensive_call["max_step"]]
 
-    def seeds(self, before, one, whole):
+    def seeds(self, front, one, whole):
+        before = front
+        before, (whole,) = self.inside(before), self.inside([whole])
         parts, tails = [l for s in before for l in wrapped_leaves(s)] + [one], []
         refill = [l for l in parts[:-1] if names(l) & self.paid]
         for a in self.s.calls[one["c"]]["args"]:
@@ -519,7 +540,7 @@ class Loops:
         groups = [i for i, s in enumerate(before) if len([*wrapped_leaves(s)]) > 1]
         some += [[*before[-2 ** k:], one] for k in range(max(0, len(before) - 1).bit_length() + 1) if any(i >= len(before) - 2 ** k for i in groups)]
         tails += some + [moved(self.s, t, k, self.s.top[k] // (2 * LOOP_ROUNDS)) for t in some for k in self.kinds(parts)]
-        return [(before, tails[i:i + TAILS_PER_RUN]) for i in range(0, len(tails), TAILS_PER_RUN)]
+        return [(front, tails[i:i + TAILS_PER_RUN]) for i in range(0, len(tails), TAILS_PER_RUN)]
 
     def swapped(self, step, call, source=None, given=None):
         path = list(nodes(step))
@@ -683,7 +704,7 @@ class Loops:
 
     def nest(self, r, before, tail):
         i = r.randrange(len(before) + 1)
-        part, event = before[i:i + r.randint(0, SOME_CHOICES)], r.choice([[], *self.events([r.choice(before + tail)])])
+        part, event = self.inside(before[i:i + r.randint(0, SOME_CHOICES)]), r.choice([[], *self.events([r.choice(before + tail)])])
         if turns(tail) == 1 and part + event:
             rounds = self.number(r, LOOP_ROUNDS, LONG_LOOP_ROUNDS) + 1
             return before, wound(self.s, tail, rounds, event, part, r.choice(self.shifts(before + tail, rounds)), r.random() < 0.5)
@@ -788,22 +809,23 @@ class Loops:
 
     def combed(self, x):
         kind = (*x.key[:3], *sorted(x.calls))
-        if x.weight > self.cap / HEAVY_LOOP_DIVISOR or self.beaten(x, COMBED_LEAD) or any(h.value > x.value and h.calls <= x.calls for k, l in self.pool.items() if k[:3] == kind[:3] for h in l):
+        pool = {k: l for k, l in self.pool.items() if reached(k) == reached(x.key)}
+        if x.weight > self.cap / HEAVY_LOOP_DIVISOR or self.beaten(x, COMBED_LEAD) or any(h.value > x.value and h.calls <= x.calls for k, l in pool.items() if k[:3] == kind[:3] for h in l):
             return
         self.tell("comb_of", kind, x.value)
-        best = max(l[0].value for k, l in self.pool.items() if k[2] == x.key[2] and l)
+        best = max(l[0].value for k, l in pool.items() if k[2] == x.key[2] and l)
         price = x.weight / self.cap * (best / x.value) ** 2
         for part, steps in enumerate(x.steps):
             jobs = [(path, j) for path, body in bodies(steps) for j in range(len(body))]
             for job in [(None, 0), *jobs, *[("fit", 0)] * part] if len(jobs) <= SOME_CHOICES * FEW_CHOICES else ():
                 self.soon(price, x.key[3], "comb", (x, part, *job, price), kind)
-        for other, l in list(self.pool.items()) if x.key[2] == 0 else ():
+        for other, l in pool.items() if x.key[2] == 0 else ():
             y = l[0] if l else None
             if y and other[2] == 0 and other[1] != x.key[1] and y.weight <= self.cap / HEAVY_LOOP_DIVISOR:
                 self.soon(price, x.key[3], "comb", (x, 1, "pair", y.tail, price), kind)
 
     def beaten(self, x, by=1):
-        return any(x.value < by * value and x.calls.issuperset(kind[3:]) for kind, value in self.old.items() if kind[:3] == x.key[:3])
+        return any(x.value < by * value and x.calls.issuperset(kind[3:]) for kind, value in self.old.items() if kind[:3] == x.key[:3] and self.s.outside.isdisjoint(kind[3:]) != reached(x.key))
 
     def comb_of(self, kind, value):
         self.old[kind] = max(value, self.old.get(kind, 0))
@@ -857,6 +879,8 @@ class Loops:
 
         def matches(name):
             c = source.calls[name]
+            if name in source.outside:
+                return [None] + [(name, None)] * (name in self.s.outside and shape(self.s.calls[name]) == shape(c))
             if name in source.build:
                 return [(n, None) for n in self.s.build if shape(self.s.calls[n]) == shape(c)][:1] or [None]
             return [None] + [(n, args) for n in self.calls if takes(self.s.calls[n]) == takes(c) for args in self.options(n)]
@@ -883,13 +907,14 @@ class Loops:
         jobs = [l[i:i + 8 * TAILS_PER_RUN] for l in (list(g.values()) for g in groups.values()) for i in range(0, len(l), 8 * TAILS_PER_RUN)]
         found = [(self.valued(*t[:2], a)[0], *t[1:], a) for job in jobs for t, a in zip(job, self.run(job[0][0], [t[1] for t in job])) if a and a["loop"]["calls"]]
         for _, b, way, a in sorted((f for f in found if f[0] >= LEAST_RATE), key=lambda f: -f[0]):
-            best = kept.setdefault(loop_key(self.s, b, a), [])
-            best += [(translated(before, way), translated(tail, way))] if len(best) < 2 * LOOPS_KEPT else []
+            whole = translated(before, way), translated(tail, way)
+            best = kept.setdefault((*loop_key(self.s, b, a), bool(outside(self.s, whole[0]))), [])
+            best += [whole] if len(best) < 2 * LOOPS_KEPT else []
         for j, new in enumerate(x for l in kept.values() for x in l):
             self.soon(0, (*origin, j), "known", new)
 
-    def unfold(self, origin, program, share):
-        x = self.lighter(program, share)
+    def unfold(self, origin, program, share, whole_front=False):
+        x = self.lighter(program, share, whole_front)
         if x:
             before, (one,) = self.mended(x[0], [x[1]])
             for i, group in enumerate(self.seeds(before, one, x[2])):
@@ -986,14 +1011,14 @@ class Loops:
 
     def like(self, x, before, tail, a):
         values = self.valued(before, tail, a) if a else (0, 0)
-        return Loop(before, tail, (*loop_key(self.s, tail, a), *x.key[2:]), values, a) if min(values) and a["loop"]["calls"] else None
+        return Loop(before, tail, self.key(before, tail, a, *x.key[2:4]), values, a) if min(values) and a["loop"]["calls"] else None
 
     def tried(self, x, ways, by):
         out, tails = [], {}
         for way in ways:
             steps, then = enlarged(self.s, x.before + x.tail, way, by)
             before, tail = steps[:len(x.before)], steps[len(x.before):]
-            if not any((before, tail) == t[:2] for l in tails.values() for t in l):
+            if self.allowed(before, tail, x) and not any((before, tail) == t[:2] for l in tails.values() for t in l):
                 tails.setdefault(json.dumps(before), []).append((before, tail, then))
         for l in tails.values():
             for i in range(0, len(l), TAILS_PER_RUN):
@@ -1089,7 +1114,7 @@ class Loops:
         return out
 
     def listed(self, key, rate=None):
-        return (*key[:2], key[2] if rate is None else rate, *[True] * (key[3][0] == self.first))
+        return (*key[:2], key[2] if rate is None else rate, *[True] * (key[3][0] == self.first), *key[4:])
 
     def measured(self, x, l, paid):
         n, each, first, end, out = len(l["ins"]), loop_span(self.s, x.tail), loop_span(self.s, x.before), loop_settled(l, x.long), []
@@ -1164,7 +1189,7 @@ class Loops:
             if "l2" in row:
                 fast, middle, *_ = sorted([row, *again], key=lambda row: take.timed(row)[take.TIME_COLUMN + name])
                 slow = {**{k: low[k] for k in ("sent", "idle_s", "apart_s")}, **{k: fast[k] for k in LOOP_TIMES}, **{k + MIDDLE: middle[k] for k in LOOP_TIMES}}
-            return take.timed({"list": name, "who": loop_payer(self.s, x.key[0], low), "call": x.key[1], **row, **{k: low[k] for k in (*self.rates, "ins", self.s.sent, *(p["name"] for p in self.s.prices), "wait_s")}, **slow, "seeds": [round(r[name]) for r in again], f"setup_{self.s.sent}": x.paid[0], **{f"setup_{p['name']}": v for p, v in zip(self.s.prices, x.paid[2:]) if not p.get("assumed")}, **({"settings": l} if (l := settings(self.s, [*x.before, *x.tail])) else {}), **self.source(x), **self.turned(x, low, runs[row["pass_s"]][0]),
+            return take.timed({"list": name, "who": loop_payer(self.s, x.key[0], low), "call": x.key[1], **row, **{k: low[k] for k in (*self.rates, "ins", self.s.sent, *(p["name"] for p in self.s.prices), "wait_s")}, **slow, "seeds": [round(r[name]) for r in again], f"setup_{self.s.sent}": x.paid[0], **{f"setup_{p['name']}": v for p, v in zip(self.s.prices, x.paid[2:]) if not p.get("assumed")}, **self.source(x), **self.turned(x, low, runs[row["pass_s"]][0]),
                     "share": {n: round(v / sum(ins.values()), 2) for n, v in ins.items() if v >= 0.01 * sum(ins.values())}, "paces": [found[i][0] for found in paces], "program": looped(x.before, x.tail, x.many(LOOP_ROUNDS))})
         rows = [[held(row, i, name) for row in rows if all(runs[row["pass_s"]])] for i, name in enumerate(self.rates)]
         rows = [chosen([row for row in some if row[self.rates[0]] >= LEAST_RATE], self.rates[i], self.rates[1 - i]) for i, some in enumerate(rows)]
@@ -1182,25 +1207,45 @@ class Loops:
         have = [self.done.get(self.listed(key, i)) for i in range(len(self.rates))]
         return [EQUAL_RATE_SHARE * worth(h.rows[i], name) if h else 0 for i, (name, h) in enumerate(zip(self.rates, have))]
 
+    def plainly(self, x):
+        before = self.inside(x.before)
+        runs = [self.run(before, [x.tail], x.many(LOOP_ROUNDS), cap=STEADY_RUN_CAP_FACTOR * self.room(x), life=pace)[0] for pace in PASS_S]
+        ways = [y for a in runs if (y := self.like(x, before, x.tail, a))]
+        for y in ways[:1]:
+            y.values = tuple(map(max, zip(*(z.values for z in ways))))
+            return y
+
     def keep(self, x):
         good, lives = self.tested(x)
         return good + self.restarted(x, lives)
 
     def tested(self, x):
         self.journal.read()
+        good = []
+        if x.rows is None and reached(x.key) and x.value >= self.best(x.key)[x.key[2]]:
+            y, cut = self.cut_off(self.plainly, x)
+            x.plain = y.values if y else x.plain
+            if y and any(CLEARLY_MORE * v >= w for v, w in zip(y.values, x.values)):
+                self.tell("add", y, None)
+                good = self.tested(y)[0]
+            for h in {h.id: h for h in (x, *itertools.chain(*self.pool.values())) if h.length == x.length and h.steps == x.steps}.values():
+                if CLEARLY_MORE * x.plain[h.key[2]] >= h.value:
+                    self.tell("fail", h.id)
+            if cut or x.id in self.failed:
+                return good, set()
         if x.rows is None and x.value >= self.best(x.key)[x.key[2]]:
             x.rows, cut = self.cut_off(self.proved, x, self.best(x.key))
             if x.rows is None and not cut and self.money() >= x.setup + x.many(2 * LOOP_ROUNDS) * x.each:
                 self.tell("fail", x.id)
         lives, x.lives = x.lives, set()
-        good = self.place(x)
+        good = [*good, *self.place(x)]
         self.write(WRITE_PAUSE_S)
         return good, lives
 
     def restarted(self, x, lives):
         good = []
         for y in (y for life in lives for y in self.endless(x, *life)):
-            y.rows = self.proved(y, self.best(y.key))
+            y.plain, y.rows = x.plain, self.proved(y, self.best(y.key))
             if y.rows and not any(row["lasts"] for row in y.rows):
                 good += self.place(y)
                 break
@@ -1214,15 +1259,17 @@ class Loops:
             for i, name in enumerate(self.rates) if x.rows else ():
                 key = loop_payer(self.s, x.key[0], x.rows[i]), *x.key[1:]
                 value, low, have = worth(x.rows[i], name), self.best(key)[i], self.done.get(self.listed(key, i))
+                if CLEARLY_MORE * x.plain[i] >= value:
+                    continue
                 if not have or EQUAL_RATE_SHARE ** 2 * value > low or value >= low and x.weight < have.weight:
                     good.append(i)
                     self.tell("settle", self.listed(key, i), x)
         return good
 
     def endless(self, x, life, pace):
-        shifts = self.shifts(x.before + x.tail, life)
+        shifts, refill = self.shifts(x.before + x.tail, life), self.inside(x.before)
         events = self.events(sorted(x.before, key=count)[-FEW_CHOICES:])
-        ways = [([], x.before, by) for by in shifts] + [(event, x.before, by) for event in events for by in (shifts[0], shifts[-1])]
+        ways = [([], refill, by) for by in shifts] + [(event, refill, by) for event in events for by in (shifts[0], shifts[-1])]
         tails = [wound(self.s, x.tail, life, *way, False) for _, way in self.back(x, pace, ways, life)[:2]]
         runs = self.run(x.before, tails, FIRST_ROUNDS, self.money(), pace) if tails else ()
         return [y for tail, a in zip(tails, runs) if (y := self.like(x, x.before, tail, a))]
@@ -1259,7 +1306,7 @@ class Loops:
         return [(sent, way) for _, sent, way in sorted(good, key=lambda t: t[:2])]
 
     def least(self, x, pace, event):
-        found = self.back(x, pace, [(event, x.before, by) for by in self.shifts(x.before + x.tail, x.many(LOOP_ROUNDS))])
+        found = self.back(x, pace, [(event, self.inside(x.before), by) for by in self.shifts(x.before + x.tail, x.many(LOOP_ROUNDS))])
         for single in (False, True) if found and found[0][0] else ():
             _, part, by = found[0][1]
             part = [split(s, at)[1] for s in part for at in range(count(s))] if single and sum(map(count, part)) < LONG_LOOP_ROUNDS else part
@@ -1320,13 +1367,27 @@ class Loops:
 
     def results(self):
         rows = {key: x.rows[key[2]] for key, x in self.done.items()}
-        often = lambda key: max((row[self.rates[key[2]]] for k, row in rows.items() if (k[0] in self.often or is_refused(key[0]) and k[0] == key[0].removesuffix(REFUSED)) and k[1:3] == key[1:3]), default=0)
+        often = lambda key: max((row[self.rates[key[2]]] for k, row in rows.items() if reached(k) == reached(key) and (k[0] in self.often or is_refused(key[0]) and k[0] == key[0].removesuffix(REFUSED)) and k[1:3] == key[1:3]), default=0)
         late = lambda row: any(row[p["name"]] > 0 for p in self.s.prices if p.get("assumed"))
-        return [row for i, name in enumerate(self.rates) for key, row in sorted(rows.items(), key=lambda t: (is_refused(t[0][0]), not i and late(t[1]), -t[1][name])) if key[2] == i and (key[0] in self.often or row[name] > often(key))]
+        return [row for i, name in enumerate(self.rates) for key, row in sorted(rows.items(), key=lambda t: (reached(t[0]), is_refused(t[0][0]), not i and late(t[1]), -t[1][name])) if key[2] == i and (key[0] in self.often or row[name] > often(key))]
 
     def dense(self, origin, programs):
         for i, steps in enumerate(self.densest(programs)):
             self.soon(LAST_PRIORITY, (*origin, i), "known", ([], steps))
+        for i, halves in enumerate(self.densest_behind(programs)):
+            self.soon(LAST_PRIORITY, (*origin, 2 * DENSE_PROGRAMS + i), "known", halves)
+
+    def densest_behind(self, programs):
+        ways = {json.dumps(p): (p[:at], p[at:]) for p, _ in programs for at in [max((i for i, z in enumerate(p, 1) if outside(self.s, [z])), default=0)] if 0 < at < len(p)}
+
+        def rate(halves):
+            front, tail = halves
+            a = self.e.ask({"steps": [*front, *tail], "digest": "none", "only": [*COST_FIELDS, "sent"]}, KNOWN_LOOP_CAP_FACTOR * self.cap)
+            late = a["steps"][len(front):] if a and not a.get("stopped") and not a.get("odd") else ()
+            sent = sum(s["sent"] for s in late)
+            return sum(s["ins"] for s in late) / sent if sent else 0
+        found = sorted(zip(self.e.map(rate, ways.values()), ways.values()), key=lambda t: -t[0]) if ways else ()
+        return [halves for v, halves in found[:DENSE_PROGRAMS] if v]
 
     def densest(self, programs):
         def rate(steps):
@@ -1341,7 +1402,8 @@ class Loops:
         return out
 
     def source(self, x):
-        return {k: True for k, by in (("hand", x.key[3][0] in self.hand), ("saved", x.key[3][0] == self.first)) if by}
+        front = {"settings": outside(self.s, x.before), "setup_settings": times_called(x.before, self.s.outside)} if reached(x.key) else {}
+        return {**{k: True for k, by in (("hand", x.key[3][0] in self.hand), ("saved", x.key[3][0] == self.first)) if by}, **front}
 
     def saved(self, origin, before, tail):
         _, cut = self.cut_off(lambda: self.judge(origin, before, [tail], cap=KNOWN_LOOP_CAP_FACTOR * self.cap))
@@ -1426,7 +1488,8 @@ class Loops:
             self.e.log(f"{sum(good)} of {len(good)} loops that waited were confirmed")
         if only:
             return self.ended()
-        self.todo = [(10 * share, (origin, share), "unfold", self.journal.put((p, share))) for origin, p in enumerate(programs) for share in UNFOLD_CAP_SHARES]
+        fronts = lambda p: (False, True) if outside(self.s, p[0]) else (False,)
+        self.todo = [(10 * share, (origin, share), "unfold", self.journal.put((p, share, *[True] * front))) for origin, p in enumerate(programs) for share in UNFOLD_CAP_SHARES for front in fronts(p)]
         for i, p in enumerate(loops):
             used, at = set().union(*map(names, p["steps"])), p["loop"]["from"]
             halves = p["steps"][:at], p["steps"][at:]
@@ -1437,7 +1500,7 @@ class Loops:
         for p in saved[1]:
             at = p["loop"]["from"]
             self.todo.append((-1, (self.first, 0), "saved", self.journal.put((p["steps"][:at], p["steps"][at:]))))
-        self.todo += [(LAST_PRIORITY - 1, (self.first, 0), "unfold", self.journal.put((p, share))) for p in saved[0] for share in UNFOLD_CAP_SHARES]
+        self.todo += [(LAST_PRIORITY - 1, (self.first, 0), "unfold", self.journal.put((p, share, *[True] * front))) for p in saved[0] for share in UNFOLD_CAP_SHARES for front in fronts(p)]
         all_progs = [*(p for p, _ in programs), *(p["steps"] for p in loops), *(p for p, _ in saved[0]), *(p["steps"] for p in saved[1]), *others]
         covered = {caller(target) for _, target in programs}
         awake = {caller(target) for p, target in programs if sum(z.get("c") not in self.s.build for z in flat(p)) == 1}
@@ -1523,10 +1586,11 @@ def ahead_of_all(known, saved):
     best, out, fits = collections.Counter(), {}, {json.dumps(p["steps"]) for p in saved}
     for d in known:
         if take.steady(d):
-            best |= collections.Counter({(d["list"], d["call"]): d["cost"]})
+            best |= collections.Counter({take.kind_of_loop(d): d["cost"]})
     for d in sorted((d for d in known if d["what"] == "open"), key=lambda d: -d["cost"]):
-        if d["cost"] > CLEARLY_MORE * best[d["list"], d["call"]] and json.dumps(d["program"]["steps"]) in fits:
-            out.setdefault((d["list"], d["call"]), (d["list"] == "per_second", -d["cost"] / max(LEAST_RATE, best[d["list"], d["call"]]), d["program"]))
+        key = take.kind_of_loop(d)
+        if d["cost"] > CLEARLY_MORE * best[key] and json.dumps(d["program"]["steps"]) in fits:
+            out.setdefault(key, (d["list"] == "per_second", -d["cost"] / max(LEAST_RATE, best[key]), d["program"]))
     return list({json.dumps(p["steps"]): p for *_, p in sorted(out.values(), key=lambda t: t[:2])}.values())
 
 
@@ -1544,19 +1608,26 @@ def given_woken(files, schema):
 def remembered(schema, saved, rows, given):
     known = {json.dumps(p["steps"]) for p in given}
     programs = [d["program"] for d in saved] + [r["program"] for r in rows if "share" in r or r.get("unconfirmed")]
-    fits = [p for p in programs if set().union(*map(names, p["steps"])) <= set(schema.calls) - schema.outside]
+    fits = [p for p in programs if set().union(*map(names, p["steps"])) <= set(schema.calls) and not (p.get("loop") and outside(schema, p["steps"][p["loop"]["from"]:]))]
     loops = {json.dumps(p["steps"]): p for p in fits if p.get("loop") and p["loop"]["to"] == len(p["steps"]) - 1}
     alone = [(d["program"]["steps"], max(d["costs"], key=d["costs"].get)) for d in saved if d["program"] in fits and not d["program"].get("loop")]
-    return [t for t in alone if caller(t[1]) in schema.calls], [p for k, p in loops.items() if k not in known]
+    return [t for t in alone if caller(t[1]) in set(schema.calls) - schema.outside], [p for k, p in loops.items() if k not in known]
+
+
+def front_told(o, schema):
+    chosen = [n for n in o.get("settings", ()) if n in schema.settings or n not in schema.outside]
+    made = [f"{times_called(o['program']['steps'][:o['program']['loop']['from']], {n}):,} {n}" for n in o.get("settings", ()) if n not in chosen]
+    return ["with the setting " + ", ".join(chosen)] * bool(chosen) + [f"after {', '.join(made)}, which nobody outside can bring about"] * bool(made)
 
 
 def print_loops(out, schema):
     sent, one, beside = schema.sent, schema.one, [p["name"] for p in schema.prices]
     slow = [take.TIME_COLUMN + rate for rate in schema.rates]
-    for name, title in zip(schema.rates, (f"most work per {one}", "most work per second")):
+    titles = [(name, False, title) for name, title in zip(schema.rates, (f"most work per {one}", "most work per second"))]
+    for name, apart, title in [*titles, *((name, True, f"{title}, after calls that nobody outside can bring about") for name, _, title in titles if any(o["list"] == name and "settings" in o for o in out))]:
         print(title)
-        for o in (o for o in out if o["list"] == name):
-            more = ["with the setting " + ", ".join(o.get("settings", ()))] * ("settings" in o) + ["from a program written by hand"] * o.get("hand", False) + ["from a saved loop or program"] * o.get("saved", False)
+        for o in (o for o in out if o["list"] == name and ("settings" in o) == apart):
+            more = front_told(o, schema) + ["from a program written by hand"] * o.get("hand", False) + ["from a saved loop or program"] * o.get("saved", False)
             more += [f"estimated time {o[slow[0]]:,.0f} per {one} {o[slow[1]] / take.ESTIMATE_PER_SECOND:.3%} busy" + (f", in the middle {m[slow[0]]:,.0f} and {m[slow[1]] / take.ESTIMATE_PER_SECOND:.3%}" if m else "") for m in [take.timed({**o, **{k: o[k + MIDDLE] for k in LOOP_TIMES}}) if "l2" + MIDDLE in o else None]] if slow[0] in o else []
             more += [f"with {t['what']} for {', '.join(f'{t[p]:g} {p}' for p in beside if p in t)} {t[schema.rates[0]]:,.0f} per {one}, {t['per_second'] / INSTRUCTIONS_PER_SECOND:.1%} busy" for t in [o.get("turns")] if t]
             more += [f"mean of {o['lasts']:,} rounds with the setup, not at its end"] if o["lasts"] else []
@@ -1567,6 +1638,7 @@ def print_loops(out, schema):
                 more += [f"{m['inner']['rounds']:,} rounds and one {b['after']} every {m['span_s']:,} s: {m[schema.rates[0]]:,.0f} per {one} {m['per_second'] / INSTRUCTIONS_PER_SECOND:.3%} busy on average, {m[sent]:,} {sent}"] if m else []
             more += [f"size {z['size']} doubled x{z['double']}" for z in o.get("sizes", ()) if z["double"]]
             paid = [" ".join(f"{o[k + p]:>9,} {p}" for p in (sent, *beside) if k + p in o) for k in ("", "setup_")]
+            paid[1] += "".join(f" {o[k]:>9,} calls by nobody outside" for k in ["setup_settings"] if k in o)
             print(f"  {o['who']:6} {o['call']:28} {o[schema.rates[0]]:>10,.0f} per {one} {o['per_second'] / INSTRUCTIONS_PER_SECOND:>8.3%} busy {o['ins']:>14,} per round {paid[0]} {o['wait_s']:>6} s wait {paid[1]} setup  " + "; ".join(more))
             if "measured" in o:
                 print(f"         a round takes {measure.told(o['measured'])}")

@@ -51,6 +51,9 @@ RAW = {
 }
 
 
+LOOKED_AT = {**RAW, "calls": [{**c, "trigger": ["person"]} for c in RAW["calls"]]}
+
+
 def value(v, idx, turn):
     if not isinstance(v, dict):
         return v
@@ -195,6 +198,43 @@ class Pile(Toy):
             if 0 < a["v"] == len(things) <= 20:
                 return 3000 * a["v"] ** 2, 1
         return 1, 100 if name == "Put" else 1
+
+
+class Desk(Toy):
+    # Open is for the operator, Ask costs much only while something is open, Tune is a setting that Sort depends on, Count is a query that changes nothing
+    def __init__(self, ordinary=False):
+        super().__init__()
+        number = [{"name": "v", "kind": "int", "lo": 0, "hi": 100}]
+        calls = [("Ask", "person", number), ("Sort", "person", []), ("Chat", "person", []), *(() if ordinary else (("Open", "operator", number), ("Tune", "setting", number), ("Count", "query", [])))]
+        self.schema = Schema({"component": "desk", "calls": [{"name": n, "trigger": [by], "args": a} for n, by, a in calls], "limits": {}, "meters": []})
+        self.asked, self.tails = 0, []
+
+    def ask(self, program, cap, limit=1, exe="worker"):
+        self.asked += 1
+        for p in (program, *program.get("tries", ())):
+            if "loop" in p and p["loop"]["rounds"] > 1:
+                self.tails.append(steps.outside(self.schema, p["steps"][p["loop"]["from"]:]))
+        a = super().ask(program, cap, limit, exe)
+        for s in (s for b in ((a, *a.get("tries", ())) if a else ()) for s in b.get("steps", ())):
+            s.update(skipped=0)
+        return a and {**a, "meters": {}, "tries": [{**t, "meters": {}} for t in a.get("tries", ())]}
+
+    def call(self, held, name, a):
+        self.left -= 1
+        loops.time.sleep(1e-5)
+        if self.left < 0 or loops.time.time() > self.until:
+            raise OverflowError
+        if name in ("Open", "Tune"):
+            held[name, 0] = a["v"]
+            return 1, 0
+        if name == "Ask":
+            return 50000 if ("Open", 0) in held else 300, 10
+        if name == "Sort":
+            return 1000 + 900 * held.get(("Tune", 0), 1), 10
+        return 3000, 10
+
+    def live(self, held, seconds):
+        held[None] = held.get(None, 0) + seconds
 
 
 class Formula:
@@ -601,7 +641,9 @@ class LoopsTest(unittest.TestCase):
     def test_loops_are_written_before_they_are_confirmed(self):
         with tempfile.TemporaryDirectory() as d:
             out = Path(d) / "out.json"
-            search, x = fresh(Formula(lambda used, turn: 5000), 1, out)
+            formula = Formula(lambda used, turn: 5000)
+            formula.schema = Schema(LOOKED_AT)
+            search, x = fresh(formula, 1, out)
             search.judge((0,), x.before, [x.tail])
             row, _ = json.loads(out.read_text())
             self.assertEqual((row["who"], row["call"], row["per_byte"], row["rounds"]), ("person", "Give", 500, loops.LOOP_ROUNDS))
@@ -612,7 +654,9 @@ class LoopsTest(unittest.TestCase):
             self.assertIn("share", row)
 
     def test_lean_removes_what_a_loop_does_not_need(self):
-        search = loops.Loops(Toy(), 4e4, 9)
+        toy = Toy()
+        toy.schema = Schema(LOOKED_AT)
+        search = loops.Loops(toy, 4e4, 9)
         look, leave = {"c": "Look", "a": {"p": 3}, "n": 1}, {"c": "Leave", "a": {"p": 1}, "n": 1}
         need = [{"c": "Give", "a": {"t": {"k": [1]}, "p": 1}, "n": 20}, {"c": "Give", "a": {"t": {"k": [1]}, "p": 2}, "n": 20}]
         refill = {"c": "Point", "a": {"t": {"k": [1]}, "p": 1}, "n": 20}
@@ -1402,6 +1446,109 @@ class LoopsTest(unittest.TestCase):
         self.assertTrue(without[1])
         for factor in (0, 1, 3):
             self.assertEqual(whole(factor), without)
+
+    def searched(self, e, programs, seconds=6, **how):
+        number = iter(range(10 ** 9))
+        with mock.patch.object(loops.os, "urandom", lambda n: next(number).to_bytes(n, "big")):
+            search = loops.Loops(e, 4e6, seconds, timed=False)
+            return search, search.search(programs, **how)
+
+    def test_a_call_of_the_operator_stands_in_front_of_a_loop_and_never_in_it(self):
+        one = lambda c, **a: {"c": c, "a": a, "n": 1}
+        for front, target, own in ((one("Open", v=3), "Ask", ["Open"]), (one("Tune", v=100), "Sort", ["Tune"])):
+            desk = Desk()
+            search, rows = self.searched(desk, [([front, one("Count"), one(target)], target), ([one("Chat")], "Chat"), ([one(target)], target)])
+            self.assertTrue(desk.tails)
+            self.assertEqual([t for t in desk.tails if t], [])
+            first = [r for r in rows if r["list"] == "per_byte"]
+            apart = [r for r in first if "settings" in r]
+            self.assertEqual([(r["call"], r["settings"], r["setup_settings"]) for r in apart], [(target, own, 1)])
+            self.assertEqual(first[-1], apart[0])
+            at = apart[0]["program"]["loop"]["from"]
+            self.assertEqual([z["c"] for z in apart[0]["program"]["steps"][:at]], own)
+            self.assertIn(target, {r["call"] for r in first if "settings" not in r})
+            self.assertLess({r["call"]: r["per_byte"] for r in first if "settings" not in r}[target], apart[0]["per_byte"] / 10)
+            with contextlib.redirect_stdout(io.StringIO()) as text:
+                loops.print_loops(rows, desk.schema)
+            usual, _, behind = text.getvalue().partition("most work per byte, after calls that nobody outside can bring about")
+            self.assertIn("with the setting Tune" if target == "Sort" else "after 1 Open, which nobody outside can bring about", behind)
+            self.assertIn("1 calls by nobody outside setup", behind)
+            self.assertNotIn(own[0], usual)
+
+    def test_a_call_of_the_operator_that_changes_nothing_goes(self):
+        one = lambda c, **a: {"c": c, "a": a, "n": 1}
+        search, rows = self.searched(Desk(), [([one("Open", v=3), one("Count"), one("Chat")], "Chat")])
+        self.assertIn("Chat", {r["call"] for r in rows})
+        self.assertNotIn("Chat", {r["call"] for r in [*rows, *search.open] if "settings" in r})
+        before, tail = [one("Open", v=3)], [one("Chat")]
+        search = loops.Loops(Desk(), 4e6, 99, timed=False)
+        search.judge((0, 0), before, [tail])
+        x = search.ranked()["person", "Chat", 0, engine.OUTSIDE][0]
+        search.keep(x)
+        self.assertEqual({k: y.before for k, y in search.done.items()}, {("person", "Chat", i): [] for i in (0, 1)})
+        self.assertEqual(search.unconfirmed(), [])
+
+    def test_no_change_of_a_loop_moves_such_a_call_into_it_or_makes_more_of_them(self):
+        one = lambda c, n=1, **a: {"c": c, "a": a, "n": n}
+        search = loops.Loops(Desk(), 4e6, 99, timed=False)
+        before, tail = [{"n": 2, "s": [one("Open", v=3), one("Chat")]}], [one("Ask")]
+        search.judge((0, 0), before, [tail])
+        x = search.ranked()["person", "Ask", 0, engine.OUTSIDE][0]
+        r, judged = random.Random(1), []
+        search.run = lambda before, tails, *a, **k: judged.extend((before, t) for t in tails) or [None] * len(tails)
+        for _ in range(400):
+            if got := search.change(r, x.before, x.tail):
+                search.judge((0, 0), got[0], [got[1]], x)
+        search.tried(x, [("count", 2)], 8)
+        self.assertGreater(len(judged), 100)
+        self.assertFalse([t for _, t in judged if steps.outside(search.s, t)])
+        self.assertLessEqual(max(steps.times_called(b, search.s.outside) for b, _ in judged), 2)
+        for front, tails in search.seeds(x.before, tail[0], {"n": 3, "s": [*tail, one("Open", v=1)]}):
+            self.assertEqual(front, x.before)
+            self.assertFalse([t for t in tails if steps.outside(search.s, t)])
+
+    def test_loops_behind_such_calls_are_remembered_apart(self):
+        desk, one = Desk(), lambda c, **a: {"c": c, "a": a, "n": 1}
+        plain, behind, inside = loops.looped([], [one("Ask")], 30), loops.looped([one("Open", v=1)], [one("Ask")], 30), loops.looped([], [one("Open", v=1), one("Ask")], 30)
+        finds = [{"program": {"steps": [one("Open", v=1), one("Ask")]}, "costs": {"Ask": 9}}, {"program": {"steps": [one("Ask"), one("Open", v=1)]}, "costs": {"Open": 9}}]
+        self.assertEqual(loops.remembered(desk.schema, [*finds, *({"program": p, "costs": {"loop": 1}} for p in (plain, behind, inside))], [], []), ([(finds[0]["program"]["steps"], "Ask")], [plain, behind]))
+        line = lambda what, cost, program, **more: {"what": what, "list": "per_byte", "who": "person", "call": "Ask", "cost": cost, "per_byte": cost, "program": program, **more}
+        known = [line("loop", 5000, behind, settings=["Open"]), line("open", 40, plain), line("loop", 30, plain), line("open", 5100, behind, settings=["Open"])]
+        self.assertEqual(loops.ahead_of_all(known, [plain, behind]), [plain])
+        with tempfile.TemporaryDirectory() as folder:
+            memory = loops.take.Memory(folder, "desk")
+            memory.change(lambda lines: lines.append({**line("loop", 30, plain), "n": 1}))
+            gains = memory.add([line("loop", 5000, behind, settings=["Open"])])
+            self.assertEqual([(before, now) for before, now, _ in loops.take.better_loops(gains)], [(0, 5000)])
+            self.assertEqual(memory.add([line("loop", 20, plain)]), [])
+            self.assertEqual([(d["cost"], d.get("settings")) for d in memory.lines()], [(30, None), (5000, ["Open"])])
+
+    def test_such_calls_stay_in_front_when_a_loop_is_carried_over_or_starts_again(self):
+        one = lambda c, **a: {"c": c, "a": a, "n": 1}
+        number = [{"name": "v", "kind": "int", "lo": 0, "hi": 100}]
+        inner = Schema({"component": "inner", "limits": {}, "meters": [], "calls": [{"name": n, "trigger": [t], "args": a} for n, t, a in (("Ring", "person", number), ("Open", "operator", number), ("Shut", "operator", []))]})
+        search = loops.Loops(Desk(), 4e6, 99, timed=False)
+        search.carry((0, 0), [one("Open", v=3), one("Shut")], [one("Ring")], inner)
+        jobs = [search.journal.get(job[3]) for job in search.todo if job[2] == "known"]
+        self.assertTrue([tail for before, tail in jobs if [z["c"] for z in before] == ["Open"] and [z["c"] for z in tail] == ["Ask"]])
+        self.assertFalse([before for before, _ in jobs if "Shut" in str(before)])
+        self.assertFalse([tail for _, tail in jobs if steps.outside(search.s, tail)])
+        search.judge((0, 0), [one("Open", v=3), one("Chat")], [[one("Ask")]])
+        x, wound = search.ranked()["person", "Ask", 0, engine.OUTSIDE][0], []
+        search.back = lambda x, pace, ways, life=None: wound.extend(ways) or []
+        search.endless(x, 5, 0)
+        search.least(x, 0, [])
+        self.assertTrue(any(refill for _, refill, _ in wound))
+        self.assertFalse([w for w in wound if steps.outside(search.s, [*w[0], *w[1]])])
+
+    def test_where_there_are_no_such_calls_their_rules_are_never_asked(self):
+        one = lambda c: {"c": c, "a": {}, "n": 1}
+        desk = Desk(ordinary=True)
+        with mock.patch.object(loops, "without", side_effect=AssertionError), mock.patch.object(loops.Loops, "plainly", side_effect=AssertionError):
+            with mock.patch.object(loops.Loops, "inside", lambda self, steps: steps):
+                _, rows = self.searched(desk, [([one("Chat"), one("Ask")], "Ask")], 20)
+        self.assertTrue(rows)
+        self.assertFalse([r for r in rows if "settings" in r or "setup_settings" in r])
 
     def grouped(self, names, one):
         schema = Schema({"component": "grouped", "meters": [], "limits": {}, "prices": [], "calls": [{"name": n, "trigger": ["person"], "args": [], **({"finish": True} if n == "Eval" else {})} for n in (*names, "Eval")]})

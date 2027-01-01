@@ -20,7 +20,7 @@ from engine import (
     loop_rates, loop_settled, loop_span, made_by, priced,
 )
 from project import place
-from steps import clock_int_args, count, later, names, nodes, text, wrapped_leaves
+from steps import clock_int_args, count, later, names, nodes, outside, text, without, wrapped_leaves
 
 REPLAY_CAP, LEAST_SAVED_COST, LONGEST_LINE, LONG_LINES = 2e11, 1e5, 20000, 1e7
 SMALL_CAUSE_SHARE = 0.1
@@ -106,14 +106,13 @@ class Take:
         if not now or now[1] <= 0:
             return None
         now, tail = now[:3], program["steps"][program["loop"]["from"]:]
-        return SimpleNamespace(key=loop_key(self.s, tail, a), rates=loop_rates(*now, loop_span(self.s, tail), self.s.speed), a=a["loop"])
+        return SimpleNamespace(key=(*loop_key(self.s, tail, a), bool(outside(self.s, program["steps"]))), rates=loop_rates(*now, loop_span(self.s, tail), self.s.speed), a=a["loop"])
 
     def whole(self, program):
-        if set().union(*map(names, program["steps"])) & self.s.outside:
-            return 0
         a = self.ask({"steps": program["steps"]})
-        sent = sum(s["sent"] for s in a["steps"]) if a else 0
-        return sum(s["ins"] for s in a["steps"]) / sent if sent else 0
+        some = [s for z, s in zip(program["steps"], a["steps"]) if not outside(self.s, [z])] if a else ()
+        sent = sum(s["sent"] for s in some)
+        return sum(s["ins"] for s in some) / sent if sent else 0
 
     def steady(self, row):
         plain = {"steps": row["program"]["steps"], "loop": {**row["program"]["loop"], "rounds": SAVED_ROUNDS}}
@@ -146,11 +145,14 @@ class Take:
         return self.saved[-1]
 
     def take_loops(self, rows, pool):
-        known = [(self.loop(d["program"]), d) for d in self.saved if "loop" in d["program"]]
+        return [self.take_loops_of([r for r in rows if bool(r.get("settings")) == apart], pool, apart) for apart in (False, True)][0]
+
+    def take_loops_of(self, rows, pool, apart):
+        known = [(self.loop(d["program"]), d) for d in self.saved if "loop" in d["program"] and bool(outside(self.s, d["program"]["steps"])) == apart]
         for i, rate in enumerate(self.s.rates):
             mine, best = [r for r in rows if r["list"] == rate and r[rate] >= LEAST_RATES[i]], {}
             for r in sorted(mine, key=lambda r: -r[rate]):
-                best.setdefault((r["who"], r["call"]), r)
+                best.setdefault((r["who"], r["call"], apart), r)
             had = {x.key: 0 for x, _ in known if x}
             for x in (x for x, _ in known if x):
                 had[x.key] = max(had[x.key], x.rates[i])
@@ -170,7 +172,7 @@ class Take:
         return max((x.rates[0] for x, _ in known if x), default=0)
 
     def take_finds(self, rows, pool, dense):
-        all_known, own = {False: {}, True: {}}, lambda p: bool(set().union(*map(names, p["steps"])) & self.s.settings)
+        all_known, own = {False: {}, True: {}}, lambda p: bool(set().union(*map(names, p["steps"])) & self.s.settings or outside(self.s, p["steps"][:-1]))
         for d in self.saved:
             for t, v in d["costs"].items():
                 all_known[own(d["program"])][t] = max(v, all_known[own(d["program"])].get(t, 0))
@@ -185,10 +187,16 @@ class Take:
                 covered = [d for d in self.saved if "loop" not in d["costs"] and own(d["program"]) == own(r["program"]) and all(v <= costs.get(n, 0) for n, v in d["costs"].items() if v > replay.LEAST_REPORTED_COST)]
                 if self.put({"costs": costs, "program": {"steps": steps}}, f"{t}: cost {known.get(t, 0):,} -> {costs[t]:,}", r, covered):
                     known.update({n: max(v, known.get(n, 0)) for n, v in costs.items()})
+        for apart in (False, True):
+            self.take_whole([r for r in rows if bool(outside(self.s, r["program"]["steps"])) == apart], pool, 0 if apart else dense, apart)
+
+    def take_whole(self, rows, pool, dense, apart):
         expensive = sorted((r for r in rows if r["target"].startswith("step:") and r["claim"] >= LEAST_SAVED_COST), key=lambda r: r["claim"])
         distinct = list({json.dumps(r["program"]["steps"]): r for r in expensive}.values())[-WHOLE_PROGRAMS:]
-        had = max(pool.map(self.whole, [d["program"] for d in self.saved if "loop" not in d["program"]]), default=0)
+        had = max(pool.map(self.whole, [d["program"] for d in self.saved if "loop" not in d["program"] and bool(outside(self.s, d["program"]["steps"])) == apart]), default=0)
         value, r = max(zip(pool.map(lambda r: self.whole(r["program"]), distinct), distinct), key=lambda t: t[0], default=(0, None))
+        if r and apart:
+            had = max(had, self.whole({"steps": without(r["program"]["steps"], self.s.outside)}))
         if value > CLEARLY_MORE * max(dense, had):
             steps = self.sooner({"steps": r["program"]["steps"]}, lambda p: self.whole(p) >= SAVED_VALUE_SHARE * value)["steps"]
             self.put({"costs": self.expensive_calls(steps), "program": {"steps": steps}}, f"whole input: {self.s.rates[0]} {max(dense, had):,.4g} -> {value:,.4g}", r)
@@ -238,6 +246,10 @@ def least_cause(most):
 
 def steady(d):
     return d["what"] == "loop" and "list" in d
+
+
+def kind_of_loop(d):
+    return d["list"], d["call"], bool(d.get("settings"))
 
 
 def timed(d):
@@ -334,7 +346,7 @@ class Memory:
             first = number
 
             def part(d):
-                return (*((d["list"], d["call"]) if steady(d) else (d["target"].split(":", 1)[1].split(PART_SEPARATOR)[-1], by_time(d["target"]))), bool(d.get("settings")))
+                return kind_of_loop(d) if steady(d) else (d["target"].split(":", 1)[1].split(PART_SEPARATOR)[-1], by_time(d["target"]), bool(d.get("settings")))
             known, unseen = {}, set()
             program = lambda d: json.dumps(d["program"]["steps"], sort_keys=True)
 

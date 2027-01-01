@@ -205,6 +205,20 @@ class SettingTest(unittest.TestCase):
             self.assertEqual(sorted((x["cost"], x.get("settings")) for x in c.memory.of("find")), [(2e8, None), (9e8, ["Tune"])])
             self.assertEqual([c.candidate("pairs", done).get("settings") for done in range(10)], [None] * 9 + [["Tune"]])
 
+    def test_a_loop_behind_a_call_of_the_operator_has_a_place_of_its_own(self):
+        with tempfile.TemporaryDirectory() as d:
+            raw = {"sent": {"name": "bytes", "speed": 1}, "prices": [], "triggers": {"person": 0}, "component": "c", "meters": [], "calls": [{"name": n, "trigger": [t], "args": []} for n, t in (("Add", "person"), ("Open", "operator"))]}
+            (Path(d) / "schema.json").write_text(json.dumps(raw))
+            c = rounds.Component("c", d, SimpleNamespace(memory=d, seed=1))
+            loop = lambda what, cost, *front: {"what": what, "list": "per_byte", "who": "person", "call": "Add", "cost": cost, "per_byte": cost, "program": {"steps": [{"c": n, "a": {}} for n in (*front, "Add")], "loop": {"from": len(front), "to": len(front), "rounds": 30}}}
+            c.add([loop("loop", 50), loop("loop", 900, "Open"), {"what": "find", "target": "call:Add", "cost": 2e8, "program": {"steps": [{"c": "Open", "a": {}}, {"c": "Add", "a": {}}]}}])
+            self.assertEqual([(x["what"], x["cost"], x.get("settings")) for x in c.memory.lines()], [("loop", 50, None), ("loop", 900, ["Open"]), ("find", 2e8, None)])
+            self.assertFalse(c.better_loop_waits())
+            c.add([loop("open", 910, "Open")])
+            self.assertFalse(c.better_loop_waits())
+            c.add([loop("open", 60)])
+            self.assertTrue(c.better_loop_waits())
+
     def test_woken_unlocks_loops_and_starved_phases_surface(self):
         with tempfile.TemporaryDirectory() as d:
             raw = {"sent": {"name": "bytes", "speed": 1}, "prices": [], "triggers": {"person": 0}, "component": "c", "meters": [], "calls": [{"name": n, "trigger": [t], "args": []} for n, t in (("Add", "person"), ("Tune", "setting"))]}

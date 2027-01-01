@@ -30,13 +30,13 @@ from change import Changes, view
 from combine import Combine
 from engine import (
     CAP_MARGIN, CAUSE_COST, CLEARLY_MORE, CONFIRM_SEEDS, COST_FIELDS, COST_GUESS_MARGIN, COST_MARGIN, DEFAULT_BUDGET, HIGH_LEVEL_SHARE,
-    LARGEST_BATCH_DIVISOR, LARGEST_RUN_DIVISOR, LEAST_FIND_COST, LEAST_TIME_LEAD, LOOSE_CAP_MARGIN, NEGLIGIBLE_COST, ODD_COST_WEIGHT, PART_SEPARATOR,
+    LARGEST_BATCH_DIVISOR, LARGEST_RUN_DIVISOR, LEAST_FIND_COST, LEAST_TIME_LEAD, LOOSE_CAP_MARGIN, NEGLIGIBLE_COST, ODD_COST_WEIGHT, OUTSIDE, PART_SEPARATOR,
     SHARED_SLOTS, SLIGHTLY_MORE, STATE_SLACK, TRY_SLACK, USUAL_COST, Budget, Engine, Find, Schema, Shared, by_time, caller, causes,
     is_plain_list, least_time, most_expensive, named, refused, shown, target_name, untimed, weighed, whole,
 )
 from project import place
 from recipes import Recipes
-from steps import bounds, copied_all, count, finished, is_object, last_call, names, objects, rename_objects, until
+from steps import bounds, copied_all, count, finished, is_object, last_call, names, objects, outside, rename_objects, until
 from transfer import CARRY_ALONE_SHARE, CARRY_SHARE, carry_values, known_costs, states as carried_states
 
 REPEATING_WAYS = ("each", "group", "many")
@@ -44,7 +44,7 @@ SEARCH_PHASES = "begin", "alone", "changes", "levels", "combine"
 # when money for confirming was taken out of this share, one expensive call was found in 11 of 18 runs, without that in 22 of 22
 SEARCH_SHARE = 0.9
 CHANGE_SHARE, BEGIN_SHARE, EXPLORE_SHARE, PAIRS_SHARE, PLAIN_SHARE, SETTING_SHARE = 0.11, 0.04, 0.04, 0.2, 0.15, 0.1
-COMBINE_SHARE, CLOSING_SHARE, CONFIRM_SHARE, LATE_SHARE, SLOWEST_SHARE = 0.13, 0.2, 0.1, 0.05, 0.1
+COMBINE_SHARE, CLOSING_SHARE, CONFIRM_SHARE, LATE_SHARE, SLOWEST_SHARE, BEHIND_SHARE = 0.13, 0.2, 0.1, 0.05, 0.1, 0.05
 PLACES_TIME_SHARE = 0.5  # of the time until then: calls with millions of parts took up to 2.7 times as long, nearly all others less than half
 REPAIR_SHARE, SHORTEN_SHARE, LONGER_SHARE, LONGER_FINDS, LABEL_SHARE, BESIDE_SHARE = 0.04, 0.03, 0.06, 3, 0.2, 0.1
 # chosen: a third goes on, and as all levels get the same money each survivor has three times more
@@ -1268,6 +1268,17 @@ class Finish:
         slow = self.e.slowest(out)
         return self.held({t: l for t, (l, _) in slow.items() if is_new(self.e, t, l[0])}, {t: least for t, (_, least) in slow.items()})[0]
 
+    def behind(self, out, money):
+        known = {t: f.cost for t, f in out.items()}
+        finds = {t: l for t, l in self.e.finds(OUTSIDE).items() if l[0].cost > CLEARLY_MORE * known.get(t, 0)}
+        self.end = self.e.spent + money
+        rows = []
+        for t, f in by_step(dict(self.held(finds)[0])).items() if finds else ():
+            front = [n for s in f.program["steps"][:f.at[0]] for n in outside(self.e.schema, [s])]
+            if front and f.cost > CLEARLY_MORE * known.get(t, 0):
+                rows.append({"target": target_name(t), "a": front[-1], "operator": True, "claim": f.ins, **measure.estimate(f, None), "seeds": f.seeds, "program": f.program, **({"with": f.inner} if f.inner else {})})
+        return rows
+
     def held(self, finds, least={}):
         left, seen, claims, rest, once = shared_first(finds), {}, [], {}, {}
         while left:
@@ -1486,7 +1497,7 @@ def find(folder, seed, budget, jobs, log, groups=False, save=lambda best: None, 
     more = search(folder, seed, SETTING_SHARE * budget, jobs, log, groups, label=label, leave=leave, crossing=crossing, timed=timed, compared=compared, setting=setting)
     if compared:
         out["learned"] += [row for row in more["learned"] if row not in out["learned"]]
-    for r in list(more_expensive(more["results"], [*out["results"], *out.get("unconfirmed", ())])):
+    for r in list(more_expensive(more["results"], [*(r for r in out["results"] if not r.get("operator")), *out.get("unconfirmed", ())])):
         if state := (r.get("measured") or {}).get("state"):
             state["steps"] += len(setting)
         out["results"].append({**r, "program": {**r["program"], "steps": [*setting, *r["program"]["steps"]]}, "settings": sorted(set().union(*map(names, setting)))})
@@ -1496,7 +1507,7 @@ def find(folder, seed, budget, jobs, log, groups=False, save=lambda best: None, 
 def search(folder, seed, budget, jobs, log, groups=False, save=lambda best: None, given=(), label=False, leave=(), crossing=PAIRS_SHARE, timed=True, compared=False, setting=()):
     e = Engine(folder, budget, jobs, log, setting)
     e.known = known_costs(known_finds(bool(setting)))
-    ctl = Budget(e, max_ins=None, phases=("search", "begin", "explore", "fill", "between", "pairs", "alone", "carry", "levels", "combine", "finish", "improve", "slowest", "label", "places", "measure", "waiting"))
+    ctl = Budget(e, max_ins=None, phases=("search", "begin", "explore", "fill", "between", "pairs", "alone", "carry", "levels", "combine", "finish", "improve", "slowest", "behind", "label", "places", "measure", "waiting"))
     since = ctl.clock()
     try:
         with ctl.phase("search", ins=budget):
@@ -1579,6 +1590,11 @@ def search(folder, seed, budget, jobs, log, groups=False, save=lambda best: None
             f.end = e.spent + slow_money
             slow = []
         log(f"{len(slow)} programs that are slow by estimate held, spent {e.spent - spent:.3g} more")
+        front = []
+        if not setting and e.finds(OUTSIDE):
+            with ctl.phase("behind", ins=BEHIND_SHARE * budget):
+                front = f.behind(listed, BEHIND_SHARE * budget)
+            log(f"{len(front)} finds held behind calls that nobody outside can bring about")
         rows = sorted([*out.items(), *slow], key=lambda t: -t[1].ins)
         where, others = {}, []
         label_rows = [*rows, *known.items(), *((t, x) for (t, *_), x in e.seen.items())]
@@ -1617,7 +1633,7 @@ def search(folder, seed, budget, jobs, log, groups=False, save=lambda best: None
         return {"component": e.schema.raw["component"], "seed": seed, "budget_ins": int(budget), "spent": int(e.spent), "odd": f.odd, "held_once": f.once, **({"learned": s.source.learned()} if compared else {}), **({"on": on} if (on := e.on) else {}),
                 "variants": [{"target": ("step:" if PART_SEPARATOR in t else "call:") + t, "claim": cost, "program": p} for t, cost, p in variants],
                 **({"unconfirmed": as_known} if as_known else {}),
-                "results": [r for r in slower_ones([*as_known, *results]) if "known" not in r]}
+                "results": [*(r for r in slower_ones([*as_known, *results]) if "known" not in r), *front]}
     finally:
         e.close()
 
@@ -1663,11 +1679,11 @@ def main():
             print(f"{t:32} {r['claim']:>15,}  in one step: " + ", ".join(f"{n} {v:,}" for n, v in sorted(r["with"].items(), key=lambda x: -x[1])))
         elif r["claim"] >= NEGLIGIBLE_COST:
             had = known[t, "settings" in r]
-            mark = "NEW HIGH" if r["claim"] > replay.SLOWER_FACTOR * had else ""
+            mark = "NEW HIGH" if not r.get("operator") and r["claim"] > replay.SLOWER_FACTOR * had else ""
             print(f"{t:32} {r['claim']:>15,}  saved {had:>15,}  {mark}")
         if r["claim"] >= NEGLIGIBLE_COST:
             spread = f"with {len(r['seeds'])} seeds {min(r['seeds']):,} to {max(r['seeds']):,}"
-            print(" " * 8 + "; ".join([spread, *(["with the setting " + ", ".join(r["settings"])] if "settings" in r else []), *([measure.told(r["measured"])] if "measured" in r else [])]))
+            print(" " * 8 + "; ".join([spread, *(["with the setting " + ", ".join(r["settings"])] if "settings" in r else []), *([f"after {r['a']}, which nobody outside can bring about"] if r.get("operator") else []), *([measure.told(r["measured"])] if "measured" in r else [])]))
         if r["claim"] >= NEGLIGIBLE_COST and "in_small_steps" in r:
             print(" " * 8 + waiting.shown(r["in_small_steps"]))
     for r in res.get("unconfirmed", ()):

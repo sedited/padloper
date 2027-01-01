@@ -59,7 +59,7 @@ LOOP_ROUNDS, LONG_LOOP_ROUNDS = 30, 3840
 STEADY_SHARE, LEAST_RATE = 0.8, 10
 LOOP_TOTALS = "ins", "sent", "waited"
 LOOP_TIMES = "kins", "l2"
-REFUSED = ", refused"
+REFUSED, OUTSIDE = ", refused", "outside"
 INSTRUCTIONS_PER_SECOND, MICROSECONDS_PER_SECOND = 3e9, 1e6
 
 
@@ -878,11 +878,15 @@ class Engine:
             at = len(before) + c.get("max_step", 0)
             kind = None if odd or c["max"] < CAUSE_COST or n in self.schema.build or by_time(n) else (n, " ".join(sorted(names(steps[at - 1]))) if at else "", int(math.log(c["max"], COST_CLASS_FACTOR)), lists_of(self.schema, last_call(ended(steps[at], c.get("max_at", 0)))))
             new = bool(only_worth and kind and c["max"] > SLIGHTLY_MORE * (self.seen[kind].cost if kind in self.seen else 0))
-            if untimed(n) not in self.schema.build and c["max"] and (not only_worth or new or self.worth((n, odd), c["max"], spent)) and not any(names(s) & self.schema.outside for s in steps[:at]):
+            if behind := any(names(s) & self.schema.outside for s in steps[:at]):
+                if not only_worth or odd or by_time(n) or caller(n) in self.schema.outside or c["max"] <= LEAST_FIND_COST:
+                    continue
+                odd, kind, new = OUTSIDE, None, False
+            if untimed(n) not in self.schema.build and c["max"] and (not only_worth or new or self.worth((n, odd), c["max"], spent)):
                 run = {"steps": steps, "digest": "none"}
                 short = until(run, {**c, "max_step": at}) if a.get("stopped") or a.get("odd") else run
                 rest = json.dumps(steps[at]) if a.get("stopped") and not a.get("odd") and count(short["steps"][at]) < count(steps[at]) else None
-                out.append(((n, odd), kind, Find(c["max"], spent, short, len(before), setup, None, [i for i in own if i <= at] if odd else (), at=(at, c["max_at"]), rest=rest, other=c.get("other"))))
+                out.append(((n, odd), kind, Find(c["max"], spent, short, len(before), setup, None, [i for i in own if i <= at] if odd and not behind else (), at=(at, c["max_at"]), rest=rest, other=c.get("other"))))
         for q, b in zip(program.get("tries", ()), a.get("tries", ())):
             if b.get("ok"):
                 out += self.extract_finds(q, b, spent + b["spent"], steps, spent, only_worth)
@@ -890,7 +894,7 @@ class Engine:
 
     def record(self, program, a, spent, before=(), setup=0):
         for call, kind, find in self.extract_finds(program, a, spent, before, setup, only_worth=True):
-            if (bar := getattr(self, "bar", None)) and find.cost <= (LEAST_TIME_LEAD if by_time(call[0]) else CLEARLY_MORE) * bar(target_name(call[0])):
+            if call[1] != OUTSIDE and (bar := getattr(self, "bar", None)) and find.cost <= (LEAST_TIME_LEAD if by_time(call[0]) else CLEARLY_MORE) * bar(target_name(call[0])):
                 continue
             new = kind and find.cost > SLIGHTLY_MORE * (self.seen[kind].cost if kind in self.seen else 0)
             if new or self.worth(call, find.cost, find.spent):
