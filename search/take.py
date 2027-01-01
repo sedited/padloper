@@ -248,6 +248,14 @@ def timed(d):
     return {**d, **{TIME_COLUMN + rate: estimate / each(rate) for rate in d if rate.startswith("per_")}}
 
 
+def unseen_kernel(d):
+    return d["what"] == "find" and "misses" in d and "kernel" not in d
+
+
+def share_without_kernel(d):
+    return estimated_time(instructions(d), None, d["misses"]) / max(1, estimated_time(instructions(d), d["kernel"], d["misses"])) if "kernel" in d and "misses" in d else 1
+
+
 def alike(a, b):
     return causes.common(a["places"], b["places"]) >= causes.SAME_CAUSE_SHARE
 
@@ -331,17 +339,20 @@ class Memory:
 
             def part(d):
                 return (*((d["list"], d["call"]) if steady(d) else (d["target"].split(":", 1)[1].split(PART_SEPARATOR)[-1], by_time(d["target"]))), bool(d.get("settings")))
-            known = {}
+            known, unseen = {}, {}
 
             def known_for(d):
-                whole = known.get((d["target"].split(":", 1)[1].split(PART_SEPARATOR)[0], True, bool(d.get("settings"))), 0) if d["what"] == "find" and by_time(d["target"]) else 0
-                return max(whole, known.get(part(d), 0))
+                if d["what"] != "find" or not by_time(d["target"]):
+                    return known.get(part(d), 0)
+                same = part(d), (d["target"].split(":", 1)[1].split(PART_SEPARATOR)[0], True, bool(d.get("settings")))
+                return max(max(known.get(k, 0), unseen.get(k, 0) / share_without_kernel(d)) for k in same)
 
             def know(d):
-                known[part(d)] = max(known.get(part(d), 0), d["cost"])
+                if d["what"] != "find" or not by_time(d["target"]):
+                    known[part(d)] = max(known.get(part(d), 0), d["cost"])
                 if d["what"] == "find":
-                    name, _, own = part(d)
-                    known[name, True, own] = max(known.get((name, True, own), 0), d.get("estimate", d["cost"]))
+                    (name, _, own), times = part(d), unseen if unseen_kernel(d) else known
+                    times[name, True, own] = max(times.get((name, True, own), 0), d.get("estimate", d["cost"]))
             for d in lines:
                 if d["what"] == "find" or steady(d):
                     know(d)
@@ -415,6 +426,8 @@ class Memory:
     def better(new, old):
         if steady(new) or new["what"] == "woken":
             return bool(old.get("old")) or new.get("cost", 0) > old.get("cost", 0)
+        if by_time(old.get("target", "")) and unseen_kernel(old):
+            return new.get("cost", 0) * share_without_kernel(new) > LEAST_TIME_LEAD * old.get("cost", 0)
         return new.get("cost", 0) > (LEAST_TIME_LEAD if by_time(old.get("target", "")) else 1 if old.get("old") else replay.SLOWER_FACTOR) * old.get("cost", 0)
 
     def crossed(self, number, mark):

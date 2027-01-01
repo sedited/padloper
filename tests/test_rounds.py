@@ -108,6 +108,19 @@ class MemoryTest(unittest.TestCase):
             self.assertEqual(self.m.add(take.lines_of_result(slow(), "y")), [])
         self.assertEqual(engine.priced({"target": "call:Small", "cost": 5, "estimate": 7})["estimate"], 7)
 
+    def test_what_is_known_without_the_kernel_is_compared_without_it(self):
+        slow = lambda misses, kernel=None, target="time:Add", **more: engine.priced({**find(10**8, target), "instructions": 10**8, "misses": misses, **({} if kernel is None else {"kernel": kernel}), **more})
+        with mock.patch.multiple(engine, KERNEL_INSTRUCTIONS=4, MISS_INSTRUCTIONS=400):
+            for known in (slow(10**6, target="call:Add"), slow(10**6)):
+                self.m.path.unlink(missing_ok=True)
+                self.m.add([known])
+                self.assertEqual(self.m.add([slow(10**6, 10**9)]), [])
+                (*_, before, now, line), = self.m.add([slow(3 * 10**6, 10**9)])
+                self.assertAlmostEqual(now / before, 13 / 5)
+                self.assertEqual(line["estimate"], 5_300_000_000)
+            self.assertEqual(self.m.add([slow(3 * 10**6, 10**9)]), [])
+            self.assertEqual(len(self.m.add([slow(3 * 10**6, 2 * 10**9)])), 1)
+
     def test_a_find_keeps_the_counters_of_its_lower_estimate(self):
         seen = lambda kernel, misses: finder.Find(1000, 1, {"steps": []}, other=(engine.estimated_time(1000, kernel, misses), kernel, misses))
         with mock.patch.multiple(engine, KERNEL_INSTRUCTIONS=1, MISS_INSTRUCTIONS=100):
