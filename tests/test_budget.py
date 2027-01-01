@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "search"))
 
 import engine
+import find
 import pairs
 import recipes
 import rounds
@@ -37,6 +38,23 @@ def mock_engine(budget=1000, record=True):
 
 
 class BudgetTest(unittest.TestCase):
+    def test_a_try_behind_a_state_says_nothing_of_the_kernel(self):
+        def run(steps):
+            e, call = mock_engine(), {"max": 9000, "max_step": 0, "max_at": 0, "max_kins": 5000, "max_l2": 0}
+            e._send = lambda exe, p: {"ok": True, "spent": 40, "calls": {"Add": {**call}}, "tries": [{"ok": True, "calls": {"Add": {**call}}, "steps": [{"kins": 5000, "l2": 0}], "loop": {"kins": [7, 8]}, "tries": [{"ok": True, "calls": {"Add": {**call}}}]}]}
+            a = e.ask({"steps": steps, "tries": [{"steps": []}]}, 50)
+            t = a["tries"][0]
+            return [engine.counts(x)["Add"][1] for x in (a, t, t["tries"][0])], t["steps"][0].get("kins"), t["loop"]["kins"]
+        self.assertEqual(run([{"c": "Fill"}]), ([5000, None, None], None, [0, 0]))
+        self.assertEqual(run([]), ([5000, 5000, 5000], 5000, [7, 8]))
+
+    def test_a_slow_find_from_the_beginning_is_not_confirmed_behind_the_state_of_another(self):
+        fill, steps = {"c": "Fill", "a": {}}, lambda n: [{"c": "Add", "a": {"n": n}}]
+        behind = find.Find(900, 90, {"steps": [fill, *steps(1)]}, 1, 50)
+        plain, slow = find.Find(800, 90, {"steps": [fill, *steps(2)]}), find.Find(800, 90, {"steps": [fill, *steps(3)]}, other=(100, 700, 0))
+        heads = find.shared_heads([behind, plain, slow])
+        self.assertEqual([heads[f.text][1].skip for f in (behind, plain, slow)], [1, 1, 0])
+
     def test_child_phase_clamps_and_distinguishes_starvation_from_empty_work(self):
         now = [100.0]
         fake = types.SimpleNamespace(spent=50, until=None, budget=1000)

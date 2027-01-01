@@ -1043,7 +1043,7 @@ def shared_heads(finds):
         head = steps[f.text][:f.skip]
         heads[head] = min(f.setup, heads.get(head, math.inf))
     while finds:
-        same = {h: [f for f in finds if len(steps[f.text]) > len(h) and steps[f.text][:len(h)] == h] for h in heads}
+        same = {h: [f for f in finds if len(steps[f.text]) > len(h) and steps[f.text][:len(h)] == h and (f.skip or f.cost <= f.ins or not h)] for h in heads}
         head = max(heads, key=lambda h: (heads[h] * (len(same[h]) - 1), len(h)))
         if heads[head] * (len(same[head]) - 1) <= 0:
             return out | {f.text: (steps[f.text][:f.skip] or f.text, f) for f in finds}

@@ -29,6 +29,7 @@ from steps import bounds, count, ended, is_object, last_call, names, until, wrap
 
 ANSWER_FIELDS = ["steps", "calls", "skipped", "ins", "max", "max_step", "max_at", "odd", "whole", "cut", "meters", "shape", "digest", "sent", "loop", "waited", "pass", "looks", "paid", "room", "refused"]
 TIME_FIELDS = ["kins", "l2", "max_kins", "max_l2"]
+KERNEL_FIELDS = "kins", "max_kins"
 COST_FIELDS = [*ANSWER_FIELDS[:10], *TIME_FIELDS]
 PRICE = json.loads((Path(__file__).parent / "price.json").read_text())
 # fitted to measured times: 409 on the processor in price.json, anything from 300 to 500 fits nearly as well
@@ -314,6 +315,16 @@ def priced(d):
         if by_time(d["target"]):
             d["cost"] = d["estimate"]
     return d
+
+
+def without_kernel(a):
+    for c in (*a.get("calls", {}).values(), *a.get("steps", ())):
+        for k in KERNEL_FIELDS:
+            c.pop(k, None)
+    if "kins" in a.get("loop", {}):
+        a["loop"]["kins"] = [0] * len(a["loop"]["kins"])
+    for t in a.get("tries", ()):
+        without_kernel(t)
 
 
 @functools.cache
@@ -848,6 +859,9 @@ class Engine:
                     self.sums["lost"] += sub.get("err") == ENDED_BY_THE_KERNEL
         if not a.get("ok"):
             return None
+        if program.get("steps"):
+            for t in a.get("tries", ()):
+                without_kernel(t)
         if exe == "worker" and self.record_finds:
             self.record(program, a, a.get("setup", a["spent"]))
         return a
