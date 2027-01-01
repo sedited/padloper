@@ -302,6 +302,13 @@ class SettingTest(unittest.TestCase):
                     seen.append((take.doublings(gains, 1e8), left, new["cost"] in [x["cost"] for x in c.memory.of("find")], c.memory.dearest()))
                 self.assertEqual(seen[0], seen[1])
                 self.assertTrue(seen[0][2])
+            c.memory.path.unlink()
+            c.add([f("call:Add", 3e9, ("Add", 1), estimate=6e9), f("call:Add", 2e9, ("Open", 1), ("Add", 1), a="Open", operator=True)])
+            for cost, before in ((5e9, None), (9e9, 6e9), (2e10, 9e9)):
+                gains = c.add([f("time:Add", cost, ("Open", 1), ("Add", 2), a="Open", operator=True, instructions=2e9)])
+                self.assertEqual([t[2] for t in gains], [before] if before else [])
+            gains = c.add([f("time:Add", 1e10, ("Add", 2), instructions=2e9)])
+            self.assertEqual([t[2] for t in gains], [6e9])
             same = [{**x, "places": [["here", 1.0]], "beside": 7} for x in (f("call:Add", 2e8, ("Add", 1)),)]
             lines = [{**behind, "places": [["here", 1.0]]}, *same]
             with mock.patch.object(take, "alike", lambda *_: True):

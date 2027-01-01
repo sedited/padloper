@@ -362,7 +362,11 @@ class Memory:
             program = lambda d: json.dumps(d["program"]["steps"], sort_keys=True)
 
             def parts(d):
-                return {part(d), *([(d["target"].split(":", 1)[1].split(PART_SEPARATOR)[0], True, *standing(d))] if d["what"] == "find" and by_time(d["target"]) else [])}
+                if d["what"] != "find":
+                    return {part(d)}
+                name, slow, own, inside = part(d)
+                names = {name, *([d["target"].split(":", 1)[1].split(PART_SEPARATOR)[0]] if slow else [])}
+                return {(n, slow, own, apart) for n in names for apart in (inside, False)}
 
             def known_for(d):
                 return max(known.get(k, 0) for k in parts(d))
