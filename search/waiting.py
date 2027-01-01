@@ -85,7 +85,7 @@ def told(target, reach, tail, turns):
         return calls.get(target) or max((c for t, c in calls.items() if caller(t) == caller(target)), key=lambda c: c["max"], default={"max": 0})
 
     c, loop = max(cost(reach), cost(tail), key=lambda c: c["max"]), reach["loop"]
-    ins, time = sorted((c["max"], c.get("other", c["max"])))
+    ins, time = sorted((c["max"], c.get("other", (c["max"],))[0]))
     return {"steps": turns, "step_s": sum(loop["waited"]) / turns / MICROSECONDS_PER_SECOND, "claim": ins, "estimate": time, "between": sum(loop["pass"]), **({"most_between": max(loop["pass"])} if len(loop["pass"]) > 1 else {})}
 
 

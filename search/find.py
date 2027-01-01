@@ -1605,9 +1605,9 @@ def search(folder, seed, budget, jobs, log, groups=False, save=lambda best: None
         log(f"{wait} of {len(late)} expensive finds wait, {len(slowly)} of them ran again with the wait in small steps, spent {e.spent - spent:.3g} more")
         variants = near.alternatives()
         log(ctl.summary())
-        results = [{"target": target_name(t), **({"a": before} if before else {}), "claim": x.ins, "estimate": min(x.time, measure.estimate(x.ins, m)) if m else x.time, "seeds": x.seeds, "program": x.program, **({"with": x.inner} if x.inner else {}), **({"places": where[t, x.text]} if (t, x.text) in where else {}), **({"measured": m} if m else {}), **({"in_small_steps": slowly[i]} if i in slowly else {})}
+        results = [{"target": target_name(t), **({"a": before} if before else {}), "claim": x.ins, **measure.estimate(x, m), "seeds": x.seeds, "program": x.program, **({"with": x.inner} if x.inner else {}), **({"places": where[t, x.text]} if (t, x.text) in where else {}), **({"measured": m} if m else {}), **({"in_small_steps": slowly[i]} if i in slowly else {})}
                    for i, (t, before, x) in enumerate(rows) for m in [more.get(i)]]
-        as_known = [{"target": target_name(t), "claim": x.ins, "estimate": x.time, "known": e.known.get(target_name(t), 0), "program": x.program} for t, x in known.items()]
+        as_known = [{"target": target_name(t), "claim": x.ins, **measure.estimate(x, None), "known": e.known.get(target_name(t), 0), "program": x.program} for t, x in known.items()]
         return {"component": e.schema.raw["component"], "seed": seed, "budget_ins": int(budget), "spent": int(e.spent), "odd": f.odd, "held_once": f.once, **({"learned": s.source.learned()} if compared else {}), **({"on": on} if (on := e.on) else {}),
                 "variants": [{"target": ("step:" if PART_SEPARATOR in t else "call:") + t, "claim": cost, "program": p} for t, cost, p in variants],
                 **({"unconfirmed": as_known} if as_known else {}),

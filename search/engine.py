@@ -72,11 +72,11 @@ class Find(collections.namedtuple("Find", "cost spent text skip setup inner odd 
 
     @property
     def ins(self):
-        return min(self.cost, self.other or self.cost)
+        return min(self.cost, self.other[0]) if self.other else self.cost
 
     @property
     def time(self):
-        return max(self.cost, self.other or self.cost)
+        return max(self.cost, self.other[0]) if self.other else self.cost
 
     def again(self, c):
         return self._replace(cost=min(self.cost, c["max"]), inner=c.get("with"), seeds=[self.cost, *c["seeds"]], at=c.get("at", self.at), other=c.get("other"))
@@ -300,8 +300,20 @@ def loop_key(schema, tail, a):
     return loop_payer(schema, who, {k: sum(v[len(v) // 2:]) for k, v in a["loop"]["paid"].items()}) + REFUSED * later_refused(a["loop"]), max(a["loop"]["calls"], key=a["loop"]["calls"].get)
 
 
-def estimated_time(ins, kernel_ins, misses):
-    return ins + kernel_ins + MISS_INSTRUCTIONS * misses
+def estimated_time(ins, kernel, misses):
+    return ins + (kernel or 0) + MISS_INSTRUCTIONS * misses
+
+
+def kept_counts(kernel, misses):
+    return {**({} if kernel is None else {"kernel": kernel}), "misses": misses}
+
+
+def priced(d):
+    if "misses" in d:
+        d["estimate"] = estimated_time(instructions(d), d.get("kernel"), d["misses"])
+        if by_time(d["target"]):
+            d["cost"] = d["estimate"]
+    return d
 
 
 @functools.cache
@@ -340,33 +352,34 @@ def same_execution(target):
     return {n, n + PART_SEPARATOR + n} if PART_SEPARATOR not in n else {n}
 
 
-def times(a):
+def counts(a):
     calls, out = a["calls"], {}
     if a.get("odd") or not any("max_l2" in c for c in calls.values()):
         return out
-
-    def alone(c):
-        return estimated_time(c["max"], c.get("max_kins", 0), c.get("max_l2", 0))
-
     for n, c in calls.items():
-        out[n] = alone(c)
+        out[n] = c["max"], c.get("max_kins"), c.get("max_l2", 0)
     for n, l in a.get("whole", {}).items():
         for part, c in l.items():
             step = (a.get("steps") or [])[c["max_step"]:][:1] or [{}]
             if "l2" not in step[0]:
                 continue
-            apart = sum(v * alone(calls[k]) / max(1, calls[k]["max"]) if k in calls else v for k, v in c.get("with", {}).items())
-            out[n + PART_SEPARATOR + part] = max(c["max"], int(min(estimated_time(c["max"], step[0]["kins"], step[0]["l2"]), apart or c["max"])))
+            shares = [(v / max(1, calls[k]["max"]), out[k]) for k, v in c.get("with", {}).items() if k in calls]
+            apart = None if "kins" not in step[0] else round(sum(x * (k or 0) for x, (_, k, _) in shares)), round(sum(x * m for x, (*_, m) in shares))
+            out[n + PART_SEPARATOR + part] = min(((c["max"], *t) for t in ((step[0].get("kins"), step[0]["l2"]), apart)), key=lambda t: estimated_time(*t))
     return out
 
 
+def times(a):
+    return {n: estimated_time(*c) for n, c in counts(a).items()}
+
+
 def with_times(calls, a):
-    found, inside = times(a), a.get("whole", {})
-    out = {n: {**c, "other": found[n]} if n in found else c for n, c in calls.items()}
+    counted, found, inside = counts(a), times(a), a.get("whole", {})
+    out = {n: {**c, "other": (found[n], *counted[n][1:])} if n in found else c for n, c in calls.items()}
     for n, c in calls.items():
         if found.get(n, 0) > LEAST_FIND_COST and n not in inside:
             itself = PART_SEPARATOR in n and n in same_execution(caller(n))
-            out[TIME_PREFIX + (caller(n) if itself else n)] = {**c, "max": found[n], "other": c["max"]}
+            out[TIME_PREFIX + (caller(n) if itself else n)] = {**c, "max": found[n], "other": (c["max"], *counted[n][1:])}
     return out
 
 

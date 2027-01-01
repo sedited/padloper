@@ -17,7 +17,7 @@ import replay
 from engine import (
     CAUSE_COST, CLEARLY_MORE, COST_CLASS_FACTOR, HIGH_LEVEL_SHARE, INSTRUCTIONS_PER_SECOND, LEAST_RATE, LEAST_TIME_LEAD,
     LOOP_ROUNDS, PART_SEPARATOR, STEADY_SHARE, Schema, by_time, in_turns, instructions, loop_key, loop_left, loop_rare,
-    loop_rates, loop_settled, loop_span, made_by,
+    loop_rates, loop_settled, loop_span, made_by, priced,
 )
 from project import place
 from steps import clock_int_args, count, later, names, nodes, text, wrapped_leaves
@@ -272,7 +272,7 @@ class Memory:
         return [{**d} for d in lines]
 
     def read(self):
-        return [json.loads(line) for line in self.path.read_text().splitlines()] if self.path.exists() else []
+        return [priced(json.loads(line)) for line in self.path.read_text().splitlines()] if self.path.exists() else []
 
     def of(self, what):
         return [d for d in self.lines() if d["what"] == what]
@@ -422,7 +422,7 @@ def lines_of_result(d, source):
     for r in d.get("results", ()):
         if r.get("claim"):
             out.append({"what": "find", "target": r["target"], "a": r.get("a", "").split(" ")[0], "operator": r.get("operator", False), "cost": r["estimate" if by_time(r["target"]) else "claim"], "program": {"steps": r["program"]["steps"]}, "from": source, **({"instructions": r["claim"]} if by_time(r["target"]) else {}),
-                        **{k: r[k] for k in ("cut", "price", "alone", "sent", "estimate", "places") if r.get(k) is not None}})
+                        **{k: r[k] for k in ("cut", "price", "alone", "sent", "estimate", "kernel", "misses", "places") if r.get(k) is not None}})
     for r in d.get("later", ()):
         out.append({"what": "later", "target": r["target"], "a": r["a"].split(" ")[0], "operator": r["operator"], "cost": r["cost"], "price": r["price"], "cut": r["cut"], "program": {"steps": r["program"]["steps"]}, "from": source})
     for r in d.get("woken", ()):

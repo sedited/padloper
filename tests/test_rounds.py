@@ -9,7 +9,9 @@ from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "search"))
+import engine
 import find as finder
+import measure
 import rounds
 import take
 
@@ -95,6 +97,26 @@ class MemoryTest(unittest.TestCase):
         row = {"target": "step:Add+Work", "a": "Wait s=9 once", "operator": False, "program": {"steps": [1, 2, 3], "digest": "none"}, "cut": [1, 2], "price": 5}
         lines = take.lines_of_result({"results": [{**row, "claim": 7}, {**row, "claim": 0}], "later": [{**row, "cost": 9}]}, "here")
         self.assertEqual([(d["what"], d["cost"], d["a"], d["cut"]) for d in lines], [("find", 7, "Wait", [1, 2]), ("later", 9, "Wait", [1, 2])])
+
+
+    def test_another_price_changes_what_is_saved_and_is_no_gain(self):
+        slow = lambda: {"results": [{"target": "time:Small", "claim": 10**8, "program": {"steps": []}, "estimate": engine.estimated_time(10**8, 10**7, 10**6), "kernel": 10**7, "misses": 10**6}]}
+        with mock.patch.object(engine, "MISS_INSTRUCTIONS", 400):
+            self.assertEqual([now for *_, now, _ in self.m.add(take.lines_of_result(slow(), "x"))], [510_000_000])
+        with mock.patch.object(engine, "MISS_INSTRUCTIONS", 800):
+            self.assertEqual([(d["cost"], d["estimate"]) for d in self.m.of("find")], [(910_000_000, 910_000_000)])
+            self.assertEqual(self.m.add(take.lines_of_result(slow(), "y")), [])
+        self.assertEqual(engine.priced({"target": "call:Small", "cost": 5, "estimate": 7})["estimate"], 7)
+
+    def test_a_find_keeps_the_counters_of_its_lower_estimate(self):
+        seen = lambda kernel, misses: finder.Find(1000, 1, {"steps": []}, other=(engine.estimated_time(1000, kernel, misses), kernel, misses))
+        with mock.patch.object(engine, "MISS_INSTRUCTIONS", 100):
+            m = {"kernel_ins": 500, "misses": 20}
+            self.assertEqual(measure.estimate(seen(None, 30), m), {"estimate": 3500, "kernel": 500, "misses": 20})
+            self.assertEqual(measure.estimate(seen(None, 10), m), {"estimate": 2500, "kernel": 500, "misses": 10})
+            self.assertEqual(measure.estimate(seen(400, 10), m), {"estimate": 2400, "kernel": 400, "misses": 10})
+            self.assertEqual(measure.estimate(seen(None, 10), None), {"estimate": 2000, "misses": 10})
+            self.assertEqual(measure.estimate(finder.Find(1000, 1, {"steps": []}), None), {"estimate": 1000})
 
 
 class ChoiceTest(unittest.TestCase):
@@ -199,6 +221,18 @@ class SettingTest(unittest.TestCase):
             self.assertEqual({(x["target"], x["cost"]) for x in c.memory.of("later")}, {("call:Add", 5e9), ("step:Add+Look", 4e9)})
             self.assertEqual([x["target"] for x in c.memory.of("find")], ["call:Look"])
             self.assertEqual(len(c.candidate("waiting", 0)), 2)
+
+    def test_a_find_that_runs_again_gets_its_counters_anew(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(engine, "MISS_INSTRUCTIONS", 400):
+            (Path(d) / "schema.json").write_text(json.dumps({"sent": {"name": "bytes", "speed": 1}, "prices": [], "triggers": {"person": 0}, "component": "c", "meters": [], "calls": [{"name": "Add", "trigger": ["person"], "args": []}]}))
+            c = rounds.Component("c", Path(d), SimpleNamespace(memory=Path(d) / "m", seed=1, jobs=2))
+            c.memory.add([{**find(2e8), "misses": 10**6}, {**find(6e8, "time:Add"), "instructions": 2 * 10**8, "misses": 10**6}, {**find(4e8, "step:Add"), "misses": 1}])
+            call = {"max": 10**8, "max_step": 0, "max_at": 0, "max_kins": 7, "max_l2": 2 * 10**6}
+            found = {"ok": True, "calls": {"Add": call, "Sort": {**call, "max_l2": 0}}, "steps": [{"kins": 9, "l2": 3 * 10**6}], "whole": {"Add": {"Sort": {"max": 2 * 10**8, "max_step": 0, "max_at": 0, "with": {"Add": 10**8, "Sort": 10**8}}}}}
+            with mock.patch.object(rounds.replay, "run", lambda *_: found):
+                c.waiting(c.memory.of("find"), None)
+            got = {x["target"]: (x["cost"], engine.instructions(x), x["estimate"], x["kernel"], x["misses"]) for x in c.memory.of("find")}
+            self.assertEqual(got, {"call:Add": (10**8, 10**8, 900_000_007, 7, 2 * 10**6), "time:Add": (900_000_007, 10**8, 900_000_007, 7, 2 * 10**6), "step:Add": (2 * 10**8, 2 * 10**8, 1_000_000_014, 14, 2 * 10**6)})
 
     def test_an_open_loop_keeps_its_line_in_both_lists(self):
         loop = {"what": "open", "who": "person", "call": "Add", "program": {"steps": [{"c": "Add", "a": {}, "n": 1}], "loop": {"from": 0, "to": 0, "rounds": 30}}}

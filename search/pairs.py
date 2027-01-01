@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 
 import shapes
-from engine import COST_FIELDS, COST_GUESS_MARGIN, COST_MARGIN, LARGEST_BATCH_DIVISOR, PART_SEPARATOR, SHORT_RUN_CAP, TRY_SLACK, UNLIMITED_BUDGET, Engine, caller, causes, in_turns, is_plain_list, long_lists, named, refused
+from engine import COST_FIELDS, COST_GUESS_MARGIN, COST_MARGIN, LARGEST_BATCH_DIVISOR, PART_SEPARATOR, SHORT_RUN_CAP, TRY_SLACK, UNLIMITED_BUDGET, Engine, caller, causes, counts, estimated_time, in_turns, is_plain_list, kept_counts, long_lists, named, refused
 from steps import arg_variants, count, finished, is_object, maker_shapes, settings, text, wait_steps
 
 PAIR_FIELDS = [*COST_FIELDS, "sent", "ret"]
@@ -622,6 +622,7 @@ class PairsBehindState:
             got = [b for l in self.e.map(ask, [rows[i:i + PAIRS_PER_ASK] for i in range(0, len(rows), PAIRS_PER_ASK)]) for b in l]
             for r, b in zip(rows, got):
                 r.setdefault("seeds", [r["cost"]]).append(cost_by_part(b, caller(r["target"])).get(r["target"], 0))
+                r["counts"] = counts(b).get(r["target"]) if b else None
         self.paid("confirming")
         for r in all_rows:
             r["claim"] = min(r["seeds"]) if "seeds" in r else None
@@ -688,7 +689,7 @@ def main():
                 row = {"target": "step:" + r["target"].removesuffix(PART_SEPARATOR) if PART_SEPARATOR in r["target"] else "call:" + r["target"], "program": {"steps": [*steps, *r["steps"]], "digest": "none"}, "cut": [len(steps), len(steps) + r["before"]], "state": n, **({"settings": own} if own else {}), **({"on": on} if on else {}),
                        **{k: r[k] for k in ("alone", "alone_was", "best", "rise", "sent", "price", "a", "b", "operator")}}
                 if r["claim"]:
-                    results.append({**row, "claim": r["claim"], "seeds": r["seeds"]})
+                    results.append({**row, "claim": r["claim"], "seeds": r["seeds"], **({"estimate": estimated_time(r["claim"], *r["counts"][1:]), **kept_counts(*r["counts"][1:])} if r.get("counts") else {})})
                 elif r["claim"] is None:
                     later.append({**row, "cost": r["cost"]})
             states.append({"state": n, "steps": steps, "spent": p.spent, **({"rises": [{k: r[k] for k in ("target", "cost", "alone", "alone_was", "best", "rise", "sent", "a", "b", "operator", "steps")} for r in p.rows]} if a.rises else {})})

@@ -6,7 +6,7 @@ import os
 import statistics
 from pathlib import Path
 
-from engine import PART_SEPARATOR, caller, estimated_time, untimed
+from engine import PART_SEPARATOR, caller, estimated_time, kept_counts, untimed
 
 MEASURED_RUNS, CPUS_PER_RUN = 5, 8
 MEASURE_SHARE, LEAST_MEASURE_BUDGET = 0.15, 1e11
@@ -20,8 +20,13 @@ def running():
     return int(Path("/proc/loadavg").read_text().split()[3].split("/")[0])
 
 
-def estimate(ins, m):
-    return estimated_time(ins, m["kernel_ins"], m["misses"])
+def estimate(find, m):
+    ways = [(m["kernel_ins"] if kernel is None and m else kernel, misses) for kernel, misses in ([find.other[1:]] if find.other else [])]
+    ways += [(m["kernel_ins"], m["misses"])] if m else []
+    if not ways:
+        return {"estimate": find.time}
+    low = min(ways, key=lambda w: estimated_time(find.ins, *w))
+    return {"estimate": estimated_time(find.ins, *low), **kept_counts(*low)}
 
 
 def parts(a, target, program=None, sent="sent"):

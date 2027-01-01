@@ -20,7 +20,7 @@ import places
 import replay
 import take
 import transfer
-from engine import CAUSE_COST, CLEARLY_MORE, COST_FIELDS, DEFAULT_BUDGET, ENDED_BY_THE_KERNEL, LARGE_STATE_CALLS, LOST_TO_MEMORY, PART_SEPARATOR, Schema, by_time, caller, instructions, made_by, memory_left, named, same_execution, taken_by_the_kernel, target_name, times, warn_of_other_processor
+from engine import CAUSE_COST, CLEARLY_MORE, COST_FIELDS, DEFAULT_BUDGET, ENDED_BY_THE_KERNEL, LARGE_STATE_CALLS, LOST_TO_MEMORY, PART_SEPARATOR, Schema, by_time, caller, counts, estimated_time, instructions, kept_counts, made_by, memory_left, named, same_execution, taken_by_the_kernel, target_name, times, warn_of_other_processor
 from steps import count, finished, names, settings
 
 HERE = Path(__file__).resolve().parent
@@ -228,19 +228,20 @@ class Component:
 
         def one(d):
             if time.time() > end:
-                return d, None
+                return d, None, None
             a = replay.run(self.folder / "worker", {"steps": d["program"]["steps"], "digest": "none", "seed": 1})
-            return d, None if a.get("err") in (ENDED_BY_THE_KERNEL, "worker exit -9") else cost_of_target(a, d["target"])
+            cost = None if a.get("err") in (ENDED_BY_THE_KERNEL, "worker exit -9") else cost_of_target(a, d["target"])
+            return d, cost, counts_of_target(a, d["target"]) if cost else {}
         with ThreadPoolExecutor(max(1, self.jobs // 2)) as pool:
-            for d, cost in pool.map(one, some):
+            for d, cost, counted in pool.map(one, some):
                 if cost is not None and d["what"] == "find":
-                    again[d["n"]] = cost
+                    again[d["n"]] = {"cost": cost, **counted}
                 elif cost is not None:
                     gone.append(d["n"])
                     if cost:
-                        new.append({**{k: v for k, v in d.items() if k != "n"}, "what": "find", "cost": min(cost, d["cost"])})
-        self.memory.drop([*gone, *(n for n, cost in again.items() if not cost)])
-        self.memory.change(lambda lines: [(d.update(cost=again[d["n"]]), d.pop("old", None)) for d in lines if d.get("n") in again])
+                        new.append({**{k: v for k, v in d.items() if k != "n"}, "what": "find", **counted, "cost": min(cost, d["cost"])})
+        self.memory.drop([*gone, *(n for n, cost in again.items() if not cost["cost"])])
+        self.memory.change(lambda lines: [(d.update(again[d["n"]]), d.pop("old", None)) for d in lines if d.get("n") in again])
         return new
 
     def causes(self, gains, known):
@@ -362,6 +363,15 @@ def cost_of_target(a, target):
     if kind == "call" or not parts:
         return a["calls"].get(name, {}).get("max", 0)
     return max((c["max"] for part, c in parts.items() if name in (caller(name), caller(name) + PART_SEPARATOR + part)), default=0)
+
+
+def counts_of_target(a, target):
+    kind, name = target.split(":", 1)
+    some = [c for n, c in counts(a).items() if n in same_execution(name) or kind == "step" and caller(n) == name]
+    if not some:
+        return {}
+    ins, *counted = max(some, key=lambda c: estimated_time(*c) if by_time(target) else c[0])
+    return {**({"instructions": ins} if by_time(target) else {}), **kept_counts(*counted)}
 
 
 def history(path):
