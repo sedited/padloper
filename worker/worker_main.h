@@ -621,7 +621,7 @@ extern "C" { extern bool padloper_compared_on; extern uint64_t padloper_compared
 struct Val { i64 b{0}, r{0}, m{0}, s{0}, n{0}, e{0}; std::vector<i64> k, plain; bool is_plain{false}; };
 struct Step { int call{-1}; i64 n{1}; bool rounds{false}; std::vector<Val> args; std::vector<Step> body; }; // rounds: each repeat is a round of its own
 using Pairs = std::vector<std::pair<uint32_t, u64>>;
-struct Program { std::vector<Step> steps; int from{-1}, to{-1}; i64 rounds{0}, pass{-1}, odd{-1}; std::vector<i64> looks; std::string digest{"end"}, cov{"none"}; i64 edge{-1}; bool all{true}; std::set<std::string, std::less<>> only; bool trace{false}, make{false}; u64 max_ins{0}; std::vector<Program> tries;
+struct Program { std::vector<Step> steps; int from{-1}, to{-1}; i64 rounds{0}, pass{-1}, odd{-1}; std::vector<i64> looks; std::string digest{"end"}, cov{"none"}; i64 edge{-1}; bool all{true}; std::set<std::string, std::less<>> only; bool trace{false}, make{false}; uint32_t max_heap{0}; /* in pages: no program gets larger by it, so nothing else on the heap moves */ u64 max_ins{0}; std::vector<Program> tries;
 #ifdef PADLOPER_CMP
     bool compared{false};
 #endif
@@ -715,6 +715,7 @@ inline Program parse_program(const Json& u, const Schema& sc)
 #endif
     if (u.has("odd")) p.odd = u["odd"].number("odd");
     if (u.has("max_ins")) p.max_ins = u["max_ins"].number("max_ins");
+    if (u.has("max_heap")) p.max_heap = uint32_t(std::clamp<i64>((u["max_heap"].number("max_heap") + Large::PAGE - 1) / i64(Large::PAGE), 1, UINT32_MAX));
 #ifdef PADLOPER_FULL
     if (u.has("inside")) p.inside = u["inside"].yes();
     for (size_t i = 0; u.has("places") && i < u["places"].size(); ++i) { // [step, execution, every so many instructions, a call or ""]
@@ -781,7 +782,7 @@ struct Memory {
 struct Runner {
     const Schema& sc; const Program& p; Component& c; Meter& m; Memory& mem;
     std::vector<CallStat> cs; std::vector<StepStat> ss;
-    std::vector<i64> idx; i64 round{0}; int top{0}, current{-1}; bool stopped{false}, full{false}; i64 cut{-1}, heap{0}, looked{0}; u64 looks{0}; // which call of step `top` was not run to its end
+    std::vector<i64> idx; i64 round{0}; int top{0}, current{-1}; bool stopped{false}, full{false}, over_heap{false}; i64 cut{-1}, heap{0}, looked{0}, at_start{g_live}; u64 looks{0}; // which call of step `top` was not run to its end
     u64 start{0}; Values vals; uint32_t length{0}; bool odd{false}; u64 refused{0}, passed{0}; i64 gone{0}; // the pass's instructions and time in this round
    
     Runner(const Schema& s, const Program& pr, Component& co, Meter& me, Memory& mm) : sc(s), p(pr), c(co), m(me), mem(mm), cs(s.calls.size()), ss(pr.steps.size()) { if (cs.size() > CALLS) abort(); g_record.clear(ss.size()); }
@@ -883,7 +884,8 @@ struct Runner {
             if (s.call >= 0) one(s); else for (const Step& b : s.body) { rec(b); if (stopped) break; }
             if (s.rounds && !stopped && p.rounds && top >= p.from && top <= p.to) pass();
             if ((p.max_ins && m.now - start > p.max_ins) || (p.odd >= 0 && c.odd > p.odd)) stopped = true;
-            heap = std::max(heap, g_live); if (!stopped && too_large()) stopped = full = true;
+            heap = std::max(heap, g_live); if (!stopped && p.max_heap && g_live - at_start > i64(p.max_heap) * i64(Large::PAGE)) stopped = over_heap = true;
+            if (!stopped && too_large()) stopped = full = true;
         }
         idx.pop_back();
     }
@@ -1080,7 +1082,7 @@ struct Runner {
         }
         o += "\"rounds\":["; for (const Cost& k : rounds) { o += '{'; field(o, "ins", k.ins); most(o, "", k); close(o); o += ','; } if (o.back() == ',') o.pop_back(); o += "],";
 #endif
-        if (stopped) o += "\"stopped\":true,"; if (full) o += "\"full\":true,"; put(o, "heap", u64(heap));
+        if (stopped) o += "\"stopped\":true,"; if (full) o += "\"full\":true,"; if (over_heap) o += "\"heap_limit\":true,"; put(o, "heap", u64(heap));
         if (cut >= 0 && want("cut")) o += "\"cut\":[" + std::to_string(top) + ',' + std::to_string(cut) + "],";
         return o;
     }

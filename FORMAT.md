@@ -66,6 +66,7 @@ What triggers and prices mean is in [ADAPTERS.md](ADAPTERS.md).
  "seed":N,                                optional: a new component whose random numbers start from N; 0: the usual ones, only the addresses differ
  "max_ins":N,                             optional: stop after N instructions. The call that runs goes on to its end; what the worker does beside the
                                           measured calls ends after at most N more
+ "max_heap":N,                            optional: stop when the heap of the process is N bytes larger than when this program, or this try, began
  "tries":[PROGRAM,...]}                   optional: each runs in a copy of its own of the state that the steps reached. Only "max_ins" may follow
 STEP = {"c":"Add","a":{"item":VAL,...},"n":100}               a call, repeated "n" times (1 if it is left out)
      | {"n":50,"s":[STEP,...]}                                steps that are repeated together, at most 16 levels deep
@@ -114,7 +115,7 @@ What state it left:
 - `odd`: how many calls would not have been made in the state they met, whatever comes from outside. They run all the same. From the first one on, `calls` and `whole` also have `fair`, `fair_step` and `fair_at`, the most expensive before it.
 
 How it ended:
-- `stopped`: at `max_ins`, at `odd`, or, with `full`, because hardly any memory was left. `cut` is the call that was ended in the middle; its cost is at least what the answer says.
+- `stopped`: at `max_ins`, at `odd`, or, with `full`, because hardly any memory was left. With `heap_limit` it stopped at `max_heap`; that is looked at between two calls, so one call can go beyond it. `cut` is the call that was ended in the middle; its cost is at least what the answer says.
 - `setup`: with `tries`, what it cost to reach their state. A program whose text up to `"tries"` is that of a state that is still there may start from it; `spent` then has only the tries.
 - `heap`: the most heap of the process.
 - `{"id":7,"ok":false,"err":"...","spent":..}`: the program could not be run. A crash of the component is `"err":"signal N"`.
