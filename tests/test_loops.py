@@ -1488,6 +1488,19 @@ class LoopsTest(unittest.TestCase):
         self.assertTrue(apart)
         self.assertEqual({(r["setup_settings"], r["per_byte"]) for r in apart if r["call"] == "Ask"}, {(4, 4030)})
 
+    def test_such_a_call_goes_if_only_the_share_of_each_call_changes(self):
+        class Turned(Desk):
+            def call(self, held, name, a):
+                cost, tuned = super().call(held, name, a), ("Tune", 0) in held
+                return ({"Sort": 4000 + 2000 * tuned, "Chat": 6000 - 2000 * tuned}[name], 10) if name in ("Sort", "Chat") else cost
+        one = lambda c, **a: {"c": c, "a": a, "n": 1}
+        search = loops.Loops(Turned(), 4e6, 99, timed=False)
+        search.judge((0, 0), [one("Tune", v=100)], [[one("Sort"), one("Chat")]])
+        x = search.ranked()["person", "Sort", 0, engine.OUTSIDE][0]
+        search.keep(x)
+        self.assertEqual({(k[1], k[2]): y.before for k, y in search.done.items()}, {("Chat", 0): [], ("Chat", 1): []})
+        self.assertEqual(search.unconfirmed(), [])
+
     def test_a_start_keeps_such_a_call_if_it_matters_by_more_than_a_tenth(self):
         class Tuned(Desk):
             def call(self, held, name, a):

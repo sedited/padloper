@@ -1244,7 +1244,7 @@ class Loops:
         good = []
         if x.rows is None and reached(x.key) and x.value >= self.best(x.key)[x.key[2]]:
             y, cut = self.cut_off(self.plainly, x)
-            y = y if y and y.key[:2] == x.key[:2] else None
+            y = y if y and y.key[0] == x.key[0] else None
             x.plain = y.values if y else x.plain
             if y and any(CLEARLY_MORE * v >= w for v, w in zip(y.values, x.values)):
                 self.tell("add", y, None)
