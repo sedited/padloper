@@ -244,6 +244,14 @@ class SettingTest(unittest.TestCase):
             c.add([f("call:Add", 2e8, ("Add", 1))])
             self.assertEqual(sorted((x["cost"], x["operator"]) for x in c.memory.of("find") if x["target"] == "call:Add"), [(2e8, False), (5e8, True)])
 
+    def test_the_memory_of_another_component_gets_its_marks_too(self):
+        with tempfile.TemporaryDirectory() as d:
+            c, _ = self.operated(d)
+            line = {"what": "state", "n": 1, "meters": {"m": 50}, "spent": 9, "program": {"steps": [{"c": "Open", "a": {}}, {"c": "Fill", "a": {}, "n": 200}]}}
+            c.memory.path.write_text(json.dumps(line) + "\n")
+            lines, ((state,),) = rounds.remembered(c.memory.path, 0, c.schema)
+            self.assertEqual((lines[0]["operator"], state["operator"]), (True, True))
+
     def test_the_mark_of_a_find_is_taken_over_and_not_guessed(self):
         with tempfile.TemporaryDirectory() as d:
             c, f = self.operated(d)

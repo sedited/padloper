@@ -157,7 +157,7 @@ class Component:
             name, folder = path.stem, self.folder.parent / path.stem
             if name == self.name or not (folder / "schema.json").exists():
                 continue
-            (lines, groups), old = remembered(path, path.stat().st_mtime_ns), {*done.get(name, ())}
+            (lines, groups), old = remembered(path, path.stat().st_mtime_ns, schema_in(folder)), {*done.get(name, ())}
             if name in makers:
                 values[name] = [d for d in lines if d["what"] in ("find", "loop", "open", "woken")]
                 given[name] = [d for d in values[name] if d["n"] not in old]
@@ -342,8 +342,8 @@ def schema_at(path, _):
 
 
 @functools.lru_cache(MEMORIES_READ)
-def remembered(path, _):
-    lines = take.Memory(path.parent, path.stem).lines()
+def remembered(path, _, schema):
+    lines = take.Memory(path.parent, path.stem, schema).lines()
     return lines, [[*([state] if state else []), *finds] for state, finds in take.remembered_groups(lines)]
 
 
