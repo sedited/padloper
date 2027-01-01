@@ -1391,9 +1391,8 @@ class Loops:
         if not self.out or time.time() < self.sums["written"] + pause:
             return
         self.sums["written"] = time.time()
-        ranked = self.ranked()
-        told = self.told({k: l[0].value for k, l in ranked.items()})
-        rough = [{**self.rough(k, l[0]), "unconfirmed": True} for k, l in ranked.items() if k not in self.done and k in told] + self.open
+        told = self.told(self.standing())
+        rough = [{**self.rough(k, l[0]), "unconfirmed": True} for k, l in self.ranked().items() if k not in self.done and (k in told or not reached(k))] + self.open
         part = Path(f"{self.out}.{os.getpid()}.part")
         part.write_text(json.dumps([{**row, "component": self.s.raw["component"], "seed": self.seed, **({"on": self.on} if self.on else {})} for row in self.results() + rough]))
         part.replace(self.out)
@@ -1407,16 +1406,19 @@ class Loops:
             best[key[:3]] = max(best[key[:3]], value * (not reached(key)))
         return {key for key, value in found.items() if not reached(key) or value > CLEARLY_MORE * best[key[:3]]}
 
+    def waiting_ones(self):
+        return {k: x for k, l in self.ranked().items() for x in [next((x for x in l if x.id not in self.failed), None)] if x}
+
+    def standing(self):
+        found = {k: x.value for k, x in self.waiting_ones().items()}
+        return {**found, **{k: max(x.rows[k[2]][self.rates[k[2]]], found.get(k, 0)) for k, x in self.done.items()}}
+
     def unconfirmed(self):
         self.journal.read()
-        out, ranked = [], self.ranked()
-        told = self.told({**{k: l[0].value for k, l in ranked.items()}, **{k: max(x.rows[k[2]][self.rates[k[2]]], ranked[k][0].value if k in ranked else 0) for k, x in self.done.items()}})
-        for k, l in ranked.items():
-            if k not in told:
-                continue
+        out, told = [], self.told(self.standing())
+        for k, x in self.waiting_ones().items():
             have = self.done[k].rows[k[2]][self.rates[k[2]]] if k in self.done else 0
-            x = next((x for x in l if x.id not in self.failed), None)
-            if x and x.values[0] >= LEAST_RATE and x.value > CLEARLY_MORE * have:
+            if k in told and x.values[0] >= LEAST_RATE and x.value > CLEARLY_MORE * have:
                 out.append({**self.rough(k, x), "unconfirmed": True})
         return out
 

@@ -1588,6 +1588,15 @@ class LoopsTest(unittest.TestCase):
             x = loops.Loop([one("Open", v=3)] * bool(front), [one(call)], ("person", call, 0, (origin, 0), *front), (value, value), {"setup": 0, "paid": [0] * 5, "loop": {"ins": [1]}})
             search.pool[x.key] = [x]
         self.assertEqual([(r["call"], r["per_byte"]) for r in search.unconfirmed()], [("Sort", 120), ("Ask", 100), ("Sort", 100)])
+        ordinary, behind = (next(l[0] for k, l in search.pool.items() if k[1] == "Ask" and (engine.OUTSIDE in k) == apart) for apart in (False, True))
+        ordinary.values, behind.values = (500, 500), (400, 400)
+        with tempfile.TemporaryDirectory() as folder:
+            search.out = Path(folder) / "out"
+            for failed, want in ((set(), [500]), ({ordinary.id}, [400])):
+                search.failed, search.sums["written"] = failed, 0
+                self.assertEqual([r["per_byte"] for r in search.unconfirmed() if r["call"] == "Ask"], want)
+                search.write()
+                self.assertEqual([r["per_byte"] for r in json.loads(search.out.read_text()) if r["call"] == "Ask" and "settings" in r], [v for v in want if v == 400])
 
     def test_a_loop_that_starts_again_is_looked_at_anew(self):
         one = lambda c, **a: {"c": c, "a": a, "n": 1}
