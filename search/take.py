@@ -381,6 +381,8 @@ class Memory:
                 if old is not None and not self.better(d, old):
                     if old.get("old") and d["what"] == "find" and not d.get("old"):
                         old.pop("old")
+                    if steady(d) and d["program"] == old["program"]:
+                        old.update({k: v for k, v in d.items() if k not in old and type(v) in (int, float)})
                     continue
                 number += 1
                 line = {**d, "n": number}

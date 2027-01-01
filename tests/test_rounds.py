@@ -273,6 +273,20 @@ class SettingTest(unittest.TestCase):
             got = {x["target"]: (x["cost"], engine.instructions(x), x["estimate"], x["kernel"], x["misses"]) for x in c.memory.of("find")}
             self.assertEqual(got, {"call:Add": (10**8, 10**8, 900_000_007, 7, 2 * 10**6), "time:Add": (900_000_007, 10**8, 900_000_007, 7, 2 * 10**6), "step:Add": (2 * 10**8, 2 * 10**8, 1_000_000_014, 14, 2 * 10**6)})
 
+    def test_a_known_loop_gets_what_its_line_lacks_when_the_same_program_is_found_again(self):
+        loop = lambda n, cost, **more: {"what": "loop", "list": "per_byte", "who": "person", "call": "Add", "cost": cost, "per_byte": cost, "ins": 1000, "program": {"steps": [{"c": "Add", "a": {}, "n": n}], "loop": {"from": 0, "to": 0, "rounds": 30}}, **more}
+        counted = {"kins": 50, "l2": 7, "sent": 10, "idle_s": 0, "apart_s": 0, "saved": True}
+        with tempfile.TemporaryDirectory() as d:
+            m = take.Memory(Path(d), "c")
+            m.add([loop(1, 100)])
+            self.assertEqual(m.add([loop(2, 90, **counted)]), [])
+            self.assertNotIn("l2", m.lines()[0])
+            self.assertEqual(m.add([loop(1, 99, **counted)]), [])
+            line, = m.lines()
+            self.assertEqual((line["cost"], line["kins"], line["l2"], line["time_per_byte"], "saved" in line), (100, 50, 7, engine.estimated_time(1000, 50, 7) / 10, False))
+            m.add([loop(1, 99, **{**counted, "l2": 9})])
+            self.assertEqual(m.lines()[0]["l2"], 7)
+
     def test_an_open_loop_keeps_its_line_in_both_lists(self):
         loop = {"what": "open", "who": "person", "call": "Add", "program": {"steps": [{"c": "Add", "a": {}, "n": 1}], "loop": {"from": 0, "to": 0, "rounds": 30}}}
         with tempfile.TemporaryDirectory() as d:
