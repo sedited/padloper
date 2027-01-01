@@ -307,7 +307,7 @@ def alike(a, b):
 
 
 class Loop:
-    plain = 0, 0
+    plain, checked = (0, 0), False
 
     def __init__(self, before, tail, key, values, answer):
         self.key, self.values, self.rows, self.lives, self.id, self.later = key, values, None, set(), os.urandom(8), False
@@ -488,7 +488,7 @@ class Loops:
             if not self.rated(before, tail, origin, [a], parent):
                 continue
             runs = [self.run(before, [tail], scaled(LOOP_ROUNDS, tail), cap=STEADY_RUN_CAP_FACTOR * cap, life=pace)[0] for pace in PASS_S]
-            found = self.rated(before, tail, origin, runs, parent)
+            found = self.sifted(self.rated(before, tail, origin, runs, parent))
             self.sums.add("steady", bool(found))
             for x in found:
                 old = parent and parent.key[2] == x.key[2] and (x.smaller(parent) or x.value > parent.value)
@@ -717,8 +717,8 @@ class Loops:
 
     def wind(self, origin, x, life):
         for y in self.endless(x, life, PASS_S[x.key[2]]) if self.leads(x) else ():
-            for rate in range(len(self.rates)):
-                self.tell("add", y.on(rate), None)
+            for z in self.sifted([y.on(rate) for rate in range(len(self.rates))]):
+                self.tell("add", z, None)
 
     def nest(self, r, before, tail):
         i = r.randrange(len(before) + 1)
@@ -1072,8 +1072,7 @@ class Loops:
                 if not z and self.budget.exhausted():
                     z = y
                 if z and z.key == y.key and z.value >= SAME_RATE_SHARE * y.value:
-                    for rate in range(len(self.rates)):
-                        same = z.on(rate)
+                    for same in self.sifted([z.on(rate) for rate in range(len(self.rates))]):
                         same.top, same.later = same.value, y.each > self.most
                         self.tell("add", same, None)
                     break
@@ -1227,6 +1226,27 @@ class Loops:
         have = [self.done.get(self.listed(key, i)) for i in range(len(self.rates))]
         return [EQUAL_RATE_SHARE * worth(h.rows[i], name) if h else 0 for i, (name, h) in enumerate(zip(self.rates, have))]
 
+    def check(self, x):
+        y, cut = self.cut_off(self.plainly, x)
+        y = y if y and y.key[0] == x.key[0] else None
+        x.plain, x.checked = y.values if y else (0, 0), not cut
+        return y, cut
+
+    def needed(self, x):
+        return CLEARLY_MORE * x.plain[x.key[2]] < x.value
+
+    def sifted(self, found):
+        if not found or not reached(found[0].key):
+            return found
+        y, cut = self.check(found[0])
+        for x in found:
+            x.plain, x.checked = found[0].plain, found[0].checked
+        known = lambda y: max((h.value for k, l in self.pool.items() if k[:3] == y.key[:3] and not reached(k) for h in l), default=0)
+        plain = [] if cut or not y else [y.on(x.key[2]) for x in found if not self.needed(x)]
+        for z in plain:
+            z.top = z.value
+        return [*(x for x in found if not cut and self.needed(x)), *(y for y in plain if y.value > known(y) / EQUAL_RATE_SHARE)]
+
     def plainly(self, x):
         before = self.inside(x.before)
         runs = [self.run(before, [x.tail], x.many(LOOP_ROUNDS), cap=STEADY_RUN_CAP_FACTOR * self.room(x), life=pace)[0] for pace in PASS_S]
@@ -1242,17 +1262,14 @@ class Loops:
     def tested(self, x):
         self.journal.read()
         good = []
-        if x.rows is None and reached(x.key) and x.value >= self.best(x.key)[x.key[2]]:
-            y, cut = self.cut_off(self.plainly, x)
-            y = y if y and y.key[0] == x.key[0] else None
-            x.plain = y.values if y else x.plain
+        if x.rows is None and reached(x.key) and not x.checked and x.value >= self.best(x.key)[x.key[2]]:
+            y, cut = self.check(x)
             if y and any(CLEARLY_MORE * v >= w for v, w in zip(y.values, x.values)):
                 self.tell("add", y, None)
                 good = self.tested(y)[0]
-            for h in {h.id: h for h in (x, *itertools.chain(*self.pool.values())) if h.length == x.length and h.steps == x.steps}.values():
-                if CLEARLY_MORE * x.plain[h.key[2]] >= h.value:
-                    self.tell("fail", h.id)
-            if cut or x.id in self.failed:
+            if not cut and not self.needed(x):
+                self.tell("fail", x.id)
+            if cut or not self.needed(x):
                 return good, set()
         if x.rows is None and x.value >= self.best(x.key)[x.key[2]]:
             x.rows, cut = self.cut_off(self.proved, x, self.best(x.key))
@@ -1301,6 +1318,7 @@ class Loops:
         while better:
             sizes, some = self.sizes(self.done[key].on(key[2]))
             self.tell("note", key, {"sizes": sizes})
+            some = [z for y in some for z in self.sifted([y])]
             for y in some:
                 self.tell("add", y, None)
             better = not self.late(POLISH_END) and any(key[2] in self.keep(y) for y in some)
@@ -1435,11 +1453,11 @@ class Loops:
     def confirmed(self, steps, at):
         before, tail = flat(steps[:at]), flat(steps[at:])
         runs, cut = self.cut_off(lambda: [self.run(before, [tail], cap=KNOWN_LOOP_CAP_FACTOR * self.cap, life=pace)[0] for pace in PASS_S])
-        found, good = self.rated(before, tail, (self.first, 0), runs), []
+        (found, late), good = self.cut_off(self.sifted, self.rated(before, tail, (self.first, 0), runs)), []
         for x in found:
             self.tell("add", x, None)
             good += self.keep(x)
-        if good or not cut:
+        if good or not cut and not late:
             self.tell("judged", json.dumps(steps))
         return bool(good)
 

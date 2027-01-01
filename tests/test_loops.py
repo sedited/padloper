@@ -583,6 +583,7 @@ class LoopsTest(unittest.TestCase):
         self.assertEqual(search.sizes(x)[0], [{"size": 8, "half": 2.0, "double": 0.01}])
 
     def grown(self, formula, n, most):
+        formula.schema = Schema(LOOKED_AT)
         search, x = fresh(formula, n)
         x = search.like(x, x.before, x.tail, search.run(x.before, [x.tail])[0])
         search.most = most
@@ -1496,8 +1497,8 @@ class LoopsTest(unittest.TestCase):
         one = lambda c, **a: {"c": c, "a": a, "n": 1}
         search = loops.Loops(Turned(), 4e6, 99, timed=False)
         search.judge((0, 0), [one("Tune", v=100)], [[one("Sort"), one("Chat")]])
-        x = search.ranked()["person", "Sort", 0, engine.OUTSIDE][0]
-        search.keep(x)
+        self.assertFalse([k for k in search.pool if engine.OUTSIDE in k])
+        search.keep(search.ranked()["person", "Chat", 0][0])
         self.assertEqual({(k[1], k[2]): y.before for k, y in search.done.items()}, {("Chat", 0): [], ("Chat", 1): []})
         self.assertEqual(search.unconfirmed(), [])
 
@@ -1519,6 +1520,30 @@ class LoopsTest(unittest.TestCase):
             _, rows = self.searched(desk, [([one("Chat", 8), one("Tune", v=100), one("Sort")], "Sort")], 20)
             self.assertEqual({(r["call"], tuple(r["settings"]), r["setup_settings"], r["per_byte"]) for r in rows if "settings" in r and (r["list"], r["call"]) == ("per_byte", "Sort")}, {("Sort", ("Tune",), 1, tuned / 10)} if kept else set())
 
+    def test_no_open_loop_has_such_a_call_that_it_does_not_need(self):
+        one = lambda c, **a: {"c": c, "a": a, "n": 1}
+        desk = Desk()
+        search = loops.Loops(desk, 4e6, 99, timed=False)
+        search.judge((0, 0), [], [[one("Chat")]])
+        before = desk.asked
+        search.judge((0, 1), [one("Open", v=3)], [[one("Chat")]])
+        self.assertEqual(desk.asked - before, 5)
+        search.judge((0, 2), [one("Open", v=3)], [[one("Ask", v=0)]])
+        self.assertEqual({(k[1], k[2], *k[4:]) for k in search.pool}, {("Chat", 0), ("Chat", 1), ("Ask", 0, engine.OUTSIDE), ("Ask", 1, engine.OUTSIDE)})
+        self.assertEqual(sum(map(len, search.pool.values())), 4)
+        _, rows = self.searched(desk, [([one("Open", v=3), one("Chat")], "Chat"), ([one("Open", v=3), one("Ask", v=0)], "Ask")], 2)
+        apart = [r for r in search.unconfirmed() if "settings" in r]
+        self.assertEqual({r["call"] for r in apart}, {"Ask"})
+        loop = lambda call, cost: {"what": "open", "list": "per_byte", "who": "person", "call": call, "cost": cost, "per_byte": cost, "per_second": 1, "settings": ["Open"], "program": loops.looped([one("Open", v=3)], [one(call)], 30)}
+        for only in (True, False):
+            desk = Desk()
+            desk.log = lambda line: None
+            known = [loop("Chat", 300), loop("Sort", 190)]
+            search = loops.Loops(desk, 4e6, 20, timed=False)
+            rows = search.search([], saved=([], [d["program"] for d in known]), waiting=known, ahead=[d["program"] for d in known], only=only)
+            self.assertFalse([r for r in [*rows, *search.open] if "settings" in r and r["call"] in ("Chat", "Sort")])
+            self.assertTrue({"Chat", "Sort"} <= {r["call"] for r in rows})
+
     def test_a_loop_that_is_refused_without_such_a_call_keeps_it(self):
         class Gate(Desk):
             def play(self, held, program):
@@ -1530,7 +1555,8 @@ class LoopsTest(unittest.TestCase):
         for desk, own in ((Gate(), {0: ["Open"], 1: ["Open"]}), (Desk(), {})):
             search = loops.Loops(desk, 4e6, 99, timed=False)
             search.judge((0, 0), [one("Open", v=3)], [[one("Chat")]])
-            search.keep(search.ranked()["person", "Chat", 0, engine.OUTSIDE][0])
+            for l in list(search.ranked().values()):
+                search.keep(l[0])
             self.assertEqual({k[2]: x.rows[k[2]]["settings"] for k, x in search.done.items() if k[-1] == engine.OUTSIDE}, own)
 
     def test_a_call_of_the_operator_that_changes_nothing_goes(self):
@@ -1541,7 +1567,8 @@ class LoopsTest(unittest.TestCase):
         before, tail = [one("Open", v=3)], [one("Chat")]
         search = loops.Loops(Desk(), 4e6, 99, timed=False)
         search.judge((0, 0), before, [tail])
-        x = search.ranked()["person", "Chat", 0, engine.OUTSIDE][0]
+        self.assertEqual({k: [y.before for y in l] for k, l in search.ranked().items()}, {("person", "Chat", i): [[]] for i in (0, 1)})
+        x = loops.Loop(before, tail, ("person", "Chat", 0, (0, 0), engine.OUTSIDE), (300, 2e9), {"setup": 0, "paid": [0] * 5, "loop": {"ins": [3000]}})
         search.keep(x)
         self.assertEqual({k: y.before for k, y in search.done.items()}, {("person", "Chat", i): [] for i in (0, 1)})
         self.assertEqual(search.unconfirmed(), [])
