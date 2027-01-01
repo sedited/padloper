@@ -806,7 +806,7 @@ struct Memory {
 struct Runner {
     const Schema& sc; const Program& p; Component& c; Meter& m; Memory& mem;
     std::vector<CallStat> cs; std::vector<StepStat> ss;
-    std::vector<i64> idx; i64 round{0}; int top{0}, current{-1}; bool stopped{false}, full{false}, over_heap{false}; i64 cut{-1}, heap{0}, looked{0}, at_start{g_live}; u64 looks{0}; // which call of step `top` was not run to its end
+    std::vector<i64> idx; i64 round{0}; int top{0}, current{-1}; bool stopped{false}, full{false}, over_heap{false}; i64 cut{-1}, heap{0}, looked{0}, at_start{g_live}, notes{0}; /* notes: what the lists of a loop's rounds take of the heap */ u64 looks{0}; // which call of step `top` was not run to its end
     u64 start{0}; Values vals; uint32_t length{0}; bool odd{false}; u64 refused{0}, passed{0}; i64 gone{0}; // the pass's instructions and time in this round
    
     Runner(const Schema& s, const Program& pr, Component& co, Meter& me, Memory& mm) : sc(s), p(pr), c(co), m(me), mem(mm), cs(s.calls.size()), ss(pr.steps.size()) { if (cs.size() > CALLS) abort(); g_record.clear(ss.size()); }
@@ -908,7 +908,7 @@ struct Runner {
             if (s.call >= 0) one(s); else for (const Step& b : s.body) { rec(b); if (stopped) break; }
             if (s.rounds && !stopped && p.rounds && top >= p.from && top <= p.to) pass();
             if ((p.max_ins && m.now - start > p.max_ins) || (p.odd >= 0 && c.odd > p.odd)) stopped = true;
-            heap = std::max(heap, g_live); if (!stopped && p.max_heap && g_live - at_start > i64(p.max_heap) * i64(Large::PAGE)) stopped = over_heap = true;
+            heap = std::max(heap, g_live); if (!stopped && p.max_heap && g_live - notes - at_start > i64(p.max_heap) * i64(Large::PAGE)) stopped = over_heap = true;
             if (!stopped && too_large()) stopped = full = true;
         }
         idx.pop_back();
@@ -1006,7 +1006,7 @@ struct Runner {
 #ifdef PADLOPER_FULL
         std::optional<Pages> by; // made inside measured calls by the component, by the adapter, and outside of them
 #endif
-        std::optional<Pages> left; i64 notes = 0, now = 0; // the heap at the end of the rounds, kept outside of it; what the lists here take of the heap
+        std::optional<Pages> left; i64 now = 0; // the heap at the end of the rounds, kept outside of it
         if (p.rounds) {
             if (want("held")) left.emplace();
 #ifdef PADLOPER_FULL

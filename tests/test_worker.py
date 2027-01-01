@@ -109,6 +109,7 @@ class WorkerTest(unittest.TestCase):
         self.assertIn(b["calls"]["Keep"]["calls"], range(19, 23))
         tries = self.ask({"steps": steps, "tries": [{"steps": steps, "digest": "none", "max_heap": 200000}, {"steps": steps[:1], "digest": "none"}]})["tries"]
         self.assertEqual([t.get("heap_limit", False) for t in tries], [True, False])
+        self.assertFalse(self.loop(step("Hand", 1000), rounds=3000, max_heap=50000).get("stopped"))
 
     def test_who_made_what_the_heap_holds(self):
         a = self.loop(step("Keep", 1000), step("Look", 9000), step("Hand", 3000), step("Tell", 400), exe="worker_full")["loop"]

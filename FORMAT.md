@@ -66,7 +66,8 @@ What triggers and prices mean is in [ADAPTERS.md](ADAPTERS.md).
  "seed":N,                                optional: a new component whose random numbers start from N; 0: the usual ones, only the addresses differ
  "max_ins":N,                             optional: stop after N instructions. The call that runs goes on to its end; what the worker does beside the
                                           measured calls ends after at most N more
- "max_heap":N,                            optional: stop when the heap of the process is N bytes larger than when this program, or this try, began
+ "max_heap":N,                            optional: stop when the heap of the process is N bytes larger than when this program, or this try, began, without what
+                                          the worker writes down for the rounds of a loop
  "tries":[PROGRAM,...]}                   optional: each runs in a copy of its own of the state that the steps reached. Only "max_ins" may follow
 STEP = {"c":"Add","a":{"item":VAL,...},"n":100}               a call, repeated "n" times (1 if it is left out)
      | {"n":50,"s":[STEP,...]}                                steps that are repeated together, at most 16 levels deep
