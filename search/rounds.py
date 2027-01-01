@@ -499,10 +499,12 @@ def heap_overview(memories):
         peaks += [{"call": f"{name} {d['heap_peak_of']}", "bytes": d["heap_peak"], "a_round": d[f"{one}s"], "of": f"{one}s"} for d in lines if "heap_peak" in d and "heap_peak_of" in d]
         for d in (d for d in lines if take.steady(d) and "heap_rise" in d):
             loops[name, json.dumps(d["program"]["steps"])] = {**d, "call": f"{name} {d['call']}", "of": f"{one}s"}
-    peaks, growing = measure.largest(peaks), sorted(filter(measure.grows, loops.values()), key=lambda d: -d["heap_own"])
-    waiting = sum(map(measure.unseen, loops.values()))
-    told = [line for p in peaks[:OVERVIEW_LINES] for line in measure.peaks_told([p], p["of"])[1:]]
-    return ["most heap at once in one call, the largest of all components"] * bool(told) + told + ["loops that leave more on the heap in every round, a lead and no proof"] * bool(growing) + [measure.growing_told(d, d["of"]) for d in growing[:OVERVIEW_LINES]] + [f"  {len(growing) - OVERVIEW_LINES:,} more"] * (len(growing) > OVERVIEW_LINES) + [f"  {waiting:,} {'loop' if waiting == 1 else 'loops'} not looked at yet"] * bool(waiting)
+    waiting, out = sum(map(measure.unseen, loops.values())), []
+    for title, rows, tell in (("most heap at once in one call, the largest of all components", measure.largest(peaks), lambda p: measure.peaks_told([p], p["of"])[1]),
+                              *((title, sorted(filter(wanted, loops.values()), key=lambda d: -d["heap_own"]), lambda d: measure.growing_told(d, d["of"])) for title, wanted in (
+                                  ("loops that leave more on the heap in every round, a lead and no proof", measure.grows), ("loops that fill something with a limit, whether they leave more than that isn't known", measure.fills)))):
+        out += [title] * bool(rows) + [tell(x) for x in rows[:OVERVIEW_LINES]] + [f"  {len(rows) - OVERVIEW_LINES:,} more"] * (len(rows) > OVERVIEW_LINES)
+    return out + [f"  {waiting:,} {'loop' if waiting == 1 else 'loops'} not looked at yet"] * bool(waiting)
 
 
 def memories(folder, components=()):
