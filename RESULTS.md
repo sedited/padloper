@@ -53,7 +53,8 @@ most work per byte
 There are two lists, one by work for each unit sent, one by work in a second. For a call each has the best loop, and a second one if a
 saved loop (`from a saved loop or program`) and one from this run are both good.
 - `after calls that nobody outside can bring about`: two more lists, shown only if they have a loop. What stands in front of these loops has calls that only the operator
-  can make, or settings (`after 1 Open`, `with the setting Size`), and without them the loop would cost at least a tenth less. They are never part of a round, and the search does not make
+  can make, or settings (`after 1 Open`, `with the setting Size`), and without them the loop would cost at least a tenth less. That is told from about 30 rounds:
+  an effect that wears off later is not noticed, so such a loop may turn out to need none. They are never part of a round, and the search does not make
   more of them than the program that it began with. If a loop is refused without them, they stay, whatever it costs. `setup` says how many there are: one is usual, thousands are not. Such loops never push an ordinary one aside, here or in
   the memory (`settings`, `setup_settings`), and one is listed only if it is more than a tenth above the best ordinary loop of the same call and trigger.
 - First comes who can keep the loop going: a trigger of the schema, or the word of a price if the rounds pay it. With `, refused` behind it the component
@@ -155,7 +156,7 @@ Jobs of the kind `groups` run `loops.py --groups`, which ends by itself when all
 The memory (`--memory`) has a file for each component, a line for each find, `woken` call, and state with its program. Only the best for each place
 stays, and beside it up to four finds for the same call or part whose work is done at other places in the code; for loops the best of each call, list and trigger; `open` are loops that were not confirmed in time, the next job of the kind `loops`
 begins with them. Of the states in which the same levels are high two stay: the cheapest, and the one in which the most light calls cost
-clearly more or less than there. States and finds with a call in front that only the operator can make are marked `operator`: they have places of their own, are compared only with each other, and
+clearly more or less than there. States and finds with a call in front that only the operator can make are marked `operator`: they have places of their own, never stand in the way of ordinary ones, and count as a gain only if they are also above what is known of the ordinary ones, and
 pairs are tried behind such a state as seldom as behind one with a setting. `find.py` tells the expensive `step` of each find and marks it by the steps up to and with this one, so also what runs inside such a call. In an older memory, which
 has no `step`, only states and the finds of `pairs` get the mark when they are read. Each state is asked for these costs (`light`) when it is checked. Finds by time have places of their own, and one counts as better or as a gain only if it is more than a quarter above
 what the memory knows for the same part or the same calling step, by time or by the estimate of an ordinary find.
