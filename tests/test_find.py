@@ -1757,8 +1757,9 @@ class FindTest(unittest.TestCase):
             self.addCleanup(e.journal.file.close)
             with mock.patch.object(find, "Engine", lambda *a, **k: e), \
                  mock.patch.object(find.fill, "solve", lambda *a, **k: []), \
-                 mock.patch.object(find.places, "shares", lambda x, exe: {"fn_sec": 1.0} if x == ["sec"] else {"fn_pri": 1.0}):
-                res = find.search(folder, 1, 1e10, 1, lambda *_: None, label=True, leave=("begin", "alone", "changes", "levels", "combine"), crossing=0, timed=False)
+                 mock.patch.object(find.places, "shares", lambda x, exe: {"fn_sec": 1.0} if x == ["sec"] else {"fn_pri": 1.0}), \
+                 mock.patch.object(find.Combine, "begin", lambda *a: {}), mock.patch.object(find.shapes, "explore", lambda *a: ([], {})):
+                res = find.search(folder, 1, 1e10, 1, lambda *_: None, label=True, leave=("alone", "changes", "levels", "combine"), crossing=0, timed=False)
             self.assertTrue(any(r["target"] == "call:Add" and r.get("a") == "Drop" and r["claim"] == int(1.5e8) for r in res["results"]), res["results"])
             self.assertTrue(any(r["target"] == "call:Add" and "a" not in r and r["claim"] == int(2e8) for r in res["results"]), res["results"])
 

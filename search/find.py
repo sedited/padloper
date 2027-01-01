@@ -1496,7 +1496,7 @@ def search(folder, seed, budget, jobs, log, groups=False, save=lambda best: None
     e = Engine(folder, budget, jobs, log, setting)
     e.known = known_costs(known_finds(bool(setting)))
     ctl = Budget(e, max_ins=None, phases=("search", "begin", "explore", "fill", "pairs", "alone", "carry", "levels", "combine", "finish", "improve", "slowest", "label", "places", "measure", "waiting"))
-    begun = ctl.clock()
+    since = ctl.clock()
     try:
         with ctl.phase("search", ins=budget):
             e.check_seeds()
@@ -1578,7 +1578,7 @@ def search(folder, seed, budget, jobs, log, groups=False, save=lambda best: None
         label_rows = [*rows, *known.items(), *((t, x) for (t, *_), x in e.seen.items())]
         if label and any(x.ins >= places.LEAST_LABEL_COST and x.at for _, x in label_rows):
             with ctl.phase("label"):
-                with ctl.phase("places", seconds=PLACES_TIME_SHARE * (ctl.clock() - begun)):
+                with ctl.phase("places", seconds=PLACES_TIME_SHARE * (ctl.clock() - since)):
                     where = f.label(label_rows)
                 f.end = max(f.end, e.spent + 2 * BESIDE_SHARE * budget)
                 others = f.beside(rows, where, known, known_finds(bool(setting)))
