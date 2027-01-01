@@ -36,7 +36,7 @@ Add                       97,800,512  in one step: Add 93,201,400, Sort 4,599,11
   same functions. The number of causes says more about a search than its most expensive find.
 - `most heap at once in one call`, if the worker tells it: for each call the execution with the largest peak of the heap in the programs that were
   measured at the end, sorted by size, with what its program takes of `sent`. No program was tried for it, so a program nobody
-  looked for may need far more. In the file it is `peaks`, and the memory keeps it with the find of that program. Nothing is ranked by it.
+  looked for may need far more. A peak may hold memory of the adapter, for example a database that it gives the component to write to: look what it is made of before it is called the component's. In the file it is `peaks`, and the memory keeps it with the find of that program. Nothing is ranked by it.
 - The `phases:` line in the log lists wall seconds, instructions and runs for each phase. `STARVED:` names any entered phase that got no
   runs because its budget ran out, its requests did not fit, or what was left was too little to begin.
 
@@ -82,7 +82,7 @@ saved loop (`from a saved loop or program`) and one from this run are both good.
 - An open loop of a memory that could not be judged, because time, money or memory ran out, is handed on as open.
 - `most heap at once in one call`, if the worker tells it: the largest peak while the loops were confirmed.
 - `what loops leave on the heap`, if the worker tells it, sorted by size: what the component made in a round and is still there, with what a round takes of
-  `sent`, and beside it what was handed back or is the adapter's, and what was made outside the measured calls. The last may be a store of the
+  `sent`, and beside it what the adapter made inside a measured call and marked as its own, and what was made outside the measured calls. A result that a call hands back counts as the component's as long as it is there, so an adapter that keeps results makes a call look growing. The last may be a store of the
   adapter or something that it made and the component keeps; that isn't told apart. A loop where only that rises is listed after the others with both numbers, as `stays`. To see who made what, the last phase (`held`) runs confirmed
   loops again in `worker_full`, but only those whose heap still rose by 100 bytes a round in the last third of the run that confirmed them: 300 rounds, and if the component
   made what stays, 300 more with four rounds in one, or with a quarter of the repeats if that would cost too much. The phase has only the time that
@@ -91,7 +91,7 @@ saved loop (`from a saved loop or program`) and one from this run are both good.
   What grows runs for 3,000 rounds as well, once, if the time that is left allows it. `seen for 300, 1,200 and 3,000 rounds` says how far that was looked at; four rounds in one count as four.
   `grows so far` means fewer than 300 rounds or one size. `stops at N rounds` is a loop that grew at first and was full after about N rounds: it doesn't grow. `slows down to M` left less than 100 bytes a round at the end, or less than half of what it left at first.
   `still filling NAME, at V of MAX after N rounds`: a level of the schema with a greatest value rose in the last third as well, in the rounds in which at least half of what stayed was made. That may be all there is to it, so it isn't called
-  growth. Such a loop runs once more, until that level would have been full for a while: 3,000 rounds or more, at most 30,000. Once the level stands still the ordinary rule decides, and if the loop leaves something even then it grows
+  growth. Such a loop runs once more, until that level would have been full for a while: 3,000 rounds or more, at most 30,000. No such run may take more heap than the largest run of the search before it (or 100 MB), so one that leaves very much ends after fewer rounds. Once the level stands still the ordinary rule decides, and if the loop leaves something even then it grows
   (`with NAME standing still`). If the time doesn't reach that far, the line says both, how far the level is and how many bytes a round the component made; at a pace of one a round a large limit is never reached, and a loop that
   fills it and leaks as well stays in this class, where it has to be looked at by hand. A level that rises only now and then hides nothing: if more than half of what stays came in rounds in which it did not rise, the loop
   grows, and the line names the level (`rises too, but in too few rounds to be the reason`). Levels without a greatest value aren't looked at.

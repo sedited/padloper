@@ -26,6 +26,9 @@ GROWTH_ROUNDS, GROWTH_SIZES = 300, 2
 LONG_GROWTH_ROUNDS = 3000
 # an answer has all numbers of every round
 MOST_GROWTH_ROUNDS = 30000
+# a look takes no more memory than the search did before it, or this, so that later jobs are given as many processes as without it
+LEAST_LOOK_HEAP = 1e8
+NOT_ONLY_ITS_OWN = "may hold memory of the adapter"
 # a run is that much longer than what a level needs to get full, so that its last third comes after that
 FILLED_FACTOR = 1.8
 # a judgement: a level that rises in a few rounds only is no reason for what stays in all the others
@@ -217,11 +220,11 @@ def highest(measurements):
 
 def peaks_told(found, sent):
     where = lambda p: f", the call {p['at'] + 1:,} of step {p['step']}" if "step" in p and "at" in p else ""
-    return ["most heap at once in one call"] * bool(found) + [f"  {p['call']:28} {p['bytes']:>15,} bytes" + (f" with {p['ins']:,} instructions" if "ins" in p else "") + where(p) + (f", in a round of {p['a_round']:,} {sent}" if "a_round" in p else f", in a program of {p['sent']:,} {sent}") + (f", with the setting {', '.join(p['settings'])}" if p.get("settings") else "") for p in found]
+    return [f"most heap at once in one call, {NOT_ONLY_ITS_OWN}"] * bool(found) + [f"  {p['call']:28} {p['bytes']:>15,} bytes" + (f" with {p['ins']:,} instructions" if "ins" in p else "") + where(p) + (f", in a round of {p['a_round']:,} {sent}" if "a_round" in p else f", in a program of {p['sent']:,} {sent}") + (f", with the setting {', '.join(p['settings'])}" if p.get("settings") else "") for p in found]
 
 
 def made_told(r, sent):
-    return f"{r['heap_own']:,.0f} bytes a round that the component made, for {r[sent]:,} {sent}", f"{r.get('heap_returned', 0):,.0f} handed back or the adapter's, {r.get('heap_outside', 0):,.0f} made outside the measured calls"
+    return f"{r['heap_own']:,.0f} bytes a round that the component made, for {r[sent]:,} {sent}", f"{r.get('heap_returned', 0):,.0f} marked as the adapter's, {r.get('heap_outside', 0):,.0f} made outside the measured calls"
 
 
 def meter_told(r, name):

@@ -33,12 +33,13 @@ class Worker:
     jobs, budget, not_run, spent, runs = 1, 1, 0, 0, 0
 
     def __init__(self, folder, made, stop=None, things=lambda size: lambda r: 0, rare=lambda r: 0):
-        self.things, self.rare = things, rare
+        self.things, self.rare, self.sums = things, rare, {"heap": 3e8}
         self.schema, self.folder, self.made, self.stop, self.asked, self.lines, self.journal = engine.Schema(RAW), Path(folder), made, stop, [], [], engine.Journal()
 
     def ask(self, p, cap, limit=1, exe="worker"):
         size = p["steps"][-1]["n"] * (len(p["steps"][-1].get("s", ())) and 8 or 1)
         self.asked.append((exe, p["loop"]["rounds"], size))
+        assert p["max_heap"] == 3e8
         self.spent += 100
         made = self.made(size)
         if made is None:
@@ -78,7 +79,7 @@ class HeapTest(unittest.TestCase):
         one = lambda made, **k: looked(Worker(".", made, **k), [r := row(1)]) and ({n: r.get(n) for n in ("heap_own", "heap_outside", "heap_rounds", "heap_sizes", "heap_done", "heap_long")}, measure.growth_told([r], "bytes"))
         found, told = one(lambda size: (by(60 * size), flat, by(5)))
         self.assertEqual(found, {"heap_own": 480, "heap_outside": 5, "heap_rounds": 300, "heap_sizes": 2, "heap_done": 1, "heap_long": 3000})
-        self.assertIn("grows by 480 bytes a round that the component made, for 20 bytes, seen for 300, 1,200 and 3,000 rounds; 0 handed back or the adapter's, 5 made outside the measured calls", told[1])
+        self.assertIn("grows by 480 bytes a round that the component made, for 20 bytes, seen for 300, 1,200 and 3,000 rounds; 0 marked as the adapter's, 5 made outside the measured calls", told[1])
         full = lambda at: lambda size: (lambda r: 600 * min(size // 8 * r, at), flat, flat)
         found, told = one(full(700))
         self.assertEqual((found["heap_own"], "grows" in str(told)), (0, False))
@@ -126,7 +127,7 @@ class HeapTest(unittest.TestCase):
         self.assertFalse(measure.rises(x))
         e, x, told = one(lambda size: (by(600 * size / 8), flat, by(3)), things=things, seconds=1e-3, ins=1000)
         self.assertEqual(([n for _, n, _ in e.asked], measure.grows(x), measure.fills(x), "heap_long" in x), ([300], False, True, False))
-        self.assertEqual(told, ["  Add                          still filling things, at 299 of 1,000 after 300 rounds, full after about 1,001 at this pace: 600 bytes a round that the component made, for 20 bytes; 0 handed back or the adapter's, 3 made outside the measured calls"])
+        self.assertEqual(told, ["  Add                          still filling things, at 299 of 1,000 after 300 rounds, full after about 1,001 at this pace: 600 bytes a round that the component made, for 20 bytes; 0 marked as the adapter's, 3 made outside the measured calls"])
 
     def test_a_level_that_hardly_rises_hides_no_growth(self):
         e, x = Worker(".", lambda size: (by(600 * size / 8), flat, flat), rare=lambda r: r // 100), row(1)

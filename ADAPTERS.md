@@ -44,10 +44,8 @@ void pass(i64 seconds, Meter& m);                          optional: what the co
 static void random();                                      optional: fixes what the component draws at random, by g_seed
 ```
 - **exec()** measures with `m.run([&] { one call of the component; })` and nothing else: what the adapter does around it is not counted. `m.run_as(other, ...)` is for a call that the component always makes with this one; the schema marks it `automatic`, no program can write it.
-- **Heap.** What is allocated inside `m.run()` counts as made by the component, what the adapter allocates around it as made outside. So inside a measured
-  call an adapter keeps no more than it needs, for example in functions that the component calls back, and it makes lists, copies and logs of its own outside. What it keeps for itself
-  over many calls (objects that it made, answers) should not grow with every round where that can be avoided: the searches can't tell it from something that the component holds on to.
-  But the number of an object has to go on meaning the same object, so a store isn't cut for that.
+- **What the adapter keeps for itself** (objects that it made, answers) should not grow with every round where that can be avoided, and it makes lists, copies and logs of its own outside of `m.run()`: the searches can't tell its
+  stores from something that the component holds on to. But the number of an object has to go on meaning the same object, so a store isn't cut for that.
 - **A call that is not valid** in the state it meets returns false. It is skipped, costs nothing and is no error. An adapter never lets a call through that the component would not get in reality; if one is only unusual, it adds 1 to `odd`.
 - **What the component refuses** is for the component to say: the adapter hands it on, sets `refused` if the component did not take it as a whole, and returns true. The call was made and its cost counts. This matters most for a call with `finish`: after a refusal the searches do not take the calls before it for ones that worked, and list loops of refused rounds apart.
 - **What it costs to bring a call about** is said by exec(): `sent` is what the searches divide by, `waited` the time in microseconds, `paid[i]` the other prices of the schema, in their order. Without `sent` no loop can be listed, because loops are compared by instructions for each unit of it.

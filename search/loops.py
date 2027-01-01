@@ -1668,7 +1668,7 @@ class Loops:
         light = lambda l: sorted((row for row in l if measure.unseen(row)), key=lambda row: row["ins"])
         some = [*light(before.values()), *light(l[0] for k, l in rows.items() if k not in before or not measure.unseen(before[k]))]
         if some or any(open_still(row) for row in (*before.values(), *(l[0] for l in rows.values()))):
-            spent = self.e.spent
+            spent, self.most_heap = self.e.spent, int(max(measure.LEAST_LOOK_HEAP, self.e.sums["heap"]))
             found = {}
 
             def look(f, some):
@@ -1693,7 +1693,7 @@ class Loops:
         if COST_GUESS_MARGIN * size * rounds * row["ins"] > self.money():
             return None, True
         tail = tail if size == 1 else [{"n": size, "s": rounds_in_one(tail, size)}] if size > 1 else shrunk(tail, size)
-        a, cut = self.cut_off(lambda: self.e.ask({**fair(before, tail, rounds, life=row.get("pass_s")), "only": measure.GROWTH_FIELDS}, self.money(), exe="worker_full"))
+        a, cut = self.cut_off(lambda: self.e.ask({**fair(before, tail, rounds, life=row.get("pass_s")), "only": measure.GROWTH_FIELDS, "max_heap": self.most_heap}, self.money(), exe="worker_full"))
         return measure.growth(a["loop"], len(a["loop"]["ins"]) - bool(a.get("stopped")), self.s, size) if a else {"heap_rounds": 0}, cut and not a
 
     def second_look(self, row, rounds, sizes):
