@@ -34,6 +34,9 @@ Add                       97,800,512  in one step: Add 93,201,400, Sort 4,599,11
 - Times and cache misses come from runs at the end. `THE MACHINE WAS LOADED` means that they are too high; instructions are not affected.
 - With `--places` the finds come a second time, grouped by cause. Two finds have the same cause if at least half of their work is in the
   same functions. The number of causes says more about a search than its most expensive find.
+- `most heap at once in one call`, if the worker tells it: for each call the execution with the largest peak of the heap in the programs that were
+  measured at the end, sorted by size, with what its program takes of `sent`. No program was tried for it, so a program nobody
+  looked for may need far more. In the file it is `peaks`, and the memory keeps it with the find of that program. Nothing is ranked by it.
 - The `phases:` line in the log lists wall seconds, instructions and runs for each phase. `STARVED:` names any entered phase that got no
   runs because its budget ran out, its requests did not fit, or what was left was too little to begin.
 
@@ -77,8 +80,19 @@ saved loop (`from a saved loop or program`) and one from this run are both good.
   time, also of steps that ran once, as long as each step gains more than a tenth. What is confirmed is the largest one that the time for it allows;
   a larger one still is handed on as open. If another call costs most in it, it counts for that call.
 - An open loop of a memory that could not be judged, because time, money or memory ran out, is handed on as open.
+- `most heap at once in one call`, if the worker tells it: the largest peak while the loops were confirmed.
+- `what loops leave on the heap`, if the worker tells it, sorted by size: what the component made in a round and is still there, with what a round takes of
+  `sent`, and beside it what was handed back or is the adapter's, and what was made outside the measured calls. The last may be a store of the
+  adapter or something that it made and the component keeps; that isn't told apart. A loop where only that rises is listed after the others with both numbers, as `stays`. To see who made what, the last phase (`held`) runs confirmed
+  loops again in `worker_full`, but only those whose heap still rose by 100 bytes a round in the last third of the run that confirmed them: 300 rounds, and if the component
+  made what stays, 300 more with four rounds in one, or with a quarter of the repeats if that would cost too much. The phase has only the time that
+  the others left, and nothing in the search depends on it.
+  `grows` means that the last third of 300 rounds left more than all before, in both runs and not at less than half of the pace at the beginning.
+  `grows so far` means fewer rounds or one size. Neither says that it goes on for ever: a limit that is reached later looks the same.
+  Loops `not looked at yet` had no turn, so nothing is known about them; the next run with the same memory or file looks at them first in this phase. The log line
+  `confirmed loops whose heap still rose` says how many ran again, how many had no turn and what it cost. The result stays with the loop (`heap_...`) until the worker changes.
 - `found but not confirmed in time`: these are no results. A further run with the same `--out`, or more `--seconds`, begins with them.
-- The `phases:` line lists time (`s` for wall seconds on outer phases `wake`, `mix`, `groups`, `search`, `grow`, `prove`, `restart`, `polish`, `shake`, `measure`; `ps` for process seconds on search work slots `saved`, `unfold`, `known`, `carry`, `judge`, `cycles`, `wind`, `late`, `comb`, `climb`), instructions and runs, with `STARVED:` if an entered phase got no runs because time ran out or requests were rejected.
+- The `phases:` line lists time (`s` for wall seconds on outer phases `wake`, `mix`, `groups`, `search`, `grow`, `prove`, `restart`, `polish`, `shake`, `measure`, `held`; `ps` for process seconds on search work slots `saved`, `unfold`, `known`, `carry`, `judge`, `cycles`, `wind`, `late`, `comb`, `climb`), instructions and runs, with `STARVED:` if an entered phase got no runs because time ran out or requests were rejected.
 
 One run is a start. The best loops come from giving results to further runs, also with other seeds.
 With `--budget INSTRUCTIONS` a run ends its phases by what all processes have spent, so that it finds about the same on a busy machine, and `--seconds` is only the most time that it may take. The seconds in its log are then what this work takes at an ordinary speed.
@@ -132,6 +146,7 @@ nor does a loop below 10 instructions for each unit or half of the time.
 A new cause counts 10 more: a find from 1e8 up with at least half of its work at other places in the code than every known find
 (`causes` in the log, `--show` lists them). If the most expensive call that is known of a component costs less than 1e8, a tenth of its cost is the limit instead,
 for causes and for gains. Every find above the limit that enters the memory is run once more to see where its work is done, whatever job it comes from; cheaper ones are not.
+What finds and loops say about the heap is kept in the memory with them, but counts nowhere: not for a gain, a place or the length of a line.
 Loops take `--loop-share` of the time of a component, a quarter without it: a job of them is as long as all before it together, from two
 to thirty minutes, and the next one comes when the other jobs have made up for it. One comes early if a loop that is not confirmed yet would be the best, or if nothing else is left to do.
 

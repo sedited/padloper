@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 
+import measure
 import places as causes
 import replay
 from engine import (
@@ -253,6 +254,16 @@ def least_cause(most):
     return CAUSE_COST if most >= CAUSE_COST else SMALL_CAUSE_SHARE * most
 
 
+def without_heap(d):
+    return {k: v for k, v in d.items() if k not in measure.HEAP_COLUMNS}
+
+
+def note_heap(lines, found):
+    for d in lines:
+        if steady(d) and not d.get("old"):
+            d.update(found.get(json.dumps(d["program"]["steps"]), {}))
+
+
 def steady(d):
     return d["what"] == "loop" and "list" in d
 
@@ -343,7 +354,7 @@ class Memory:
                 d.pop("crossed", None)
                 if old and (d["what"] == "find" or steady(d)):
                     d["old"] = True
-            lines[:] = [{"what": "worker", "key": key}, *(d for d in lines if d["what"] not in ("worker", "form", "woken"))]
+            lines[:] = [{"what": "worker", "key": key}, *(without_heap(d) for d in lines if d["what"] not in ("worker", "form", "woken"))]
             return bool(old)
         return self.change(f)
 
@@ -389,13 +400,13 @@ class Memory:
                     left.append((d["cost"], False))
                     continue
                 old = None if d["what"] == "state" else places.get(self.place(d))
-                size = lambda out: sum(n for n in (len(json.dumps(x)) for x in [d, *lines] if x is not out and (usual(x) or not usual(d))) if n >= LONGEST_LINE)
+                size = lambda out: sum(n for n in (len(json.dumps(without_heap(x))) for x in [d, *lines] if x is not out and (usual(x) or not usual(d))) if n >= LONGEST_LINE)
                 apart = d["what"] == "find" and old is not None and old.get("places") and min(d["cost"], old["cost"]) >= least_cause(most[standing(d)]) and not (d.get("places") and alike(d, old))
                 if apart and d.get("places") and not self.better(d, old):
                     same = next((x for x in beside(d) if alike(d, x)), None)
                     d, old = {**d, "beside": same["beside"] if same else number + 1}, same
                 apart = apart and (d.get("beside") or size(None) <= LONG_LINES)
-                if len(json.dumps(d)) >= LONGEST_LINE and not ((d["what"] == "state" or d["what"] == "find" and d["cost"] > replay.SLOWER_FACTOR * known_for(d)) and size(None if apart else old) <= LONG_LINES):
+                if len(json.dumps(without_heap(d))) >= LONGEST_LINE and not ((d["what"] == "state" or d["what"] == "find" and d["cost"] > replay.SLOWER_FACTOR * known_for(d)) and size(None if apart else old) <= LONG_LINES):
                     if d["what"] == "find" and (old is None or self.better(d, old)):
                         left.append((d["cost"], True))
                     elif d["what"] == "state":
@@ -407,7 +418,7 @@ class Memory:
                     if old.get("old") and d["what"] == "find" and not d.get("old"):
                         old.pop("old")
                     if steady(d) and d["program"] == old["program"]:
-                        old.update({k: v for k, v in d.items() if k not in old and type(v) in (int, float)})
+                        old.update({k: v for k, v in d.items() if k not in old and (type(v) in (int, float) or k in measure.HEAP_COLUMNS)})
                     continue
                 number += 1
                 line = {**d, "n": number}
@@ -468,11 +479,13 @@ class Memory:
 
 
 def lines_of_result(d, source):
-    out = []
+    out, peaks = [], collections.defaultdict(dict)
+    for p in d.get("peaks", ()):
+        peaks[text(p["program"]["steps"])][p["call"]] = {k: p[k] for k in (*measure.PEAK_FIELDS, "sent") if k in p}
     for r in d.get("results", ()):
         if r.get("claim"):
             out.append({"what": "find", "target": r["target"], "a": r.get("a", "").split(" ")[0], "operator": r.get("operator", False), "cost": r["estimate" if by_time(r["target"]) else "claim"], "program": {"steps": r["program"]["steps"]}, "from": source, **({"instructions": r["claim"]} if by_time(r["target"]) else {}),
-                        **{k: r[k] for k in ("cut", "price", "alone", "sent", "estimate", "kernel", "misses", "places", "step") if r.get(k) is not None}})
+                        **{k: r[k] for k in ("cut", "price", "alone", "sent", "estimate", "kernel", "misses", "places", "step") if r.get(k) is not None}, **({"peaks": high} if (high := peaks.pop(text(r["program"]["steps"]), None)) else {})})
     for r in d.get("later", ()):
         out.append({"what": "later", "target": r["target"], "a": r["a"].split(" ")[0], "operator": r["operator"], "cost": r["cost"], "price": r["price"], "cut": r["cut"], "program": {"steps": r["program"]["steps"]}, "from": source})
     for r in d.get("woken", ()):

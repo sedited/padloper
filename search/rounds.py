@@ -215,6 +215,9 @@ class Component:
                 self.add(lines(json.loads(Path(f"{out}.json").read_text())))
             raise
         self.memory.drop(open_before)
+        if (heap := Path(f"{out}.json.heap")).exists():
+            found = json.loads(heap.read_text())
+            self.memory.change(lambda known: take.note_heap(known, found))
         return lines(rows)
 
     def groups(self, what, out):

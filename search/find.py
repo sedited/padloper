@@ -1536,6 +1536,8 @@ def find(folder, seed, budget, jobs, log, groups=False, save=lambda best: None, 
         if state := (r.get("measured") or {}).get("state"):
             state["steps"] += len(setting)
         out["results"].append({**r, **({"step": r["step"] + len(setting)} if "step" in r else {}), "program": {**r["program"], "steps": [*setting, *r["program"]["steps"]]}, "settings": sorted(set().union(*map(names, setting)))})
+    if peaks := measure.largest([*out.get("peaks", ()), *({**p, **({"step": p["step"] + len(setting)} if "step" in p else {}), "program": {**p["program"], "steps": [*setting, *p["program"]["steps"]]}, "settings": sorted(set().union(*map(names, setting)))} for p in more.get("peaks", ()))]):
+        out["peaks"] = peaks
     return {**out, "budget_ins": int(budget), "spent": out["spent"] + more["spent"], "results": sorted(out["results"], key=lambda r: -r["claim"])}
 
 
@@ -1649,6 +1651,7 @@ def search(folder, seed, budget, jobs, log, groups=False, save=lambda best: None
                 more = dict(zip(some, measure.measured(e, [(rows[i][0], rows[i][2].program, LOOSE_CAP_MARGIN * rows[i][2].spent + TRY_SLACK) for i in some], spent + measure_money)))
         else:
             more = {}
+        peaks = measure.highest(more[i] for i in some)
         log(f"{'measured the most expensive' if timed else 'no times'}, spent {e.spent - spent:.3g} more; {e.told()}")
         spent = e.spent
         late = [i for i, (*_, x) in enumerate(rows) if x.time >= CAUSE_COST]
@@ -1667,7 +1670,7 @@ def search(folder, seed, budget, jobs, log, groups=False, save=lambda best: None
         as_known = [{"target": target_name(t), "claim": x.ins, **measure.estimate(x, None), "known": known_cost(e, t, x), "program": x.program} for t, x in known.items()]
         return {"component": e.schema.raw["component"], "seed": seed, "budget_ins": int(budget), "spent": int(e.spent), "odd": f.odd, "held_once": f.once, **({"learned": s.source.learned()} if compared else {}), **({"on": on} if (on := e.on) else {}),
                 "variants": [{"target": ("step:" if PART_SEPARATOR in t else "call:") + t, "claim": cost, "program": p} for t, cost, p in variants],
-                **({"unconfirmed": as_known} if as_known else {}),
+                **({"unconfirmed": as_known} if as_known else {}), **({"peaks": peaks} if peaks else {}),
                 "results": [*(r for r in slower_ones([*as_known, *results]) if "known" not in r), *front]}
     finally:
         e.close()
@@ -1727,7 +1730,7 @@ def main():
         print(*places.listed(res["results"]), sep="\n")
     for t, x in res["held_once"].items():
         print(f"{t} does not count, it was expensive in one {x['only']} of {len(x['costs'])}: {', '.join(f'{v:,}' for v in x['costs'])}")
-    print(*measure.loaded([r.get("measured") for r in res["results"]]), sep="\n")
+    print(*measure.loaded([r.get("measured") for r in res["results"]]), *measure.peaks_told(res.get("peaks", ()), schema.sent), sep="\n")
     print(f"programs in {out}")
 
 

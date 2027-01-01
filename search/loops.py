@@ -25,7 +25,7 @@ import replay
 import take
 import wake
 from engine import (
-    CLEARLY_MORE, CONFIRM_SEEDS, COST_FIELDS, INSTRUCTIONS_PER_SECOND, LEAST_RATE, LONG_LOOP_ROUNDS, LOOP_ROUNDS,
+    ANSWER_FIELDS, CLEARLY_MORE, CONFIRM_SEEDS, COST_FIELDS, COST_GUESS_MARGIN, INSTRUCTIONS_PER_SECOND, LEAST_RATE, LONG_LOOP_ROUNDS, LOOP_ROUNDS,
     LOOP_TIMES, LOOP_TOTALS, MICROSECONDS_PER_SECOND, OUTSIDE, REFUSED, STEADY_SHARE, UNLIMITED_BUDGET, Budget, Engine, Schema, Shared, caller,
     in_turns, is_plain_list, later_refused, long_lists, loop_columns, loop_drifts, loop_key, loop_left, loop_payer, loop_period, loop_rare,
     loop_rates, loop_seconds, loop_settled, loop_span, most_expensive,
@@ -50,6 +50,7 @@ EVERY_CALL_ALIKE, MIDDLE = "every call alike", "_middle"
 COMBED_WAYS, COMBED_LEAD, COMB_RUNS = 1000, 1.2, 20
 # about what these changes took before slices held them to a share; with 0.3 one of two searches lost most of its rate (one seed)
 COMB_TIME_SHARE = 0.65
+CONFIRMED_FIELDS = [*ANSWER_FIELDS, *LOOP_TIMES, "held", *measure.PEAK_FIELDS.values()]
 # short, so that a heavy loop does not use up the share of a light one
 COMB_SLICE_S = 2
 TIMED_WORK, LAST_PRIORITY, CYCLE_PRIORITY = ("mix", "saved", "unfold", "known", "carry", "judge", "cycles", "wind", "late", "comb", "climb"), 1e9, 1e8
@@ -253,12 +254,17 @@ def scaled(n, tail):
     return max(FIRST_ROUNDS, n // turns(tail))
 
 
-def wound(schema, tail, rounds, event, refill, by, on):
+def rounds_in_one(tail, rounds, on=True):
     inner = copied_all(tail)
     for leaf in (x for s in inner for x in nodes(s) if "c" in x):
         for name, v in leaf["a"].items():
             if isinstance(v, dict):
                 leaf["a"][name] = {**v, "k": [v.get("r", 0), *v.get("k", [])], "r": v.get("r", 0) * rounds * on}
+    return inner
+
+
+def wound(schema, tail, rounds, event, refill, by, on):
+    inner = rounds_in_one(tail, rounds, on)
     inner = renamed(schema, inner, lambda k, v: {"r": v.get("r", 0) + by[k]} if k in by else {})
     between = renamed(schema, [*event, *shifted(schema, refill, by)], lambda k, v: {"r": by.get(k, 0)})
     return flat([{"n": rounds, "s": inner, "pass": True}]) + between
@@ -353,13 +359,13 @@ class Loops:
         self.timed = timed
         self.e, self.s, self.cap, self.out, self.seed, self.given = engine, engine.schema, cap, out, seed, given
         self.start = self.begun = time.time()
-        self.balanced = False
+        self.balanced, self.confirmed_before, self.looked_at = False, [], []
         self.width, self.by_money = engine.jobs, bool(money)
         self.seconds = money / self.width / PROCESS_SPEED if money else seconds
         self.slack = seconds / self.seconds
         self.aside, self.combs, self.pool, self.done, self.todo, self.lost, self.ways, self.old, self.hand, self.first, self.rest, self.failed, self.open, self.waiting = {}, {}, {}, {}, [], [], {}, {}, set(), None, [], set(), [], {}
         self.sums, self.journal = Shared({"tried": 0, "steady": 0, "written": 0, "aside": 0, "second": 0, "given": 0, "busy": 0}), engine.journal
-        self.budget = Budget(engine, money, deadline=self.start + self.seconds, clock=self.now, phases=(*TIMED_WORK, "waiting", "groups", "wake", "search", "grow", "prove", "restart", "polish", "shake", "measure"))
+        self.budget = Budget(engine, money, deadline=self.start + self.seconds, clock=self.now, phases=(*TIMED_WORK, "waiting", "groups", "wake", "search", "grow", "prove", "restart", "polish", "shake", "measure", "held"))
         self.journal.on.update({f.__name__: f for f in (self.plan, self.take, self.add, self.settle, self.note, self.comb_of, self.paid_for, self.fail)}, judged=lambda steps: self.waiting.pop(steps, None))
         self.lock, self.tell = self.journal.lock, self.journal.tell
         self.calls = [n for n in self.s.calls if n not in self.s.outside and not self.s.calls[n].get("auto") and n not in self.s.build]
@@ -1170,7 +1176,7 @@ class Loops:
     def paced(self, x, pace, least):
         found, n = None, 2 * LOOP_ROUNDS if turns(x.tail) == 1 else x.long
         while True:
-            a = self.e.ask({**fair(x.before, x.tail, n, "end", pace)}, self.money() // (2 if found else 1))
+            a = self.e.ask({**fair(x.before, x.tail, n, "end", pace), "only": CONFIRMED_FIELDS}, self.money() // (2 if found else 1))
             l = a and ran(a, is_refused(x.key[0]))
             if a and a.get("odd"):
                 return None
@@ -1184,7 +1190,7 @@ class Loops:
             most = [max(v, rows[0][name]) for v, name, rows in zip(now, self.rates, found)]
             if most[0] < LEAST_RATE or all(v < low for v, low in zip(most, least)):
                 return None
-            more = {"pass_s": pace, "pass_ins": max(l["pass"][seen // 2:]), **self.inner(x, a, seen)}
+            more = {"pass_s": pace, "pass_ins": max(l["pass"][seen // 2:]), **self.inner(x, a, seen), **self.heap(a, l, seen, len(x.before))}
             found = [[{**row, **more} for row in rows] for rows in found]
             ends, enough = all(v < STEADY_SHARE * max(row[name] for row in rows) for v, name, rows in zip(now, self.rates, found)), x.many(8 * LOOP_ROUNDS)
             if clear or a.get("stopped") or ends and n >= enough:
@@ -1192,6 +1198,10 @@ class Loops:
             n = enough if (ends or loop_period(l)) and n < enough else x.long
             if x.setup + 2 * seen * x.each > self.money() // 2:
                 return found
+
+    def heap(self, a, l, rounds, since):
+        high = max(measure.peaks(a.get("calls", {}), self.s, since).items(), key=lambda t: t[1]["bytes"], default=None)
+        return {**({"heap_rise": round(measure.last_third(l["held"], l.get("looks") or range(rounds), rounds), 1), "heap_rise_rounds": rounds} if "held" in l else {}), **({"heap_peak": high[1]["bytes"], "heap_peak_of": high[0]} if high else {})}
 
     def checked(self, x, pace):
         def run(tail, seed):
@@ -1406,9 +1416,7 @@ class Loops:
         self.sums["written"] = time.time()
         told = self.told(self.standing())
         rough = [{**self.rough(k, l[0]), "unconfirmed": True} for k, l in self.ranked().items() if k not in self.done and (k in told or not reached(k))] + self.open
-        part = Path(f"{self.out}.{os.getpid()}.part")
-        part.write_text(json.dumps([{**row, "component": self.s.raw["component"], "seed": self.seed, **({"on": self.on} if self.on else {})} for row in self.results() + rough]))
-        part.replace(self.out)
+        in_one_piece(self.out, json.dumps([{**row, "component": self.s.raw["component"], "seed": self.seed, **({"on": self.on} if self.on else {})} for row in self.results() + rough]))
 
     def rough(self, key, x):
         return {"list": self.rates[key[2]], "who": key[0], "call": key[1], **dict(zip(self.rates, x.values)), "rounds": LOOP_ROUNDS, **self.source(x), "program": looped(x.before, x.tail, LOOP_ROUNDS)}
@@ -1634,6 +1642,7 @@ class Loops:
                 with self.budget.phase("measure", seconds=self._left(1)):
                     best = sorted(self.in_order(lambda key: self.done[key].rows[key[2]][self.rates[key[2]]]), key=lambda key: key[2])
                     for key, m in zip(best, measure.measured(self.e, [(key[1], self.done[key].rows[key[2]]["program"], self.money()) for key in best], math.inf)):
+                        measure.highest([m])
                         self.tell("note", key, {"measured": m} if m else {})
         return self.ended()
 
@@ -1646,7 +1655,57 @@ class Loops:
     def ended(self):
         self.open, self.pool = [*self.unconfirmed(), *(d for l in self.waiting.values() for d in l)], {}
         self.write()
+        self.look_at_heap()
         return self.results()
+
+    def look_at_heap(self):
+        text = lambda row: json.dumps(row["program"]["steps"])
+        before, rows = {text(row): row for row in self.confirmed_before}, collections.defaultdict(list)
+        for row in (row for row in self.results() if "heap_rise" in row):
+            rows[text(row)].append(row)
+            row.update({k: before[text(row)][k] for k in measure.HEAP_RESULTS if k in before.get(text(row), {})})
+        light = lambda l: sorted((row for row in l if measure.unseen(row)), key=lambda row: row["ins"])
+        some = [*light(before.values()), *light(l[0] for k, l in rows.items() if k not in before or not measure.unseen(before[k]))]
+        if some:
+            spent = self.e.spent
+            with self.budget.phase("held", seconds=self._left(1)):
+                found = {text(row): x for row, x in zip(some, self.e.map(self.kept_by_the_component, some)) if x}
+            for k, x in found.items():
+                for row in (*rows.get(k, ()), *([before[k]] if k in before else [])):
+                    row.update(x)
+            self.looked_at = [before[k] for k in found if k in before and k not in rows]
+            late = sum(map(measure.unseen, some))
+            self.e.log(f"{len(some)} confirmed loops whose heap still rose: {len(found)} ran again to see who made what stays, {late} had no turn or not all of it and come first next time, spent {self.e.spent - spent:.3g}")
+            self.write()
+            if self.out and self.confirmed_before:
+                in_one_piece(Path(f"{self.out}.heap"), json.dumps(found))
+
+    def kept_by_the_component(self, row):
+        steps, at, n = row["program"]["steps"], row["program"]["loop"]["from"], measure.GROWTH_ROUNDS
+        before, tail, quarter = steps[:at], steps[at:], shrunk(steps[at:], 1 / 4)
+
+        def run(tail, size):
+            if COST_GUESS_MARGIN * size * n * row["ins"] > self.money():
+                return None, True
+            a, cut = self.cut_off(lambda: self.e.ask({**fair(before, tail, n, life=row.get("pass_s")), "only": measure.GROWTH_FIELDS}, self.money(), exe="worker_full"))
+            return a and measure.growth(a["loop"], len(a["loop"]["ins"]) - bool(a.get("stopped"))), cut and not a
+        first, cut = ({k: row[k] for k in measure.HEAP_RESULTS if k in row}, False) if "heap_rounds" in row else run(tail, 1)
+        if cut:
+            return None
+        if not first or first["heap_rounds"] < n or first.get("heap_own", 0) < measure.LEAST_GROWTH:
+            return {"heap_rounds": 0, **(first or {}), "heap_done": 1}
+        for size, other in ((4, [{"n": 4, "s": rounds_in_one(tail, 4)}]), *([(1 / 4, quarter)] if quarter != tail else [])):
+            second, cut = run(other, size)
+            if not cut:
+                whole = second and second["heap_rounds"] >= n
+                return {**first, **({"heap_own": 0} if whole and second.get("heap_own", 0) < size * measure.LEAST_GROWTH else {}), "heap_sizes": 1 + bool(whole), "heap_done": 1}
+        return {**first, "heap_sizes": 1}
+
+
+def in_one_piece(path, text):
+    part = Path(f"{path}.{os.getpid()}.part")
+    part.write_text(text)
+    part.replace(path)
 
 
 def given(files, schema, least):
@@ -1706,7 +1765,7 @@ def front_told(o, schema):
     return ["with the setting " + ", ".join(chosen)] * bool(chosen) + [f"after {', '.join(made)}, which nobody outside can bring about"] * bool(made)
 
 
-def print_loops(out, schema):
+def print_loops(out, schema, looked_at=()):
     sent, one, beside = schema.sent, schema.one, [p["name"] for p in schema.prices]
     slow = [take.TIME_COLUMN + rate for rate in schema.rates]
     titles = [(name, False, title) for name, title in zip(schema.rates, (f"most work per {one}", "most work per second"))]
@@ -1728,7 +1787,8 @@ def print_loops(out, schema):
             print(f"  {o['who']:6} {o['call']:28} {o[schema.rates[0]]:>10,.0f} per {one} {o['per_second'] / INSTRUCTIONS_PER_SECOND:>8.3%} busy {o['ins']:>14,} per round {paid[0]} {o['wait_s']:>6} s wait {paid[1]} setup  " + "; ".join(more))
             if "measured" in o:
                 print(f"         a round takes {measure.told(o['measured'])}")
-    print(*measure.loaded([o.get("measured") for o in out]), sep="\n")
+    high = [{"call": o["heap_peak_of"], "bytes": o["heap_peak"], "a_round": o[sent]} for o in out if "heap_peak" in o]
+    print(*measure.loaded([o.get("measured") for o in out]), *measure.peaks_told(measure.largest(high), sent), *measure.growth_told([*out, *looked_at], sent), sep="\n")
 
 
 def main():
@@ -1763,6 +1823,7 @@ def main():
         e.check_seeds()
         l = Loops(e, a.cap, a.seconds, a.out, a.seed, a.given, not a.untimed, a.budget)
         l.on = e.on
+        l.confirmed_before = [] if a.groups else [d for d in [*before, *known] if "share" in d or d.get("what") == "loop" and take.steady(d) and not d.get("old")]
         out = l.groups(a.setups, a.balance) if a.groups else l.search(programs, loops, inner, hand, saved, [] if a.forget else [d["program"]["steps"] for _, d in replay.load([]) if d["component"] != a.component], woken=woken, waiting=[d for d in known if d["what"] == "open"], ahead=ahead_of_all(known, saved[1]), only=a.confirm)
     finally:
         e.close()
@@ -1772,7 +1833,7 @@ def main():
     print(e.told())
     if l.lost:
         print(f"found but not confirmed in time, per {e.schema.one} (the next run with this file starts from them): " + ", ".join(l.lost))
-    print_loops(out, e.schema)
+    print_loops(out, e.schema, l.looked_at)
 
 
 if __name__ == "__main__":
