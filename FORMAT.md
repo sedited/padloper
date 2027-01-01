@@ -90,7 +90,7 @@ A call that ran, but whose component would not take what it was handed, as a who
  "calls":{"Add":{"calls":..,"skipped":..,"refused":..,"ins":..,"max":..,"max_step":..,"max_at":..,"max_kins":..,"max_l2":..,"max_allocs":..,"max_peak":..,"max_ret":..},...},
  "whole":{"Add":{"PART":{"max":..,"max_step":..,"max_at":..,"with":{"NAME":..}},...},...},
  "loop":{"ins":[one for each round],"kins":[..],"l2":[..],"allocs":[..],"skipped":[..],"refused":[..],"sent":[..],"waited":[..],"paid":{"NAME":[..]},"pass":[..],
-         "calls":{"Add":..},"meters":[[..],..],"looks":[..],"digest":[..],"shape":[..],"stable":true,"cost":..},
+         "calls":{"Add":..},"meters":[[..],..],"looks":[..],"held":[..],"digest":[..],"shape":[..],"stable":true,"cost":..},
  "meters":{..},"digest":"..","shape":"..","odd":..,"stopped":true,"full":true,"cut":[step,at],"heap":..,"setup":..,"tries":[ANSWER,...],
  "spent":..}
 ```
@@ -105,6 +105,7 @@ What it costs:
 
 What state it left:
 - `meters`: the fill levels. `digest`: everything that can be seen of the state. `shape`: the same without the numbers of objects and without absolute time. Neither may change the component.
+- `loop.held`, optional: the whole heap of the process at the end of each round, with `looks` only of those rounds, read outside of everything that is measured and without what the worker itself writes down for a round. It has the component's memory and also what the adapter keeps for itself, so by this number alone no loop grows: an adapter that remembers every object it made grows too.
 - `loop.stable`: `shape` was the same after each of at least 3 rounds. `loop.cost`: the least `ins` of a round after the first, 0 if the loop is not stable.
 - `ret`: what the last call returned, as a number.
 - `made`, only with `"make":true`: `[{"value":[..],"ins":..,"sent":..},...]`, what the program made that arguments of other components take, each once, with what it cost here and how much of `sent` it takes there.

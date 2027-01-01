@@ -21,6 +21,7 @@
 #include <malloc.h>
 #include <map>
 #include <new>
+#include <optional>
 #include <poll.h>
 #include <set>
 #include <span>
@@ -925,6 +926,7 @@ struct Runner {
     static std::string hex(u64 v) { char b[20]; snprintf(b, sizeof b, "\"%016llx\"", (unsigned long long)v); return b; }
     static void dear(std::string& o, const std::string& k, const Dear& d) { put(o, k, d.ins); put(o, k + "_step", d.step); put(o, k + "_at", d.at); }
     template <typename T> void arr(std::string& o, const char* k, const std::vector<T>& v, bool always = false) const { if (!always && !want(k)) return; o += '"'; o += k; o += "\":["; for (size_t i = 0; i < v.size(); ++i) { if (i) o += ','; o += std::to_string(v[i]); } o += "],"; }
+    static void numbers(std::string& o, const char* k, const Pages& v) { const i64* const x = reinterpret_cast<const i64*>(v.p); o += '"'; o += k; o += "\":["; for (size_t i = 0; i < v.n / sizeof *x; ++i) { if (i) o += ','; o += std::to_string(x[i]); } o += "],"; }
     void hexarr(std::string& o, const char* k, const std::vector<u64>& v) const { if (!want(k)) return; o += '"'; o += k; o += "\":["; for (size_t i = 0; i < v.size(); ++i) { if (i) o += ','; o += hex(v[i]); } o += "],"; }
     void put_meters(std::string& o, const std::vector<i64>& v) const { if (!want("meters")) return; o += "\"meters\":{"; for (size_t i = 0; i < v.size(); ++i) put(o, sc.meters[i].name, v[i]); close(o); o += ','; }
     static void close(std::string& o) { if (o.back() == ',') o.pop_back(); o += '}'; }
@@ -946,7 +948,9 @@ struct Runner {
         const int n = p.steps.size(); const int from = p.rounds ? p.from : n;
         until(from);
         std::vector<u64> li, lk, ll, la, lsk, lre, lse, lwa, lpa, ld, lsh; std::vector<Amounts> lpr; std::vector<std::vector<i64>> lme; std::vector<u64> before(cs.size()); bool stable = false; u64 cost = 0;
+        std::optional<Pages> left; i64 notes = 0, now = 0; // the heap at the end of the rounds, kept outside of it; what the lists here take of the heap
         if (p.rounds) {
+            if (want("held")) left.emplace();
             for (i64 r = 0; r < p.rounds && !stopped; ++r) {
                 Amounts pr{}; const auto count = [&](i64 sign) { for (int i = p.from; i <= p.to; ++i) for (size_t k = 0; k < pr.size(); ++k) pr[k] += sign * ss[i].paid[k]; }; count(-1);
 #ifdef PADLOPER_FULL
@@ -956,14 +960,17 @@ struct Runner {
                 Cost t0; u64 sk0 = 0, se = 0, wa = 0; for (int i = p.from; i <= p.to; ++i) { t0.ins += ss[i].sum.ins; t0.kins += ss[i].sum.kins; t0.l2 += ss[i].sum.l2; t0.allocs += ss[i].sum.allocs; sk0 += ss[i].skipped; se -= ss[i].sent; wa -= ss[i].waited; }
                 for (int i = p.from; i <= p.to && !stopped; ++i) run_top(i, r + 1 == p.rounds);
                 Cost t1; u64 sk1 = 0; for (int i = p.from; i <= p.to; ++i) { t1.ins += ss[i].sum.ins; t1.kins += ss[i].sum.kins; t1.l2 += ss[i].sum.l2; t1.allocs += ss[i].sum.allocs; sk1 += ss[i].skipped; se += ss[i].sent; wa += ss[i].waited; }
-                li.push_back(t1.ins - t0.ins); lk.push_back(t1.kins - t0.kins); ll.push_back(t1.l2 - t0.l2); la.push_back(t1.allocs - t0.allocs); lsk.push_back(sk1 - sk0); if (refused || !lre.empty()) { lre.resize(r); lre.push_back(refused); } lse.push_back(se); lwa.push_back(wa);
+                now = g_live; li.push_back(t1.ins - t0.ins); lk.push_back(t1.kins - t0.kins); ll.push_back(t1.l2 - t0.l2); la.push_back(t1.allocs - t0.allocs); lsk.push_back(sk1 - sk0); if (refused || !lre.empty()) { lre.resize(r); lre.push_back(refused); } lse.push_back(se); lwa.push_back(wa);
                 count(1); lpr.push_back(pr);
 #ifdef PADLOPER_FULL
                 rounds.push_back(turn);
 #endif
-                pass(); lpa.push_back(std::exchange(passed, 0)); lwa.back() += std::exchange(gone, 0);
+                notes += g_live - now; pass();
+                now = g_live; lpa.push_back(std::exchange(passed, 0)); lwa.back() += std::exchange(gone, 0);
                 lme.emplace_back(); if (want("meters")) c.meters(lme.back());
                 if (p.digest != "none" && (p.looks.empty() || std::binary_search(p.looks.begin(), p.looks.end(), r))) { u64 d, s; c.digest(d, s); ld.push_back(d); lsh.push_back(s); }
+                notes += g_live - now;
+                if (left && (p.looks.empty() || std::binary_search(p.looks.begin(), p.looks.end(), r))) { const i64 v = g_live - notes; left->add(reinterpret_cast<const char*>(&v), sizeof v); }
             }
             stable = !stopped && p.looks.empty() && lsh.size() >= 3 && std::all_of(lsh.begin(), lsh.end(), [&](u64 x) { return x == lsh[0]; });
             if (stable) cost = *std::min_element(li.begin() + 1, li.end());
@@ -1028,7 +1035,7 @@ struct Runner {
         }
         if (want("whole")) { close(o); o += ','; }
         if (p.rounds && want("loop")) {
-            o += "\"loop\":{"; arr(o, "ins", li); arr(o, "kins", lk); arr(o, "l2", ll); arr(o, "allocs", la); arr(o, "skipped", lsk); if (!lre.empty()) arr(o, "refused", lre); arr(o, "sent", lse); arr(o, "waited", lwa); if (want("paid")) { o += "\"paid\":{"; for (size_t k = 0; k < sc.prices.size(); ++k) { std::vector<i64> one; for (const auto& x : lpr) one.push_back(x[k]); arr(o, sc.prices[k].name.c_str(), one, true); } close(o); o += ','; } if (p.pass >= 0) arr(o, "pass", lpa); o += "\"calls\":{"; for (size_t i = 0; i < cs.size(); ++i) if (before[i]) put(o, sc.calls[i].name, before[i]); close(o); o += ",\"meters\":["; for (size_t r = 0; r < lme.size(); ++r) { o += r ? ",[" : "["; for (size_t i = 0; i < lme[r].size(); ++i) o += (i ? "," : "") + std::to_string(lme[r][i]); o += ']'; } o += "],"; if (!p.looks.empty()) arr(o, "looks", p.looks); hexarr(o, "digest", ld); hexarr(o, "shape", lsh);
+            o += "\"loop\":{"; arr(o, "ins", li); arr(o, "kins", lk); arr(o, "l2", ll); arr(o, "allocs", la); arr(o, "skipped", lsk); if (!lre.empty()) arr(o, "refused", lre); arr(o, "sent", lse); arr(o, "waited", lwa); if (want("paid")) { o += "\"paid\":{"; for (size_t k = 0; k < sc.prices.size(); ++k) { std::vector<i64> one; for (const auto& x : lpr) one.push_back(x[k]); arr(o, sc.prices[k].name.c_str(), one, true); } close(o); o += ','; } if (p.pass >= 0) arr(o, "pass", lpa); o += "\"calls\":{"; for (size_t i = 0; i < cs.size(); ++i) if (before[i]) put(o, sc.calls[i].name, before[i]); close(o); o += ",\"meters\":["; for (size_t r = 0; r < lme.size(); ++r) { o += r ? ",[" : "["; for (size_t i = 0; i < lme[r].size(); ++i) o += (i ? "," : "") + std::to_string(lme[r][i]); o += ']'; } o += "],"; if (!p.looks.empty()) arr(o, "looks", p.looks); if (left) numbers(o, "held", *left); hexarr(o, "digest", ld); hexarr(o, "shape", lsh);
             o += std::string("\"stable\":") + (stable ? "true," : "false,"); field(o, "cost", cost); close(o); o += ',';
         }
         // A call that was cut off leaves the component half changed: even walking its containers may never end.
