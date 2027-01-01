@@ -48,6 +48,7 @@ static void random();                                      optional: fixes what 
 - **What the component refuses** is for the component to say: the adapter hands it on, sets `refused` if the component did not take it as a whole, and returns true. The call was made and its cost counts. This matters most for a call with `finish`: after a refusal the searches do not take the calls before it for ones that worked, and list loops of refused rounds apart.
 - **What it costs to bring a call about** is said by exec(): `sent` is what the searches divide by, `waited` the time in microseconds, `paid[i]` the other prices of the schema, in their order. Without `sent` no loop can be listed, because loops are compared by instructions for each unit of it.
 - **Limits.** `use(LIMIT, used, floor, of)` says how far a call went toward a limit of the schema, so the search knows how far a number can still go up.
+- **What the adapter allocates inside a measured call**, in a callback that stands for something else, is taken for the component's. `padloper::OwnWork own;` at the begin of such a callback says that it is not; only worker_full listens to it, in the other workers it is nothing.
 - **Another seed** makes a second component in the same process, so the constructor must not do what may happen only once.
 - `digest()` must not change the component. If looking at it does, `in_copy()` looks in a copy of the process.
 

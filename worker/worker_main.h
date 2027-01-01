@@ -197,9 +197,33 @@ struct Inside {
         return f();
     }
 };
+// Which pieces that are alive were made inside a measured call, one bit for each 16 bytes of address; the rest was made outside. Only for
+// programs that ask, because it takes time in every allocation.
+struct Marks {
+    static constexpr int SPACE = 47; // bits of an address
+    static inline bool on{false}; static inline const u64* within{nullptr}; static inline int own{0}; static inline i64 inside{0}, back{0}; // `within`: not 0 while a call is measured
+    static inline u64 *made{nullptr}, *mine{nullptr};
+    static void begin(const u64& running)
+    {
+        const auto map = [] { void* p = mmap(nullptr, size_t{1} << (SPACE - 4 - 3), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0); return p == MAP_FAILED ? nullptr : static_cast<u64*>(p); };
+        if (!made) { made = map(); mine = map(); }
+        within = &running; inside = back = 0; on = made && mine;
+    }
+    static bool flip(u64* bits, uintptr_t p) { u64& x = bits[p >> 10]; const u64 b = u64{1} << (p >> 4 & 63); x ^= b; return x & b; }
+    static bool has(const u64* bits, uintptr_t p) { return bits[p >> 10] >> (p >> 4 & 63) & 1; }
+    static void add(const void* q, i64 size) { const auto p = uintptr_t(q); if (!p || !*within) return; flip(made, p); inside += size; if (own) { flip(mine, p); back += size; } }
+    static void take(const void* q, i64 size) { const auto p = uintptr_t(q); if (!p || !has(made, p)) return; flip(made, p); inside -= size; if (has(mine, p)) { flip(mine, p); back -= size; } }
+};
+#define PADLOPER_MADE(p, size) if (padloper::Marks::on) [[unlikely]] padloper::Marks::add(p, size)
+#define PADLOPER_GONE(p, size) if (padloper::Marks::on) [[unlikely]] padloper::Marks::take(p, size)
 #define PADLOPER_INSIDE(call) if (padloper::Inside::by) [[unlikely]] return padloper::Inside::count([&] { return call; })
+// What an adapter does for itself inside a measured call, in a callback for example: what it allocates as long as one of these lives is not the component's.
+struct OwnWork { OwnWork() { ++Marks::own; } ~OwnWork() { --Marks::own; } };
 #else
+#define PADLOPER_MADE(p, size)
+#define PADLOPER_GONE(p, size)
 #define PADLOPER_INSIDE(call)
+struct OwnWork { OwnWork() {} };
 #endif
 
 struct Meter {
@@ -954,7 +978,7 @@ struct Runner {
     static std::string hex(u64 v) { char b[20]; snprintf(b, sizeof b, "\"%016llx\"", (unsigned long long)v); return b; }
     static void dear(std::string& o, const std::string& k, const Dear& d) { put(o, k, d.ins); put(o, k + "_step", d.step); put(o, k + "_at", d.at); }
     template <typename T> void arr(std::string& o, const char* k, const std::vector<T>& v, bool always = false) const { if (!always && !want(k)) return; o += '"'; o += k; o += "\":["; for (size_t i = 0; i < v.size(); ++i) { if (i) o += ','; o += std::to_string(v[i]); } o += "],"; }
-    static void numbers(std::string& o, const char* k, const Pages& v) { const i64* const x = reinterpret_cast<const i64*>(v.p); o += '"'; o += k; o += "\":["; for (size_t i = 0; i < v.n / sizeof *x; ++i) { if (i) o += ','; o += std::to_string(x[i]); } o += "],"; }
+    static void numbers(std::string& o, const char* k, const Pages& v, size_t from = 0, size_t each = 1) { const i64* const x = reinterpret_cast<const i64*>(v.p); o += '"'; o += k; o += "\":["; for (size_t i = from; i < v.n / sizeof *x; i += each) { if (i != from) o += ','; o += std::to_string(x[i]); } o += "],"; }
     void hexarr(std::string& o, const char* k, const std::vector<u64>& v) const { if (!want(k)) return; o += '"'; o += k; o += "\":["; for (size_t i = 0; i < v.size(); ++i) { if (i) o += ','; o += hex(v[i]); } o += "],"; }
     void put_meters(std::string& o, const std::vector<i64>& v) const { if (!want("meters")) return; o += "\"meters\":{"; for (size_t i = 0; i < v.size(); ++i) put(o, sc.meters[i].name, v[i]); close(o); o += ','; }
     static void close(std::string& o) { if (o.back() == ',') o.pop_back(); o += '}'; }
@@ -972,13 +996,22 @@ struct Runner {
     std::string run()
     {
         if (p.make) { Component::making = true; Component::made.clear(); }
+#ifdef PADLOPER_FULL
+        if (p.rounds && want("made")) Marks::begin(m.begun);
+#endif
         start = m.now = m.ins.read();
         const int n = p.steps.size(); const int from = p.rounds ? p.from : n;
         until(from);
         std::vector<u64> li, lk, ll, la, lsk, lre, lse, lwa, lpa, ld, lsh; std::vector<Amounts> lpr; std::vector<std::vector<i64>> lme; std::vector<u64> before(cs.size()); bool stable = false; u64 cost = 0;
+#ifdef PADLOPER_FULL
+        std::optional<Pages> by; // made inside measured calls by the component, by the adapter, and outside of them
+#endif
         std::optional<Pages> left; i64 notes = 0, now = 0; // the heap at the end of the rounds, kept outside of it; what the lists here take of the heap
         if (p.rounds) {
             if (want("held")) left.emplace();
+#ifdef PADLOPER_FULL
+            if (Marks::on) by.emplace();
+#endif
             for (i64 r = 0; r < p.rounds && !stopped; ++r) {
                 Amounts pr{}; const auto count = [&](i64 sign) { for (int i = p.from; i <= p.to; ++i) for (size_t k = 0; k < pr.size(); ++k) pr[k] += sign * ss[i].paid[k]; }; count(-1);
 #ifdef PADLOPER_FULL
@@ -998,7 +1031,12 @@ struct Runner {
                 lme.emplace_back(); if (want("meters")) c.meters(lme.back());
                 if (p.digest != "none" && (p.looks.empty() || std::binary_search(p.looks.begin(), p.looks.end(), r))) { u64 d, s; c.digest(d, s); ld.push_back(d); lsh.push_back(s); }
                 notes += g_live - now;
-                if (left && (p.looks.empty() || std::binary_search(p.looks.begin(), p.looks.end(), r))) { const i64 v = g_live - notes; left->add(reinterpret_cast<const char*>(&v), sizeof v); }
+                if (p.looks.empty() || std::binary_search(p.looks.begin(), p.looks.end(), r)) {
+                    const i64 v = g_live - notes; if (left) left->add(reinterpret_cast<const char*>(&v), sizeof v);
+#ifdef PADLOPER_FULL
+                    if (const i64 x[]{Marks::inside - Marks::back, Marks::back, v - Marks::inside}; by) by->add(reinterpret_cast<const char*>(x), sizeof x);
+#endif
+                }
             }
             stable = !stopped && p.looks.empty() && lsh.size() >= 3 && std::all_of(lsh.begin(), lsh.end(), [&](u64 x) { return x == lsh[0]; });
             if (stable) cost = *std::min_element(li.begin() + 1, li.end());
@@ -1064,7 +1102,11 @@ struct Runner {
         }
         if (want("whole")) { close(o); o += ','; }
         if (p.rounds && want("loop")) {
-            o += "\"loop\":{"; arr(o, "ins", li); arr(o, "kins", lk); arr(o, "l2", ll); arr(o, "allocs", la); arr(o, "skipped", lsk); if (!lre.empty()) arr(o, "refused", lre); arr(o, "sent", lse); arr(o, "waited", lwa); if (want("paid")) { o += "\"paid\":{"; for (size_t k = 0; k < sc.prices.size(); ++k) { std::vector<i64> one; for (const auto& x : lpr) one.push_back(x[k]); arr(o, sc.prices[k].name.c_str(), one, true); } close(o); o += ','; } if (p.pass >= 0) arr(o, "pass", lpa); o += "\"calls\":{"; for (size_t i = 0; i < cs.size(); ++i) if (before[i]) put(o, sc.calls[i].name, before[i]); close(o); o += ",\"meters\":["; for (size_t r = 0; r < lme.size(); ++r) { o += r ? ",[" : "["; for (size_t i = 0; i < lme[r].size(); ++i) o += (i ? "," : "") + std::to_string(lme[r][i]); o += ']'; } o += "],"; if (!p.looks.empty()) arr(o, "looks", p.looks); if (left) numbers(o, "held", *left); hexarr(o, "digest", ld); hexarr(o, "shape", lsh);
+            o += "\"loop\":{"; arr(o, "ins", li); arr(o, "kins", lk); arr(o, "l2", ll); arr(o, "allocs", la); arr(o, "skipped", lsk); if (!lre.empty()) arr(o, "refused", lre); arr(o, "sent", lse); arr(o, "waited", lwa); if (want("paid")) { o += "\"paid\":{"; for (size_t k = 0; k < sc.prices.size(); ++k) { std::vector<i64> one; for (const auto& x : lpr) one.push_back(x[k]); arr(o, sc.prices[k].name.c_str(), one, true); } close(o); o += ','; } if (p.pass >= 0) arr(o, "pass", lpa); o += "\"calls\":{"; for (size_t i = 0; i < cs.size(); ++i) if (before[i]) put(o, sc.calls[i].name, before[i]); close(o); o += ",\"meters\":["; for (size_t r = 0; r < lme.size(); ++r) { o += r ? ",[" : "["; for (size_t i = 0; i < lme[r].size(); ++i) o += (i ? "," : "") + std::to_string(lme[r][i]); o += ']'; } o += "],"; if (!p.looks.empty()) arr(o, "looks", p.looks); if (left) numbers(o, "held", *left);
+#ifdef PADLOPER_FULL
+            if (by) { o += "\"made\":{"; for (int i = 0; i < 3; ++i) numbers(o, std::array{"component", "returned", "outside"}[i], *by, i, 3); close(o); o += ','; }
+#endif
+            hexarr(o, "digest", ld); hexarr(o, "shape", lsh);
             o += std::string("\"stable\":") + (stable ? "true," : "false,"); field(o, "cost", cost); close(o); o += ',';
         }
         // A call that was cut off leaves the component half changed: even walking its containers may never end.
@@ -1361,23 +1403,24 @@ void* __real_malloc(size_t); void __real_free(void*); void* __real_calloc(size_t
 __attribute__((visibility("hidden"))) constinit inline uintptr_t padloper_large = padloper::Large::BASE; // not const: read from memory it takes no instruction of its own
 PADLOPER_WHOLE inline void* padloper_take(size_t n)
 {
-    if (void* p = padloper::g_large.take(n)) { padloper::note_alloc(padloper::g_large.size(p)); return p; }
-    void* p = __real_malloc(n); padloper::note_alloc(malloc_usable_size(p)); return p;
+    if (void* p = padloper::g_large.take(n)) { padloper::note_alloc(padloper::g_large.size(p)); PADLOPER_MADE(p, padloper::g_large.size(p)); return p; }
+    void* p = __real_malloc(n); padloper::note_alloc(malloc_usable_size(p)); PADLOPER_MADE(p, malloc_usable_size(p)); return p;
 }
-PADLOPER_WHOLE inline void padloper_give(void* p) { padloper::g_live -= padloper::g_large.size(p); padloper::g_large.give(p); }
-void* __wrap_malloc(size_t n) { PADLOPER_INSIDE(__wrap_malloc(n)); if (n >= padloper::Large::LEAST) [[unlikely]] return padloper_take(n); void* p = __real_malloc(n); padloper::note_alloc(malloc_usable_size(p)); return p; }
-void* __wrap_calloc(size_t a, size_t b) { PADLOPER_INSIDE(__wrap_calloc(a, b)); void* p = __real_calloc(a, b); padloper::note_alloc(malloc_usable_size(p)); return p; }
-void __wrap_free(void* p) { PADLOPER_INSIDE(__wrap_free(p)); if (uintptr_t(p) >= padloper_large) [[unlikely]] return padloper_give(p); padloper::g_live -= malloc_usable_size(p); __real_free(p); }
+PADLOPER_WHOLE inline void padloper_give(void* p) { PADLOPER_GONE(p, padloper::g_large.size(p)); padloper::g_live -= padloper::g_large.size(p); padloper::g_large.give(p); }
+void* __wrap_malloc(size_t n) { PADLOPER_INSIDE(__wrap_malloc(n)); if (n >= padloper::Large::LEAST) [[unlikely]] return padloper_take(n); void* p = __real_malloc(n); padloper::note_alloc(malloc_usable_size(p)); PADLOPER_MADE(p, malloc_usable_size(p)); return p; }
+void* __wrap_calloc(size_t a, size_t b) { PADLOPER_INSIDE(__wrap_calloc(a, b)); void* p = __real_calloc(a, b); padloper::note_alloc(malloc_usable_size(p)); PADLOPER_MADE(p, malloc_usable_size(p)); return p; }
+void __wrap_free(void* p) { PADLOPER_INSIDE(__wrap_free(p)); if (uintptr_t(p) >= padloper_large) [[unlikely]] return padloper_give(p); PADLOPER_GONE(p, malloc_usable_size(p)); padloper::g_live -= malloc_usable_size(p); __real_free(p); }
 void* __wrap_realloc(void* q, size_t n)
 {
     PADLOPER_INSIDE(__wrap_realloc(q, n));
     if (uintptr_t(q) >= padloper_large) { void* p = n ? __wrap_malloc(n) : nullptr; if (p) memcpy(p, q, std::min(n, padloper::g_large.size(q))); if (p || !n) padloper_give(q); return p; }
-    padloper::g_live -= malloc_usable_size(q); void* p = __real_realloc(q, n); if (p) padloper::note_alloc(malloc_usable_size(p)); else if (n) padloper::note_alloc(malloc_usable_size(q)); return p;
+    PADLOPER_GONE(q, malloc_usable_size(q)); padloper::g_live -= malloc_usable_size(q); void* p = __real_realloc(q, n); if (p) padloper::note_alloc(malloc_usable_size(p)); else if (n) padloper::note_alloc(malloc_usable_size(q));
+    PADLOPER_MADE(p ? p : n ? q : nullptr, malloc_usable_size(p ? p : n ? q : nullptr)); return p;
 }
 }
 void* operator new(size_t n) { void* p = __wrap_malloc(n); if (!p) throw std::bad_alloc{}; return p; }
 void* operator new[](size_t n) { return operator new(n); }
-void* operator new(size_t n, std::align_val_t al) { PADLOPER_INSIDE(operator new(n, al)); void* p = aligned_alloc(size_t(al), (n + size_t(al) - 1) & ~(size_t(al) - 1)); if (!p) throw std::bad_alloc{}; padloper::note_alloc(malloc_usable_size(p)); return p; }
+void* operator new(size_t n, std::align_val_t al) { PADLOPER_INSIDE(operator new(n, al)); void* p = aligned_alloc(size_t(al), (n + size_t(al) - 1) & ~(size_t(al) - 1)); if (!p) throw std::bad_alloc{}; padloper::note_alloc(malloc_usable_size(p)); PADLOPER_MADE(p, malloc_usable_size(p)); return p; }
 void operator delete(void* p) noexcept { __wrap_free(p); }
 void operator delete[](void* p) noexcept { __wrap_free(p); }
 void operator delete(void* p, size_t) noexcept { __wrap_free(p); }
