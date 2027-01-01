@@ -1666,39 +1666,54 @@ class Loops:
             row.update({k: before[text(row)][k] for k in measure.HEAP_RESULTS if k in before.get(text(row), {})})
         light = lambda l: sorted((row for row in l if measure.unseen(row)), key=lambda row: row["ins"])
         some = [*light(before.values()), *light(l[0] for k, l in rows.items() if k not in before or not measure.unseen(before[k]))]
-        if some:
+        if some or any(measure.surely(row) and "heap_long" not in row for row in (*before.values(), *(l[0] for l in rows.values()))):
             spent = self.e.spent
+            found = {}
+
+            def look(f, some):
+                for k, x in [(text(row), x) for row, x in zip(some, self.e.map(f, some)) if x]:
+                    found[k] = {**found.get(k, {}), **x}
+                    for row in (*rows.get(k, ()), *([before[k]] if k in before else [])):
+                        row.update(x)
             with self.budget.phase("held", seconds=self._left(1)):
-                found = {text(row): x for row, x in zip(some, self.e.map(self.kept_by_the_component, some)) if x}
-            for k, x in found.items():
-                for row in (*rows.get(k, ()), *([before[k]] if k in before else [])):
-                    row.update(x)
+                look(self.kept_by_the_component, some)
+                again = sorted((row for row in {**before, **{k: l[0] for k, l in rows.items()}}.values() if measure.surely(row) and "heap_long" not in row), key=lambda row: row["ins"])
+                look(self.kept_for_long, again)
             self.looked_at = [before[k] for k in found if k in before and k not in rows]
-            late = sum(map(measure.unseen, some))
-            self.e.log(f"{len(some)} confirmed loops whose heap still rose: {len(found)} ran again to see who made what stays, {late} had no turn or not all of it and come first next time, spent {self.e.spent - spent:.3g}")
+            late, long = sum(map(measure.unseen, some)), sum("heap_long" in x for x in found.values())
+            self.e.log(f"{len(some)} confirmed loops whose heap still rose: {sum('heap_rounds' in row for row in some)} ran again to see who made what stays, {late} had no turn or not all of it and come first next time; {long} of {len(again)} that grow ran for {measure.LONG_GROWTH_ROUNDS:,} rounds; spent {self.e.spent - spent:.3g}")
             self.write()
             if self.out and self.confirmed_before:
                 in_one_piece(Path(f"{self.out}.heap"), json.dumps(found))
 
-    def kept_by_the_component(self, row):
-        steps, at, n = row["program"]["steps"], row["program"]["loop"]["from"], measure.GROWTH_ROUNDS
-        before, tail, quarter = steps[:at], steps[at:], shrunk(steps[at:], 1 / 4)
+    def rounds_by_maker(self, row, tail, size, rounds):
+        before = row["program"]["steps"][:row["program"]["loop"]["from"]]
+        if COST_GUESS_MARGIN * size * rounds * row["ins"] > self.money():
+            return None, True
+        a, cut = self.cut_off(lambda: self.e.ask({**fair(before, tail, rounds, life=row.get("pass_s")), "only": measure.GROWTH_FIELDS}, self.money(), exe="worker_full"))
+        if not a:
+            return None, cut
+        n = len(a["loop"]["ins"]) - bool(a.get("stopped"))
+        return {**measure.growth(a["loop"], n), **({"heap_full": measure.full_at(a["loop"], n)} if n and a["loop"].get("made") else {})}, False
 
-        def run(tail, size):
-            if COST_GUESS_MARGIN * size * n * row["ins"] > self.money():
-                return None, True
-            a, cut = self.cut_off(lambda: self.e.ask({**fair(before, tail, n, life=row.get("pass_s")), "only": measure.GROWTH_FIELDS}, self.money(), exe="worker_full"))
-            return a and measure.growth(a["loop"], len(a["loop"]["ins"]) - bool(a.get("stopped"))), cut and not a
+    def kept_for_long(self, row):
+        more, cut = self.rounds_by_maker(row, row["program"]["steps"][row["program"]["loop"]["from"]:], 1, measure.LONG_GROWTH_ROUNDS)
+        return None if cut else {"heap_long": more["heap_rounds"] if more else 0, **measure.longer_look(row, more, 1)}
+
+    def kept_by_the_component(self, row):
+        tail, n = row["program"]["steps"][row["program"]["loop"]["from"]:], measure.GROWTH_ROUNDS
+        quarter, run = shrunk(tail, 1 / 4), lambda tail, size: self.rounds_by_maker(row, tail, size, n)
         first, cut = ({k: row[k] for k in measure.HEAP_RESULTS if k in row}, False) if "heap_rounds" in row else run(tail, 1)
         if cut:
             return None
+        first = first and {k: v for k, v in first.items() if k != "heap_full"}
         if not first or first["heap_rounds"] < n or first.get("heap_own", 0) < measure.LEAST_GROWTH:
             return {"heap_rounds": 0, **(first or {}), "heap_done": 1}
         for size, other in ((4, [{"n": 4, "s": rounds_in_one(tail, 4)}]), *([(1 / 4, quarter)] if quarter != tail else [])):
             second, cut = run(other, size)
             if not cut:
                 whole = second and second["heap_rounds"] >= n
-                return {**first, **({"heap_own": 0} if whole and second.get("heap_own", 0) < size * measure.LEAST_GROWTH else {}), "heap_sizes": 1 + bool(whole), "heap_done": 1}
+                return {**first, **(measure.longer_look(first, second, size) if whole else {}), "heap_sizes": 1 + bool(whole), **({"heap_size": size} if whole else {}), "heap_done": 1}
         return {**first, "heap_sizes": 1}
 
 

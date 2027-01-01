@@ -88,7 +88,10 @@ saved loop (`from a saved loop or program`) and one from this run are both good.
   made what stays, 300 more with four rounds in one, or with a quarter of the repeats if that would cost too much. The phase has only the time that
   the others left, and nothing in the search depends on it.
   `grows` means that the last third of 300 rounds left more than all before, in both runs and not at less than half of the pace at the beginning.
-  `grows so far` means fewer rounds or one size. Neither says that it goes on for ever: a limit that is reached later looks the same.
+  What grows runs for 3,000 rounds as well, once, if the time that is left allows it. `seen for 300, 1,200 and 3,000 rounds` says how far that was looked at; four rounds in one count as four.
+  `grows so far` means fewer than 300 rounds or one size. `stops at N rounds` is a loop that grew at first and was full after about N rounds: it doesn't grow.
+  **Growth is a lead, not a proof.** A list with a limit that is reached only after more rounds than were run looks just like one without, and so does something that is thrown away
+  later, by time or by another call. Whoever reads it has to look in the code what ends it. What takes less than 100 bytes a round is not listed as growing, however long it goes on.
   Loops `not looked at yet` had no turn, so nothing is known about them; the next run with the same memory or file looks at them first in this phase. The log line
   `confirmed loops whose heap still rose` says how many ran again, how many had no turn and what it cost. The result stays with the loop (`heap_...`) until the worker changes.
 - `found but not confirmed in time`: these are no results. A further run with the same `--out`, or more `--seconds`, begins with them.
@@ -134,7 +137,8 @@ single calls, `pairs` tries what one call changes for another in a full state, `
 is a `loops.py` that starts from the finds, `woken` entries and loops of the memory. Every kind is tried once for each component, first the ones that gave most for
 their time in others, then the next job is of the kind with the most gain for its time since it last gained, where one more doubling is hoped for: what brings nothing comes less and less often. If it is
 stopped, only the running jobs are lost: with the same `--log` it goes on. A job that ended with an error or took more than an hour is `FAILED`; what its search had found by then goes to the memory as `later`, to be confirmed by a job of the kind `waiting`. `--show` prints what it
-found, when, and any `starved phases:` reported by jobs.
+found, when, and any `starved phases:` reported by jobs. With `--memory` it ends with what the memories of all components say about the heap, if their workers tell it: the ten largest peaks, each with its call, and the
+ten loops that leave most on the heap in every round, with how many more there are and how many were not looked at yet. A run prints the same at its end.
 `left out` in the line of a job names what did not enter the memory, or left it: programs of 20,000 characters and more (`too long`, with the
 highest cost among them), which stay only if they cost at least a quarter more than what is known, and only up to 10,000,000 characters for all of a component together;
 finds below 1e5, or below a thousandth of the most expensive call if that costs less than 1e8 (`too cheap`); `states too long`; and finds that stood beside

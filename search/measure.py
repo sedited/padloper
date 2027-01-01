@@ -16,12 +16,15 @@ COST_KINDS = ("ins", "ns", "kins", "l2", "allocs", "got", "freed", "peak", "allo
 PEAK_FIELDS = {"bytes": "top_peak", "step": "top_step", "at": "top_at", "ins": "top_ins"}
 MAKERS = {"heap_own": "component", "heap_returned": "returned", "heap_outside": "outside"}
 GROWTH_FIELDS = ["loop", "ins", "held", "made", *MAKERS.values()]
-HEAP_RESULTS = *MAKERS, "heap_rounds", "heap_sizes", "heap_done"
+HEAP_RESULTS = *MAKERS, "heap_rounds", "heap_sizes", "heap_size", "heap_done", "heap_long", "heap_until", "heap_stops", "heap_slower"
 HEAP_COLUMNS = {"peaks", "heap_rise", "heap_rise_rounds", "heap_peak", "heap_peak_of", *HEAP_RESULTS}
 # over 30 rounds 254 of 781 loops left more and more heap, 30 of them by the component itself; 300 rounds at two sizes sorted them rightly
 GROWTH_ROUNDS, GROWTH_SIZES = 300, 2
+# 3,000 rounds left four structures of those that the component had filled for 300, and two of these four end later still
+LONG_GROWTH_ROUNDS = 3000
 # what the rule was tried on kept at least so many bytes a round
 LEAST_GROWTH = 100
+FULL_SHARE = 0.99
 MEASURE_FIELDS = ["steps", "meters", "sent", "paid", "calls", "max", "max_step", "whole", "loop", "parts", *COST_KINDS, *("max_" + k for k in COST_KINDS), *PEAK_FIELDS.values()]
 COST_NAMES = {"l2": "misses", "kins": "kernel_ins", "allocs": "allocations", "got": "allocated_bytes", "freed": "freed_bytes", "peak": "peak_bytes"}
 
@@ -90,8 +93,28 @@ def growth(l, rounds):
     made, looks = l.get("made") or {}, l.get("looks") or range(rounds)
     found = {name: last_third(made[k], looks, rounds) for name, k in MAKERS.items() if k in made}
     if "heap_own" in found and 2 * found["heap_own"] < rise(made["component"], looks, rounds // 10, math.ceil(13 * rounds / 30)):
-        found["heap_own"] = 0
+        found |= {"heap_own": 0, **({"heap_slower": found["heap_own"]} if found["heap_own"] >= LEAST_GROWTH else {})}
     return {"heap_rounds": rounds, **{k: round(v, 1) for k, v in found.items()}}
+
+
+def full_at(l, rounds):
+    seen = [(r, v) for r, v in zip(l.get("looks") or range(rounds), l["made"]["component"]) if r < rounds]
+    low, high = min(v for _, v in seen), max(v for _, v in seen)
+    return next(r for r, v in seen if v >= low + FULL_SHARE * (high - low)) + 1
+
+
+def longer_look(first, more, size):
+    if not more or "heap_own" not in more or more["heap_own"] >= size * LEAST_GROWTH:
+        return {}
+    return {"heap_own": 0, "heap_until": first["heap_own"], **({"heap_slower": more["heap_slower"]} if "heap_slower" in more else {"heap_stops": size * more["heap_full"]} if size >= 1 else {})}
+
+
+def grows(row):
+    return row.get("heap_own", 0) >= LEAST_GROWTH
+
+
+def surely(row):
+    return grows(row) and row["heap_rounds"] >= GROWTH_ROUNDS and row.get("heap_sizes") == GROWTH_SIZES
 
 
 def unseen(row):
@@ -154,19 +177,24 @@ def peaks_told(found, sent):
     return ["most heap at once in one call"] * bool(found) + [f"  {p['call']:28} {p['bytes']:>15,} bytes" + (f" with {p['ins']:,} instructions" if "ins" in p else "") + where(p) + (f", in a round of {p['a_round']:,} {sent}" if "a_round" in p else f", in a program of {p['sent']:,} {sent}") + (f", with the setting {', '.join(p['settings'])}" if p.get("settings") else "") for p in found]
 
 
+def growing_told(r, sent):
+    seen = [f"{r['heap_rounds']:,}", *([f"{4 * r['heap_rounds']:,}"] if r.get("heap_size") == 4 else []), *([f"{r['heap_long']:,}"] if r.get("heap_long") else [])]
+    seen = " and ".join([", ".join(seen[:-1]), seen[-1]] if seen[1:] else seen) + " rounds" + ", also at a quarter of the size" * (r.get("heap_size") == 1 / 4)
+    return f"  {r['call']:28} {'grows' if surely(r) else 'grows so far'} by {r['heap_own']:,.0f} bytes a round that the component made, for {r[sent]:,} {sent}, seen for {seen}; {r.get('heap_returned', 0):,.0f} handed back or the adapter's, {r.get('heap_outside', 0):,.0f} made outside the measured calls"
+
+
 def growth_told(rows, sent):
     some = [*{json.dumps(r["program"]["steps"]): r for r in rows if r.get("heap_rise", 0) >= LEAST_GROWTH}.values()]
     looked = [r for r in some if "heap_rounds" in r]
-    own = sorted((r for r in looked if r.get("heap_own", 0) >= LEAST_GROWTH), key=lambda r: -r["heap_own"])
-    out = ["what loops leave on the heap"] * bool(some)
-    for r in own:
-        sure = r["heap_rounds"] >= GROWTH_ROUNDS and r.get("heap_sizes") == GROWTH_SIZES
-        out.append(f"  {r['call']:28} {'grows' if sure else 'grows so far'} by {r['heap_own']:,.0f} bytes a round that the component made, for {r[sent]:,} {sent}; {r.get('heap_returned', 0):,.0f} handed back or the adapter's, {r.get('heap_outside', 0):,.0f} made outside the measured calls; {r['heap_rounds']:,} rounds at {'two sizes' if r.get('heap_sizes') == GROWTH_SIZES else 'one size'}")
-    others = sorted((r for r in looked if "heap_own" in r and r["heap_own"] < LEAST_GROWTH), key=lambda r: -r.get("heap_outside", 0))
+    out = ["what loops leave on the heap"] * bool(some) + [growing_told(r, sent) for r in sorted(filter(grows, looked), key=lambda r: -r["heap_own"])]
+    for r in sorted((r for r in looked if "heap_until" in r), key=lambda r: -r["heap_until"]):
+        out.append(f"  {r['call']:28} " + (f"stops at {r['heap_stops']:,.0f} rounds" if "heap_stops" in r else "slows down to less than half" if "heap_slower" in r else "stops at a quarter of the size") + f", before that {r['heap_until']:,.0f} bytes a round that the component made, for {r[sent]:,} {sent}")
+    others = sorted((r for r in looked if "heap_own" in r and r["heap_own"] < LEAST_GROWTH and "heap_until" not in r), key=lambda r: -r.get("heap_outside", 0))
     for r in (r for r in others if r.get("heap_outside", 0) >= LEAST_GROWTH):
         out.append(f"  {r['call']:28} stays: {r['heap_own']:,.0f} bytes a round that the component made and {r['heap_outside']:,.0f} made outside the measured calls, for {r[sent]:,} {sent}; the adapter's own or kept by the component, that isn't told apart; {r['heap_rounds']:,} rounds")
     told = ((len(some) - len(looked), "not looked at yet, whether the component keeps something isn't known"),
-            (sum(r.get("heap_outside", 0) < LEAST_GROWTH for r in others), f"ran again and kept less than {LEAST_GROWTH} bytes a round of what the component made or what was made outside the measured calls"),
+            (sum("heap_slower" in r for r in others), "where what the component made rises by less than half as much at the end as at the beginning"),
+            (sum(r.get("heap_outside", 0) < LEAST_GROWTH and "heap_slower" not in r for r in others), f"ran again and kept less than {LEAST_GROWTH} bytes a round of what the component made or what was made outside the measured calls"),
             (sum("heap_own" not in r and r["heap_rounds"] > 0 for r in looked), "where the worker doesn't say who made what stays"),
             (sum(not r["heap_rounds"] for r in looked), "that could not run again"))
     return out + [f"  {n:,} {'loop' if n == 1 else 'loops'} {text}" for n, text in told if n]

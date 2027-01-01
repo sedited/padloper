@@ -15,6 +15,7 @@ import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
+import measure
 import pairs
 import places
 import replay
@@ -42,6 +43,7 @@ JOB_KINDS = "forms", "search", "wake", "carry", "pairs", "waiting", "loops", "co
 WAKE_BUDGET_SHARE = 0.2
 DRAWN_AT_RANDOM = "search", "without"
 RESTING_TIME_SHARE, USUAL_PATIENCE_S = 0.5, 300
+OVERVIEW_LINES = 10
 # replayed on logs of 43 hours: 20 minutes keep 88% of the gain in 17 hours, 25 minutes 91% in 20
 SEARCH_PATIENCE_S = 1200
 
@@ -489,6 +491,25 @@ def next_job(ways, log):
     return max(ways, key=hope)
 
 
+def heap_overview(memories):
+    peaks, loops = [], {}
+    for name, lines in memories:
+        one = next((k.removeprefix("per_") for d in lines if take.steady(d) for k in d if k.startswith("per_") and k != "per_second"), "unit")
+        peaks += [{"call": f"{name} {call}", **p, "of": f"{one}s", **({"settings": d["settings"]} if d.get("settings") else {})} for d in lines for call, p in d.get("peaks", {}).items()]
+        peaks += [{"call": f"{name} {d['heap_peak_of']}", "bytes": d["heap_peak"], "a_round": d[f"{one}s"], "of": f"{one}s"} for d in lines if "heap_peak" in d and "heap_peak_of" in d]
+        for d in (d for d in lines if take.steady(d) and "heap_rise" in d):
+            loops[name, json.dumps(d["program"]["steps"])] = {**d, "call": f"{name} {d['call']}", "of": f"{one}s"}
+    peaks, growing = measure.largest(peaks), sorted(filter(measure.grows, loops.values()), key=lambda d: -d["heap_own"])
+    waiting = sum(map(measure.unseen, loops.values()))
+    told = [line for p in peaks[:OVERVIEW_LINES] for line in measure.peaks_told([p], p["of"])[1:]]
+    return ["most heap at once in one call, the largest of all components"] * bool(told) + told + ["loops that leave more on the heap in every round, a lead and no proof"] * bool(growing) + [measure.growing_told(d, d["of"]) for d in growing[:OVERVIEW_LINES]] + [f"  {len(growing) - OVERVIEW_LINES:,} more"] * (len(growing) > OVERVIEW_LINES) + [f"  {waiting:,} {'loop' if waiting == 1 else 'loops'} not looked at yet"] * bool(waiting)
+
+
+def memories(folder, components=()):
+    paths = sorted(Path(folder).glob("*.jsonl")) if folder else ()
+    return [(path.stem, take.Memory(path.parent, path.stem).lines()) for path in paths if not components or path.stem in components]
+
+
 def report(log):
     out, end = [], log[-1]["at"] if log else 0
     out.append(f"{len(log)} jobs in {end / 3600:.1f} h")
@@ -561,11 +582,11 @@ def main():
     ap.add_argument("--grow", action="store_true", help="keep the state behind the first call of an expensive pair too, to go on from there")
     ap.add_argument("--fill", nargs="+", default=[], help="results or saved programs to put into the memory")
     ap.add_argument("--states", nargs="+", default=[], help="NAME=FILE with states as pairs.py reads them")
-    ap.add_argument("--show", action="store_true", help="only print what the log says")
+    ap.add_argument("--show", action="store_true", help="only print what the log says, and with --memory what the memories say about the heap")
     a = ap.parse_args()
     log = history(a.log)
     if a.show:
-        print(*report(log), sep="\n")
+        print(*report(log), *heap_overview(memories(a.memory)), sep="\n")
         return
     warn_of_other_processor()
     components = {n: Component(n, f, a) for n, f in (c.split("=") for c in a.components)}
@@ -683,6 +704,8 @@ def main():
                 end(running.pop(f), *f.result())
             changed = bool(done) or not running
     print("what each component brought last:", *(outcome(log, of_this_worker([r for r in log if r["component"] == n], keys[n]), n, c.givers, transfer.makers(c.schema)) for n, c in components.items()), sep="\n  ", flush=True)
+    if heap := heap_overview(memories(a.memory, components)):
+        print(*heap, sep="\n", flush=True)
 
 
 if __name__ == "__main__":

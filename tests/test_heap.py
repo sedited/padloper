@@ -75,10 +75,20 @@ class HeapTest(unittest.TestCase):
         self.assertEqual(measure.growth({"held": [1, 2, 3]}, 3), {"heap_rounds": 3})
 
     def test_a_loop_grows_only_by_what_the_component_made_over_enough_rounds_at_two_sizes(self):
-        one = lambda made, **k: looked(Worker(".", made, **k), [r := row(1)]) and ({n: r.get(n) for n in ("heap_own", "heap_outside", "heap_rounds", "heap_sizes", "heap_done")}, measure.growth_told([r], "bytes"))
+        one = lambda made, **k: looked(Worker(".", made, **k), [r := row(1)]) and ({n: r.get(n) for n in ("heap_own", "heap_outside", "heap_rounds", "heap_sizes", "heap_done", "heap_long")}, measure.growth_told([r], "bytes"))
         found, told = one(lambda size: (by(60 * size), flat, by(5)))
-        self.assertEqual(found, {"heap_own": 480, "heap_outside": 5, "heap_rounds": 300, "heap_sizes": 2, "heap_done": 1})
-        self.assertIn("grows by 480 bytes a round that the component made, for 20 bytes; 0 handed back or the adapter's, 5 made outside the measured calls; 300 rounds at two sizes", told[1])
+        self.assertEqual(found, {"heap_own": 480, "heap_outside": 5, "heap_rounds": 300, "heap_sizes": 2, "heap_done": 1, "heap_long": 3000})
+        self.assertIn("grows by 480 bytes a round that the component made, for 20 bytes, seen for 300, 1,200 and 3,000 rounds; 0 handed back or the adapter's, 5 made outside the measured calls", told[1])
+        full = lambda at: lambda size: (lambda r: 600 * min(size // 8 * r, at), flat, flat)
+        found, told = one(full(700))
+        self.assertEqual((found["heap_own"], "grows" in str(told)), (0, False))
+        self.assertIn("stops at 700 rounds, before that 600 bytes a round", told[1])
+        found, told = one(full(2000))
+        self.assertEqual((found["heap_own"], found["heap_sizes"], found["heap_long"], "grows" in str(told)), (0, 2, 3000, False))
+        self.assertIn("stops at 1,981 rounds, before that 600 bytes a round", told[1])
+        found, told = one(lambda size: (lambda r: 900 * min(r, 150) + 200 * r, flat, flat))
+        self.assertEqual((found["heap_own"], "grows" in str(told)), (0, False))
+        self.assertIn("less than half as much at the end as at the beginning", told[1])
         found, told = one(lambda size: (by(600) if size == 8 else flat, flat, flat))
         self.assertEqual((found["heap_own"], found["heap_sizes"], "grows" in str(told)), (0, 2, False))
         found, told = one(lambda size: (flat, by(70), by(900)))
@@ -87,7 +97,7 @@ class HeapTest(unittest.TestCase):
         found, told = one(lambda size: (by(600), flat, flat), stop=91)
         self.assertEqual((found["heap_rounds"], found["heap_done"]), (90, 1))
         self.assertIn("grows so far by 600", told[1])
-        self.assertIn("90 rounds at one size", told[1])
+        self.assertIn("seen for 90 rounds;", told[1])
         for made, text in ((lambda size: (), "doesn't say who"), (lambda size: None, "could not run again")):
             found, told = one(made)
             self.assertEqual((found["heap_own"], found["heap_done"], "grows" in str(told)), (None, 1, False))
@@ -107,20 +117,27 @@ class HeapTest(unittest.TestCase):
             rows = [row(1), row(2, rise=0), row(3, ins=10**15)]
             e = Worker(d, grows)
             looked(e, rows, out=out)
-            self.assertEqual(e.asked, [("worker_full", 300, 8), ("worker_full", 300, 32)])
+            self.assertEqual(e.asked, [("worker_full", 300, 8), ("worker_full", 300, 32), ("worker_full", 3000, 8)])
             self.assertEqual([("heap_done" in r, measure.unseen(r)) for r in rows], [(True, False), (False, False), (False, True)])
             self.assertIn("1 loop not looked at yet, whether the component keeps something isn't known", str(measure.growth_told(rows, "bytes")))
-            self.assertIn("2 confirmed loops whose heap still rose: 1 ran again to see who made what stays, 1 had no turn or not all of it and come first next time, spent 200", e.lines[-1])
+            self.assertIn("2 confirmed loops whose heap still rose: 1 ran again to see who made what stays, 1 had no turn or not all of it and come first next time; 1 of 1 that grow ran for 3,000 rounds; spent 300", e.lines[-1])
             late = {**row(4, ins=9000), "what": "loop"}
             e = Worker(d, grows)
             search = looked(e, [row(5), rows[0]], [late, {**rows[0], "what": "loop"}], out=out)
-            self.assertEqual((len(e.asked), [r["program"] for r in search.looked_at]), (4, [late["program"]]))
+            self.assertEqual((len(e.asked), [r["program"] for r in search.looked_at]), (6, [late["program"]]))
             self.assertEqual({k: x["heap_done"] for k, x in json.loads(Path(f"{out}.heap").read_text()).items()}, {json.dumps(program(n)["steps"]): 1 for n in (4, 5)})
             half = row(6, heap_own=600, heap_rounds=300, heap_sizes=1)
             self.assertIn("grows so far", str(measure.growth_told([half], "bytes")))
             e = Worker(d, grows)
             looked(e, [half])
-            self.assertEqual((e.asked, half["heap_sizes"]), ([("worker_full", 300, 32)], 2))
+            self.assertEqual((e.asked, half["heap_sizes"]), ([("worker_full", 300, 32), ("worker_full", 3000, 8)], 2))
+            e, short = Worker(d, grows), {k: v for k, v in half.items() if k != "heap_long"}
+            looked(e, [], [{**short, "what": "loop"}])
+            self.assertEqual(e.asked, [("worker_full", 3000, 8)])
+            e = Worker(d, grows)
+            looked(e, [half], [{**half, "what": "loop"}])
+            self.assertEqual(e.asked, [])
+
 
     def test_a_worker_without_these_fields_is_asked_nothing_more(self):
         e, plain = Worker(".", lambda size: ()), {k: v for k, v in row(1).items() if not k.startswith("heap")}
@@ -161,6 +178,16 @@ class HeapTest(unittest.TestCase):
             m.worker("two")
             m.add(take.lines_of_loops([row(1)], "loops 2"))
             self.assertTrue(measure.unseen(known()[steps]))
+
+    def test_the_overview_has_the_largest_peaks_and_the_growing_loops_of_all_components(self):
+        sure = {"heap_rounds": 300, "heap_sizes": 2, "heap_size": 4, "heap_done": 1}
+        loop = lambda name, **more: {"what": "loop", **row(name, **more)}
+        lines = [loop(1, heap_own=600.0, heap_peak=5000, heap_peak_of="Add", **sure), loop(2), {"what": "find", "target": "call:Add", "peaks": {"Add": {"bytes": 9000, "step": 0, "at": 1, "ins": 7, "sent": 30}}}]
+        told = rounds.heap_overview([("first", lines), ("second", [loop(n, heap_own=100.0 * n, **sure) for n in range(7, 18)]), ("third", [{"what": "find"}])])
+        self.assertIn("first Add                              9,000 bytes with 7 instructions, the call 2 of step 0, in a program of 30 bytes", told[1])
+        self.assertEqual(([x.split("by ")[1].split(" ")[0] for x in told[3:13]], told[13:]), (["1,700", "1,600", "1,500", "1,400", "1,300", "1,200", "1,100", "1,000", "900", "800"], ["  2 more", "  1 loop not looked at yet"]))
+        self.assertIn("seen for 300 and 1,200 rounds", told[3])
+        self.assertEqual(rounds.heap_overview([("old", [{k: v for k, v in loop(1).items() if not k.startswith("heap")}])]), [])
 
     def test_the_fields_do_not_count_for_the_length_of_a_line(self):
         long = {"steps": [{"c": "Add", "a": {"l": [1] * 6600}}]}
