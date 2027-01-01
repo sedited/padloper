@@ -480,6 +480,8 @@ def carry_into_finds(e, groups, finds, share=CARRY_SHARE, behind=frozenset(), co
     look(planned, 2 * LOOK_SHARE * money)
     left = {(text, group): [x for x in groups[group] if x not in small[group]] for text, runs in ran.items() for group in runs if len(runs[group]) == 2}
     looked, given, dense, part = sum(len(l) for runs in ran.values() for l in runs.values()), collections.Counter(), 0, DENSE_SHARE
+    # the estimate takes the smaller of two rises and was five times too low for a program that had a value already
+    densest = {way: max(l, key=lambda x: x[0]) for way, l in left.items() if l and made_by(programs[way[0]]["program"])}
     while True:
         rest, best, ways = (money + start - e.spent) * part, found | collections.Counter({t: cost for t, (cost, text) in records.items() if text not in ran}), {}
         hopes = []
@@ -490,7 +492,7 @@ def carry_into_finds(e, groups, finds, share=CARRY_SHARE, behind=frozenset(), co
             hopes.append((way, x, {t: c * trust[way, t] for t, c in hope.items() if trust[way, t]}, max(price(*way, x[1]), paid + more)))
         while len(ways) < e.jobs:
             gains = [(max((c / max(best[t], LEAST_COMPARED_COST) for t, c in hope.items()), default=0), i) for i, (way, _, hope, cost) in enumerate(hopes) if way not in ways and cost <= min(cap, rest)]
-            _, _, i = min(((given[hopes[i][0][1]], -gain, i) for gain, i in gains if gain > CLEARLY_MORE), default=(0, 0, None))
+            *_, i = min(((0, hopes[i][3], 0, i) if hopes[i][1] is densest.get(hopes[i][0]) else (1, given[hopes[i][0][1]], -gain, i) for gain, i in gains if gain > CLEARLY_MORE or gain and hopes[i][1] is densest.get(hopes[i][0])), default=(None,))
             if i is None:
                 break
             way, x, hope, cost = hopes[i]

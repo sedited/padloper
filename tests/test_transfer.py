@@ -218,6 +218,13 @@ class TransferTest(unittest.TestCase):
                 transfer.carry_values(e, [], own=known[:-1] + last)
             self.assertEqual(e.seen, 2e10 + 1)
             self.assertLess(e.spent, 1.2e11)
+        slower = lambda maker, ins: (ins ** 0.5, *value(maker, ins)[1:])
+        better = {**find("call:undo", 5e9, ("do", 401), ("undo", 1)), "met": True}
+        for last, seen in ((known[-1], 4e8), (has_one, 2e10)):
+            e = Engine()
+            with mock.patch.object(transfer, "made_values", lambda *_: [[slower(maker, ins) for ins in (5 * 10 ** 7, 10 ** 6, 10 ** 4)] for maker in "abc"]):
+                transfer.carry_values(e, [], own=[*known[:-1], better, last])
+            self.assertEqual(e.seen, seen + 1)
 
     def test_a_value_that_only_one_call_takes_gets_its_turn_beside_one_that_all_take(self):
         size = {"name": "size", "kind": "int", "lo": 1, "hi": 10 ** 6}
