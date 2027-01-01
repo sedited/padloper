@@ -1575,6 +1575,15 @@ class LoopsTest(unittest.TestCase):
         self.assertIsNone(search.lighter(([one("Chat", 8), one("Sort"), one("Open", 2, v=3)], "Sort"), 0.1, True))
         self.assertEqual(desk.asked - before, 1)
 
+        class Less(Desk):
+            def call(self, held, name, a):
+                cost = super().call(held, name, a)
+                held["Chats", 0] = held.get(("Chats", 0), 0) + (name == "Chat")
+                return (20000 if ("Open", 0) in held or not held["Chats", 0] else 300, 10) if name == "Ask" else cost
+        desk = Less()
+        self.assertIsNone(loops.Loops(desk, 4e6, 99, timed=False).lighter(([one("Chat"), one("Open", v=3), one("Ask", 1, v=90)], "Ask"), 0.1, True))
+        self.assertEqual(desk.asked, 4)
+
     def test_a_loop_that_cannot_run_without_such_a_call_needs_it(self):
         class Odd(Desk):
             def ask(self, program, cap, limit=1, exe="worker"):

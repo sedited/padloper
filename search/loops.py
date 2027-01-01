@@ -533,7 +533,8 @@ class Loops:
             most, plain = (v * new / max(1, now) if own == front else v for v in (most, plain))
             now, front = new, own
             return True
-        before, (one,) = self.walked((before, [one]), self.less, good)
+        ways = lambda b, t: self.less(b, t) if not whole_front or outside(self.s, b) else ()
+        before, (one,) = self.walked((before, [one]), ways, good)
         if whole_front and (not outside(self.s, before) or self.as_expensive(self.inside(before), before, one, cap, known, most)):
             return None
         return before, one, steps[expensive_call["max_step"]]
