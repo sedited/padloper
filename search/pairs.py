@@ -238,8 +238,12 @@ def forms(schema, state, missing, apart=0, given=None):
 
 
 def light_calls(schema, steps):
+    return plain_calls(schema, ObjectNumbers(schema, steps))
+
+
+def plain_calls(schema, numbers):
     ways = {text({"id": how, "list": how}) for how in ("old", "last")} | {text({})}
-    return [f for f in forms(schema, ObjectNumbers(schema, steps), collections.defaultdict(set)) if any(how in ways and change == text({}) for _, how, change in f.keys)]
+    return [f for f in forms(schema, numbers, collections.defaultdict(set)) if any(how in ways and change == text({}) for _, how, change in f.keys)]
 
 
 def shaped(schema, state, found, apart=0):

@@ -17,6 +17,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import between
 import fill
 import measure
 import pairs
@@ -1495,7 +1496,7 @@ def find(folder, seed, budget, jobs, log, groups=False, save=lambda best: None, 
 def search(folder, seed, budget, jobs, log, groups=False, save=lambda best: None, given=(), label=False, leave=(), crossing=PAIRS_SHARE, timed=True, compared=False, setting=()):
     e = Engine(folder, budget, jobs, log, setting)
     e.known = known_costs(known_finds(bool(setting)))
-    ctl = Budget(e, max_ins=None, phases=("search", "begin", "explore", "fill", "pairs", "alone", "carry", "levels", "combine", "finish", "improve", "slowest", "label", "places", "measure", "waiting"))
+    ctl = Budget(e, max_ins=None, phases=("search", "begin", "explore", "fill", "between", "pairs", "alone", "carry", "levels", "combine", "finish", "improve", "slowest", "label", "places", "measure", "waiting"))
     since = ctl.clock()
     try:
         with ctl.phase("search", ins=budget):
@@ -1512,6 +1513,9 @@ def search(folder, seed, budget, jobs, log, groups=False, save=lambda best: None
             s = Search(e, seed, groups, save, leave, compared)
             with ctl.phase("fill"):
                 s.prepare()
+            with ctl.phase("between", ins=COST_GUESS_MARGIN * between.BETWEEN_SHARE * budget):
+                one_call_between = between.Between(e, log)
+                one_call_between.run([between.filled(e.schema, f) for f in s.fills if isinstance(f, fill.Way)], between.BETWEEN_SHARE * budget)
             crossed = False
             if crossing and (kinds := s.one_state_of_each_kind()):
                 with ctl.phase("pairs", ins=crossing * budget):
@@ -1524,6 +1528,8 @@ def search(folder, seed, budget, jobs, log, groups=False, save=lambda best: None
                     s.carry(given, initial_finds)
 
             def run_combine():
+                with ctl.phase("between", ins=COST_GUESS_MARGIN * between.BETWEEN_SHARE * budget):
+                    one_call_between.run(between.heads(e), between.BETWEEN_SHARE * budget)
                 if "combine" not in leave:
                     with ctl.phase("combine"):
                         combine(e, near, initial_finds, leave, COMBINE_SHARE if given and e.schema.taken else -math.inf)
