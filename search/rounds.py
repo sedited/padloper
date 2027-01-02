@@ -512,7 +512,7 @@ def heap_overview(memories):
     of = lambda *names: sorted((d for d in loops.values() if "heap_rounds" in d and heap.verdict(d) in names), key=lambda d: -max(d["heap_own"], d.get("heap_open", 0)))
     out = []
     for title, rows, tell in ((f"most heap at once in one call, the largest of all components, {heap.NOT_ONLY_ITS_OWN}", heap.largest(peaks), lambda p: heap.peaks_told([p], p["of"])[1]),
-                              ("loops that leave more on the heap in every round, a lead and no proof", of("grows"), lambda d: heap.loop_told(d, d["of"])),
+                              ("loops that leave more on the heap in every round, a lead and no proof", of("grows", "rises"), lambda d: heap.loop_told(d, d["of"])),
                               ("loops that leave more on the heap where it isn't decided whether that goes on", of("slowing", "filling", "open"), lambda d: heap.loop_told(d, d["of"]))):
         out += [title] * bool(rows) + [tell(x) for x in rows[:OVERVIEW_LINES]] + [f"  {len(rows) - OVERVIEW_LINES:,} more"] * (len(rows) > OVERVIEW_LINES)
     waiting = sum(map(heap.unseen, loops.values()))

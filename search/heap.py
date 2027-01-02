@@ -24,7 +24,7 @@ WORTH_ANOTHER_LOOK = 2
 LEAST_LOOK_HEAP = 1e8
 # a run is that much longer than what a level needs to get full, so that its last third comes after that
 FILLED_FACTOR = 1.8
-# a judgement: a level that rises in a few rounds only is no reason for what stays in all the others
+# a judgement, it only decides which of several levels is named and from where on a loop can have slowed down
 EXPLAINED_SHARE = 0.5
 # what the rule was tried on kept at least so many bytes a round
 LEAST_GROWTH = 100
@@ -133,10 +133,10 @@ def look(l, rounds, schema, size=1):
     if jump:
         later = [s for s in steps if s[1] >= JUMP_SHARE * jump][-1]
         out |= {"heap_jump": later[1], "heap_jump_round": span * (later[0] + 1)}
-    if (rising := next((m for m in meters if m["pace"]), None)) and out["heap_own"] >= LEAST_GROWTH:
-        out |= dict(zip(METER_FIELDS, (rising["at"], rising["max"], rising["pace"] / size, span * rounds)))
-        within = rising["explains"] and FILLED_FACTOR * until_full(out) <= MOST_ROUNDS
-        out |= {"heap_filling" if within else "heap_beside": rising["name"]} | ({"heap_slower": 0} if within else {})
+    if out["heap_own"] >= LEAST_GROWTH and (rising := [(m, dict(zip(METER_FIELDS, (m["at"], m["max"], m["pace"] / size, span * rounds)))) for m in meters if m["pace"]]):
+        far = [x for x in rising if FILLED_FACTOR * until_full(x[1]) > MOST_ROUNDS]
+        level, fields = far[0] if far else max(rising, key=lambda x: until_full(x[1]))
+        out |= fields | ({"heap_beside": level["name"]} if far else {"heap_filling": level["name"], "heap_slower": 0})
     if out["heap_own"] < LEAST_GROWTH and not out["heap_open"] and steps:
         out["heap_stops"] = span * (steps[-1][0] + 1)
     return {k: round(v, 3) if type(v) is float else v for k, v in out.items()}
@@ -153,15 +153,19 @@ def verdict(row):
         return "open"
     if row["heap_own"] < LEAST_GROWTH:
         return "ended"
-    return "filling" if row.get("heap_filling") else "slowing" if row.get("heap_slower") else "grows"
+    return "filling" if row.get("heap_filling") else "slowing" if row.get("heap_slower") else "rises" if row.get("heap_beside") else "grows"
 
 
 def undecided(row):
     return verdict(row) in ("open", "filling", "slowing")
 
 
+def goes_on(row):
+    return verdict(row) in ("grows", "rises")
+
+
 def surely(row):
-    return verdict(row) == "grows" and bool(row.get("heap_one") and row.get("heap_other"))
+    return goes_on(row) and bool(row.get("heap_one") and row.get("heap_other"))
 
 
 def unseen(row):
@@ -174,7 +178,7 @@ def still(row):
 
 def after(row, found, size=1):
     now = {k: v for k, v in found.items() if k != "heap_rounds"}
-    if verdict(found) == "grows":
+    if goes_on(found):
         now |= {"heap_one" if size == 1 else "heap_other": 1, **({"heap_still": row["heap_filling"]} if row.get("heap_filling") else {})}
     if verdict(found) == "ended" and row.get("heap_own", 0) >= LEAST_GROWTH:
         now["heap_until"] = row.get("heap_slower") or row["heap_own"]
@@ -211,25 +215,25 @@ def loop_told(row, sent):
     seen = " and ".join([", ".join(seen[:-1]), seen[-1]] if seen[1:] else seen) + " rounds" + ", also at a quarter of the size" * bool(row.get("heap_quarter"))
     level = f"{row.get('heap_filling') or row.get('heap_beside')}, at {row['heap_meter']:,.0f} of {row['heap_meter_max']:,} after {row['heap_meter_rounds']:,.0f} rounds" if row.get("heap_filling") or row.get("heap_beside") else ""
     jumps = f", most of it in single jumps, the last one of {row['heap_jump']:,.0f} bytes after {row['heap_jump_round']:,} rounds" if row.get("heap_jump") else ""
+    beside = f"; {level}, full only after about {until_full(row):,} rounds" if row.get("heap_beside") else ""
     if what == "open":
         return out + f"undecided: one jump of {row['heap_jump']:,.0f} bytes that the component made, after {row['heap_jump_round']:,} rounds, and nothing since, seen for {seen}: it is full, or a structure that doubles and then leaves at most {row['heap_open']:,.0f} bytes a round, for {row[sent]:,} {sent}" + others
     if what == "filling":
         return out + f"still filling {level}, full after about {until_full(row):,} at this pace: {own}{jumps}{others}"
     if what == "slowing":
-        return out + f"undecided: left {row['heap_slower']:,.0f} bytes a round at first and still leaves {own}, seen for {seen}{jumps}{others}"
+        return out + f"undecided: left {row['heap_slower']:,.0f} bytes a round at first and still leaves {own}, seen for {seen}{jumps}{beside}{others}"
     still = f", at the end with {row['heap_still']} standing still" if row.get("heap_still") else ""
-    far = row.get("heap_beside") and FILLED_FACTOR * until_full(row) > MOST_ROUNDS
-    beside = f"; {level}, rises too, " + (f"and would be full only after about {until_full(row):,}, further than any look goes" if far else "but in too few rounds to be the reason") if row.get("heap_beside") else ""
-    return out + f"{'grows' if surely(row) else 'grows so far'} by {own}, seen for {seen}{still}{jumps}{others}{beside}"
+    word = f"rises with {row['heap_beside']}" if what == "rises" else "grows" if surely(row) else "grows so far"
+    return out + f"{word} by {own}, seen for {seen}{still}{jumps}{beside}{others}"
 
 
 def loops_told(rows, sent):
     known = {json.dumps(r["program"]["steps"]): r for r in rows if "heap_rise" in r}.values()
-    some = [r for r in known if r["heap_rise"] >= LEAST_GROWTH or "heap_rounds" in r and (verdict(r) == "grows" or undecided(r))]
+    some = [r for r in known if r["heap_rise"] >= LEAST_GROWTH or "heap_rounds" in r and (goes_on(r) or undecided(r))]
     short = [r for r in some if 0 < r.get("heap_rounds", 0) < ROUNDS and verdict(r) == "ended"]
     of = lambda *names: [r for r in some if "heap_rounds" in r and verdict(r) in names and r not in short]
     flat = [r for r in known if r["heap_rise"] < LEAST_GROWTH and "heap_rounds" not in r]
-    out = ["what loops leave on the heap"] * bool(some or flat) + [loop_told(r, sent) for l in (of("grows"), of("slowing"), of("filling"), of("open")) for r in sorted(l, key=lambda r: -max(r["heap_own"], r.get("heap_open", 0)))]
+    out = ["what loops leave on the heap"] * bool(some or flat) + [loop_told(r, sent) for l in (of("grows", "rises"), of("slowing"), of("filling"), of("open")) for r in sorted(l, key=lambda r: -max(r["heap_own"], r.get("heap_open", 0)))]
     out += [f"  {r['call']:28} " + (f"stops at {r['heap_stops']:,} rounds" if r["heap_own"] * 2 < 1 else f"slows down to {r['heap_own']:,.0f}") + f", before that {r['heap_until']:,.0f} bytes a round that the component made, for {r[sent]:,} {sent}" for r in sorted((r for r in of("ended") if "heap_until" in r), key=lambda r: -r["heap_until"])]
     rest = sorted((r for r in of("ended") if "heap_until" not in r), key=lambda r: -r.get("heap_outside", 0))
     out += [f"  {r['call']:28} stays: {r['heap_own']:,.0f} bytes a round that the component made and {r['heap_outside']:,.0f} made outside the measured calls, for {r[sent]:,} {sent}; the adapter's own or kept by the component, that isn't told apart; {r['heap_rounds']:,} rounds" for r in rest if r.get("heap_outside", 0) >= LEAST_GROWTH]

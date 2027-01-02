@@ -1727,7 +1727,7 @@ class Loops:
             if rounds < heap.ROUNDS:
                 return found
             known = {"heap_rounds": found["heap_rounds"], **(heap.after(row, found) if found["heap_rounds"] >= rounds else found)}
-        if known["heap_rounds"] < heap.ROUNDS or heap.verdict(known) != "grows":
+        if known["heap_rounds"] < heap.ROUNDS or not heap.goes_on(known):
             return {**known, "heap_done": 1}
         tail = row["program"]["steps"][row["program"]["loop"]["from"]:]
         return {**known, **self.other_size({**row, **known}, heap.ROUNDS, (4, *[1 / 4] * (shrunk(tail, 1 / 4) != tail)))}
@@ -1737,7 +1737,7 @@ class Loops:
             if found := self.look(row, rounds):
                 out = {"heap_long": found["heap_rounds"], **({} if "heap_rounds" in row else {"heap_rounds": found["heap_rounds"], "heap_done": 1}), **heap.after(row, found)}
                 both = {**row, **out}
-                return {**out, **(self.other_size(both, max(heap.ROUNDS, math.ceil(rounds / 4)), (4,)) if heap.verdict(both) == "grows" and not both.get("heap_other") else {})}
+                return {**out, **(self.other_size(both, max(heap.ROUNDS, math.ceil(rounds / 4)), (4,)) if heap.goes_on(both) and not both.get("heap_other") else {})}
         return None
 
 

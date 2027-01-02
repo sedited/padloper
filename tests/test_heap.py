@@ -48,7 +48,7 @@ class Worker:
             return None
         n = self.stop or p["loop"]["rounds"]
         made = {k: [f(r) for r in range(n)] for k, f in zip(("component", "returned", "outside"), made)}
-        return {"ok": True, "stopped": bool(self.stop), "spent": 100, "loop": {"ins": [1] * n, "held": [sum(x) for x in zip(*made.values())], "meters": [[r, min(1000, self.things(size)(r)), self.rare(r)] for r in range(n)], **({"made": made} if made else {})}}
+        return {"ok": True, "stopped": bool(self.stop), "spent": 100, "loop": {"ins": [1] * n, "held": [sum(x) for x in zip(*made.values())], "meters": [[r, min(1000, self.things(size)(r)), self.rare(r * size // 8)] for r in range(n)], **({"made": made} if made else {})}}
 
     def map(self, f, items, each=1):
         return [f(x) for x in items]
@@ -199,16 +199,20 @@ class HeapTest(unittest.TestCase):
         self.assertEqual(told, ["  Add                          still filling things, at 299 of 1,000 after 300 rounds, full after about 1,001 at this pace: 600 bytes a round that the component made, for 20 bytes; 0 marked as the adapter's, 3 made outside the measured calls"])
 
     def test_a_level_that_hardly_rises_or_is_never_reached_hides_no_growth(self):
-        e, x, told = self.looks(lambda size: (by(600 * size / 8), flat, flat), rare=lambda r: r // 100)
-        self.assertEqual((heap.surely(x), x["heap_beside"]), (True, "rare"))
-        self.assertIn("rare, at 29 of 50 after 3,000 rounds, rises too, but in too few rounds to be the reason", told[0])
+        e, x, told = self.looks(lambda size: (by(600 * size / 8), flat, flat), rare=lambda r: min(50, r // 100))
+        self.assertEqual(([n for _, n, _ in e.asked], heap.verdict(x), x["heap_still"]), ([300, 9180, 2295], "grows", "rare"))
+        e, x, told = self.looks(lambda size: (by(600 * size / 8), flat, flat), rare=lambda r: r // 100, seconds=0.1)
+        self.assertIn("still filling rare, at 2 of 50 after 300 rounds", told[0])
         found = lambda own, rare, n=300: heap.look({"made": {"component": [own(r) for r in range(n)]}, "meters": [[0, 0, rare(r)] for r in range(n)]}, n, engine.Schema(RAW))
         self.assertEqual(heap.verdict(found(lambda r: 90000 * (r // 90), lambda r: r // 90)), "filling")
         with unittest.mock.patch.dict(RAW, {"meters": [{"name": "time", "max": None}, {"name": "things", "max": 1000}, {"name": "rare", "max": 10**9}]}):
             e, x, told = self.looks(lambda size: (by(600 * size / 8), flat, flat), rare=lambda r: r)
-        self.assertTrue(heap.surely(x))
-        self.assertIn("grows by 600 bytes", told[0])
-        self.assertIn("rare, at 2,999 of 1,000,000,000 after 3,000 rounds, rises too, and would be full only after about 1,000,000,001, further than any look goes", told[0])
+        self.assertEqual((heap.verdict(x), [n for _, n, _ in e.asked]), ("rises", [300, 300, 3000]))
+        self.assertEqual(told, ["  Add                          rises with rare by 600 bytes a round that the component made, for 20 bytes, seen for 300, 1,200 and 3,000 rounds; rare, at 2,999 of 1,000,000,000 after 3,000 rounds, full only after about 1,000,000,001 rounds; 0 marked as the adapter's, 0 made outside the measured calls"])
+        other = row(2, heap_own=700.0, heap_rounds=300, heap_done=1)
+        self.assertEqual([t.split()[1] for t in heap.loops_told([x, other], "bytes")[1:]], ["grows", "rises"])
+        line = {**x, "what": "loop"}
+        self.assertIn("one Add                      rises with rare", rounds.heap_overview([("one", [line])])[1])
 
     def test_four_rounds_become_one(self):
         tail = program(3, 2)["steps"]
