@@ -80,25 +80,35 @@ saved loop (`from a saved loop or program`) and one from this run are both good.
   time, also of steps that ran once, as long as each step gains more than a tenth. What is confirmed is the largest one that the time for it allows;
   a larger one still is handed on as open. If another call costs most in it, it counts for that call.
 - An open loop of a memory that could not be judged, because time, money or memory ran out, is handed on as open.
-- `most heap at once in one call`, if the worker tells it: the largest peak while the loops were confirmed.
-- `what loops leave on the heap`, if the worker tells it, sorted by size: what the component made in a round and is still there, with what a round takes of
-  `sent`, and beside it what the adapter made inside a measured call and marked as its own, and what was made outside the measured calls. A result that a call hands back counts as the component's as long as it is there, so an adapter that keeps results makes a call look growing. The last may be a store of the
-  adapter or something that it made and the component keeps; that isn't told apart. A loop where only that rises is listed after the others with both numbers, as `stays`. To see who made what, the last phase (`held`) runs confirmed
-  loops again in `worker_full`, but only those whose heap still rose by 100 bytes a round in the last third of the run that confirmed them: 300 rounds, and if the component
-  made what stays, 300 more with four rounds in one, or with a quarter of the repeats if that would cost too much. The phase has only the time that
-  the others left, and nothing in the search depends on it.
-  `grows` means that the last third of 300 rounds left more than all before, in both runs and not at less than half of the pace at the beginning.
-  What grows runs for 3,000 rounds as well, once, if the time that is left allows it. `seen for 300, 1,200 and 3,000 rounds` says how far that was looked at; four rounds in one count as four.
-  `grows so far` means fewer than 300 rounds or one size. `stops at N rounds` is a loop that grew at first and was full after about N rounds: it doesn't grow. `slows down to M` left less than 100 bytes a round at the end, or less than half of what it left at first.
-  `still filling NAME, at V of MAX after N rounds`: a level of the schema with a greatest value rose in the last third as well, in the rounds in which at least half of what stayed was made. That may be all there is to it, so it isn't called
-  growth. Such a loop runs once more, until that level would have been full for a while: 3,000 rounds or more, at most 30,000. No such run may take more heap than the largest run of the search before it (or 100 MB), so one that leaves very much ends after fewer rounds. Once the level stands still the ordinary rule decides, and if the loop leaves something even then it grows
-  (`with NAME standing still`). If the time doesn't reach that far, the line says both, how far the level is and how many bytes a round the component made; at a pace of one a round a large limit is never reached, and a loop that
-  fills it and leaks as well stays in this class, where it has to be looked at by hand. A level that rises only now and then hides nothing: if more than half of what stays came in rounds in which it did not rise, the loop
-  grows, and the line names the level (`rises too, but in too few rounds to be the reason`). Levels without a greatest value aren't looked at.
-  **Growth is a lead, not a proof.** A list with a limit that is reached only after more rounds than were run looks just like one without, and so does something that is thrown away
-  later, by time or by another call. Whoever reads it has to look in the code what ends it. What takes less than 100 bytes a round is not listed as growing, however long it goes on.
-  Loops `not looked at yet` had no turn, so nothing is known about them; the next run with the same memory or file looks at them first in this phase. The log line
-  `confirmed loops whose heap still rose` says how many ran again, how many had no turn and what it cost. The result stays with the loop (`heap_...`) until the worker changes.
+- `most heap at once in one call`, if the worker tells it: the largest peak while the loops were confirmed. It may come from the last of all these rounds or from what was sent before them, so both stand beside it:
+  `within 240 rounds of 100 bytes and 2,000 before them, 26,000 in all`. Compare by that sum, not by a round; the lines are sorted by the size of the peak alone.
+- `what loops leave on the heap`, if the worker tells it. First come loops that grow, sorted by what the component made in a round and is still there, with what a round takes of
+  `sent`; beside it what the adapter made inside a measured call and marked as its own, and what was made outside the measured calls. A result that a call hands back counts as the component's as long as it is there, so an adapter that
+  keeps results makes a call look growing. What was made outside may be a store of the
+  adapter or something that it made and the component keeps; that isn't told apart. A loop where only that rises is listed after the others with both numbers, as `stays`.
+
+  To see who made what, the last phase (`held`) runs confirmed loops again in `worker_full`. It has the time that the others left, at most the 3% of the whole that the measurements may take, and nothing in the search depends on it.
+  `rounds.py` keeps its seconds apart (`heap_seconds`) and doesn't count them when it gives out turns. First come loops whose heap rose by 100 bytes a round or more over the whole confirming run, in one jump or in many steps: 300 rounds,
+  and if the component made what stays, 300 more with four rounds in one, or with a quarter of the repeats if that would cost too much. Then what grows or isn't decided runs for 3,000 rounds or more, at most 30,000. Last, if there is time,
+  loops whose heap did not rise at all run for 30,000 or 3,000 rounds: a list that doubles its room may not have done so in the confirming run. Those without a turn are counted at the end of the list.
+  No such run may take more heap than the largest run of the search before it (or 100 MB), so one that leaves very much ends after fewer rounds.
+  - `grows by N bytes a round`: the last third of at least 300 rounds left more than all before, at two sizes, and not less than half of what the third before it left. `seen for 300, 1,200 and 3,000 rounds` says how far that was looked at; four
+    rounds in one count as four. `grows so far` means fewer than 300 rounds or one size.
+  - `most of it in single jumps, the last one of N bytes after M rounds`: something that gets its room in large pieces, like a list that doubles. The bytes a round are then counted from one jump to the next.
+  - `undecided: one jump of N bytes ...`: one large jump and nothing since. Something that is full looks like that, and so does a list that doubles again only after many more rounds; the line says how much a round that would be at most.
+  - `undecided: left N bytes a round at first and still leaves M`: something got full, or gets full more and more slowly, and beside it something may go on.
+  - `still filling NAME, at V of MAX after N rounds`: a level of the schema with a greatest value rose in the last third as well, in the rounds in which at least half of what stayed was made. That may be all there is to it. The loop runs
+    until that level would have been full for a while; once the level stands still the ordinary rule decides, and if the loop leaves something even then it grows (`with NAME standing still`).
+    A level that hides nothing is only named behind a loop that grows: because it rises in too few rounds to be the reason, or because it would be full only after more rounds than any look has, like one that counts the rounds.
+    Levels without a greatest value aren't looked at.
+  - `stops at N rounds`: it grew at first and was full after about N rounds. That is said only if nothing rose for twice as long as the next jump would have taken. `slows down to N`: less than 100 bytes a round were left at the end.
+  - `not looked at yet`: no turn, so nothing is known; the next run with the same memory or file looks at them first in this phase.
+
+  **Growth is a lead, not a proof.** A list with a limit that is reached only after more rounds than were run looks just like one without, and so does something that is thrown away later, by time or by another call. A cache that has no level
+  in the schema looks like growth as far as the look went. Whoever reads it has to look in the code what ends it. Growth can also be hidden: if the component frees memory that was never counted, because something else allocated it,
+  the heap seems to fall by as much. What takes less than 100 bytes a round is not listed as growing, however long it goes on.
+  The log line `confirmed loops whose heap rose` says how many ran again, how many had no turn and what it cost. The result stays with the loop (`heap_...`) until the worker changes. If some of what the worker says about the heap can't be read, it
+  is left out and the log says so once.
 - `found but not confirmed in time`: these are no results. A further run with the same `--out`, or more `--seconds`, begins with them.
 - The `phases:` line lists time (`s` for wall seconds on outer phases `wake`, `mix`, `groups`, `search`, `grow`, `prove`, `restart`, `polish`, `shake`, `measure`, `held`; `ps` for process seconds on search work slots `saved`, `unfold`, `known`, `carry`, `judge`, `cycles`, `wind`, `late`, `comb`, `climb`), instructions and runs, with `STARVED:` if an entered phase got no runs because time ran out or requests were rejected.
 

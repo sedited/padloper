@@ -15,7 +15,7 @@ import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
-import measure
+import heap
 import pairs
 import places
 import replay
@@ -49,7 +49,7 @@ SEARCH_PATIENCE_S = 1200
 
 
 class Component:
-    jobs, room, process, used, peak = 1, 0, None, 0, 0
+    jobs, room, process, used, peak, listened = 1, 0, None, 0, 0, 0
 
     def __init__(self, name, folder, a):
         self.name, self.folder, self.a = name, Path(folder), a
@@ -217,14 +217,22 @@ class Component:
                 self.add(lines(json.loads(Path(f"{out}.json").read_text())))
             raise
         self.memory.drop(open_before)
-        if (heap := Path(f"{out}.json.heap")).exists():
-            found = json.loads(heap.read_text())
-            self.memory.change(lambda known: take.note_heap(known, found))
+        self.hear(out)
         return lines(rows)
+
+    def hear(self, out):
+        path = Path(f"{out}.json.heap")
+        if path.exists():
+            heard = json.loads(path.read_text())
+            self.listened += heard["seconds"]
+            self.memory.change(lambda known: take.note_heap(known, heard["found"]))
 
     def groups(self, what, out):
         seed, learned = what
-        rows = [row for name, way in ((".balance", ("--balance",)), ("", ("--setups", 1)), (".two", ("--setups", 2))) for row in self.call("loops", self.memory.path, "--groups", *way, "--budget", GROUPS_BUDGET, "--seconds", max(1, round(min(LONGEST_LOOPS_S, self.a.end - time.time()))), "--seed", seed, "--untimed", "--forget", out=f"{out}{name}")]
+        ways = (".balance", ("--balance",)), ("", ("--setups", 1)), (".two", ("--setups", 2))
+        rows = [row for name, way in ways for row in self.call("loops", self.memory.path, "--groups", *way, "--budget", GROUPS_BUDGET, "--seconds", max(1, round(min(LONGEST_LOOPS_S, self.a.end - time.time()))), "--seed", seed, "--untimed", "--forget", out=f"{out}{name}")]
+        for name, _ in ways:
+            self.hear(f"{out}{name}")
         if time.time() < self.a.end:
             self.memory.change(lambda lines: next(d for d in lines if d["what"] == "worker").update(grouped=learned))
         return take.lines_of_loops(rows, f"groups {seed}")
@@ -457,7 +465,7 @@ def is_dry(rows, kind):
 
 def something_new(log, component, kind, givers=None, makers=()):
     last = [r for r in log if (r["component"], r["kind"]) == (component, kind)][-1]
-    since = [r for r in log if r["at"] > last["at"] - last["seconds"] and r is not last]
+    since = [r for r in log if r["at"] > last["at"] - last["seconds"] - last.get("heap_seconds", 0) and r is not last]
     if kind == "pairs":
         return any(r["states"] for r in since if r["component"] == component)
     others = {component} if kind == "loops" else ({r["component"] for r in since} - {component} if givers is None else givers) | ({component} if makers else set())
@@ -495,15 +503,19 @@ def heap_overview(memories):
     peaks, loops = [], {}
     for name, lines in memories:
         one = next((k.removeprefix("per_") for d in lines if take.steady(d) for k in d if k.startswith("per_") and k != "per_second"), "unit")
-        peaks += [{"call": f"{name} {call}", **p, "of": f"{one}s", **({"settings": d["settings"]} if d.get("settings") else {})} for d in lines for call, p in d.get("peaks", {}).items()]
-        peaks += [{"call": f"{name} {d['heap_peak_of']}", "bytes": d["heap_peak"], "a_round": d[f"{one}s"], "of": f"{one}s"} for d in lines if "heap_peak" in d and "heap_peak_of" in d]
-        for d in (d for d in lines if take.steady(d) and "heap_rise" in d):
-            loops[name, json.dumps(d["program"]["steps"])] = {**d, "call": f"{name} {d['call']}", "of": f"{one}s"}
-    waiting, out = sum(map(measure.unseen, loops.values())), []
-    for title, rows, tell in ((f"most heap at once in one call, the largest of all components, {measure.NOT_ONLY_ITS_OWN}", measure.largest(peaks), lambda p: measure.peaks_told([p], p["of"])[1]),
-                              *((title, sorted(filter(wanted, loops.values()), key=lambda d: -d["heap_own"]), lambda d: measure.growing_told(d, d["of"])) for title, wanted in (
-                                  ("loops that leave more on the heap in every round, a lead and no proof", measure.grows), ("loops that fill something with a limit, whether they leave more than that isn't known", measure.fills)))):
+        for d in lines:
+            of = one if one in d else f"{one}s"
+            peaks += [{"call": f"{name} {call}", **p, "of": of, **({"settings": d["settings"]} if d.get("settings") else {})} for call, p in d.get("peaks", {}).items()]
+            if take.steady(d) and of in d:
+                peaks += [{**heap.peak_of_loop(d, of), "call": f"{name} {d['heap_peak_of']}", "of": of}] if "heap_peak_rounds" in d else []
+                loops |= {(name, json.dumps(d["program"]["steps"])): {**d, "call": f"{name} {d['call']}", "of": of}} if "heap_rise" in d else {}
+    of = lambda *names: sorted((d for d in loops.values() if "heap_rounds" in d and heap.verdict(d) in names), key=lambda d: -max(d["heap_own"], d.get("heap_open", 0)))
+    out = []
+    for title, rows, tell in ((f"most heap at once in one call, the largest of all components, {heap.NOT_ONLY_ITS_OWN}", heap.largest(peaks), lambda p: heap.peaks_told([p], p["of"])[1]),
+                              ("loops that leave more on the heap in every round, a lead and no proof", of("grows"), lambda d: heap.loop_told(d, d["of"])),
+                              ("loops that leave more on the heap where it isn't decided whether that goes on", of("slowing", "filling", "open"), lambda d: heap.loop_told(d, d["of"]))):
         out += [title] * bool(rows) + [tell(x) for x in rows[:OVERVIEW_LINES]] + [f"  {len(rows) - OVERVIEW_LINES:,} more"] * (len(rows) > OVERVIEW_LINES)
+    waiting = sum(map(heap.unseen, loops.values()))
     return out + [f"  {waiting:,} {'loop' if waiting == 1 else 'loops'} not looked at yet"] * bool(waiting)
 
 
@@ -668,7 +680,7 @@ def main():
         short, starved = job.short_of_memory(), job.starved()
         long, states_left, aside = [cost for cost, why in job.left if why is True], sum(why is None for _, why in job.left), sum(why == "beside" for _, why in job.left)
         woken = sum(what == "woken" for what, *_ in gains)
-        row = {"at": round(before + time.time() - start), "component": job.name, "kind": job.kind, "seconds": job.seconds(), "score": round(take.doublings(gains, job.least) + NEW_CAUSE_GAIN * len(job.new), 2), "states": len(states), "learned": sum(what == "value" for what, *_ in gains),
+        row = {"at": round(before + time.time() - start), "component": job.name, "kind": job.kind, "seconds": round(max(0, job.seconds() - job.listened), 1), **({"heap_seconds": job.listened} if job.listened else {}), "score": round(take.doublings(gains, job.least) + NEW_CAUSE_GAIN * len(job.new), 2), "states": len(states), "learned": sum(what == "value" for what, *_ in gains),
                "causes": [[d["target"], d["cost"], places.told(where)] for d, where in job.new],
                "gains": [[f"{line['target']} after {line.get('a') or 'nothing'}", old or 0, now] for what, _, old, now, line in gains if what == "find" and now >= job.least],
                "loops": [[f"{line['call']}{' after ' + ', '.join(line['settings']) if line.get('settings') else ''} {line['list']}", old or 0, now] for old, now, line in take.better_loops(gains)],
@@ -676,7 +688,7 @@ def main():
         log.append(row)
         with open(a.log, "a") as f:
             f.write(json.dumps(row) + "\n")
-        print(f"[{row['at']}s] {job.name} {job.kind}: {row['seconds']}s, {job.jobs} processes, {job.peak:.1f} GB, gain {row['score']}, {len(job.new)} new causes, {len(states)} new states" + f", {row['learned']} numbers learned" * bool(row["learned"]) + (f", left out: {len(long)} too long (up to {max(long, default=0):.3g}), {sum(why is False for _, why in job.left)} too cheap" + f", {states_left} states too long" * bool(states_left) + f", {aside} set aside before" * bool(aside) if job.left else "") + ", lost processes to memory" * short + (f", STARVED {', '.join(starved)}" if starved else "") + (f", FAILED {job.failed}" if job.failed else ""), flush=True)
+        print(f"[{row['at']}s] {job.name} {job.kind}: {row['seconds']}s" + f" and {job.listened}s for the heap" * bool(job.listened) + f", {job.jobs} processes, {job.peak:.1f} GB, gain {row['score']}, {len(job.new)} new causes, {len(states)} new states" + f", {row['learned']} numbers learned" * bool(row["learned"]) + (f", left out: {len(long)} too long (up to {max(long, default=0):.3g}), {sum(why is False for _, why in job.left)} too cheap" + f", {states_left} states too long" * bool(states_left) + f", {aside} set aside before" * bool(aside) if job.left else "") + ", lost processes to memory" * short + (f", STARVED {', '.join(starved)}" if starved else "") + (f", FAILED {job.failed}" if job.failed else ""), flush=True)
 
     with ThreadPoolExecutor(a.processes) as pool:
         changed, told = True, False

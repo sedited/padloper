@@ -748,7 +748,7 @@ class Engine:
         self.folder, self.budget, self.jobs, self.log, self.setting, self.record_finds = folder, budget, jobs, log, list(setting), record
         self.schema = Schema(json.loads((folder / "schema.json").read_text()))
         self.schema.learn(json.loads(os.environ.get("PADLOPER_LEARNED", "[]")))
-        self.sums, self.env = Shared({"spent": 0, "held": 0, "runs": 0, "heap": 0, "full": 0, "lost": 0}), room(jobs)
+        self.sums, self.env = Shared({"spent": 0, "held": 0, "runs": 0, "heap": 0, "full": 0, "lost": 0, "unread": 0}), room(jobs)
         self.lock = multiprocessing.get_context("fork").RLock()
         self.best, self.workers, self.slots, self.until, self.own, self.cheap, self.budget_ctl = {}, {}, [], None, 0, budget / 1e3, None
         self.keeper, self.journal = Keeper(folder / "worker"), Journal()

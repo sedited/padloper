@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 
-import measure
+import heap
 import places as causes
 import replay
 from engine import (
@@ -255,7 +255,7 @@ def least_cause(most):
 
 
 def without_heap(d):
-    return {k: v for k, v in d.items() if k not in measure.HEAP_COLUMNS}
+    return {k: v for k, v in d.items() if k not in heap.COLUMNS}
 
 
 def note_heap(lines, found):
@@ -418,7 +418,7 @@ class Memory:
                     if old.get("old") and d["what"] == "find" and not d.get("old"):
                         old.pop("old")
                     if steady(d) and d["program"] == old["program"]:
-                        old.update({k: v for k, v in d.items() if k not in old and (type(v) in (int, float) or k in measure.HEAP_COLUMNS)})
+                        old.update({k: v for k, v in d.items() if k not in old and (type(v) in (int, float) or k in heap.COLUMNS)})
                     continue
                 number += 1
                 line = {**d, "n": number}
@@ -481,7 +481,7 @@ class Memory:
 def lines_of_result(d, source):
     out, peaks = [], collections.defaultdict(dict)
     for p in d.get("peaks", ()):
-        peaks[text(p["program"]["steps"])][p["call"]] = {k: p[k] for k in (*measure.PEAK_FIELDS, "sent") if k in p}
+        peaks[text(p["program"]["steps"])][p["call"]] = {k: p[k] for k in (*heap.PEAK_FIELDS, "sent") if k in p}
     for r in d.get("results", ()):
         if r.get("claim"):
             out.append({"what": "find", "target": r["target"], "a": r.get("a", "").split(" ")[0], "operator": r.get("operator", False), "cost": r["estimate" if by_time(r["target"]) else "claim"], "program": {"steps": r["program"]["steps"]}, "from": source, **({"instructions": r["claim"]} if by_time(r["target"]) else {}),
