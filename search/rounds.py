@@ -200,11 +200,7 @@ class Component:
         return take.lines_of_result(d, f"pairs behind {state['n']}")
 
     def better_loop_waits(self):
-        lines, best = self.memory.lines(), {}
-        for d in lines:
-            if take.steady(d):
-                best[take.kind_of_loop(d)] = max(best.get(take.kind_of_loop(d), 0), d["cost"])
-        return any(d["what"] == "open" and d["cost"] > CLEARLY_MORE * best.get(take.kind_of_loop(d), 0) and d["cost"] >= take.LEAST_RATES[d["list"] == "per_second"] and take.worth_a_turn(d, CLOSING_LOOPS_S) for d in lines)
+        return any(take.worth_a_turn(d, CLOSING_LOOPS_S) for d in better_open(self.memory.lines()))
 
     def loops(self, what, out):
         seed, time_for_it, *more = what
@@ -442,6 +438,22 @@ def turn_of_loops(rows, share):
     return due, min(LONGEST_LOOPS_S, max(SHORTEST_LOOPS_S, before))
 
 
+def better_open(lines):
+    best = {}
+    for d in lines:
+        if take.steady(d):
+            best[take.kind_of_loop(d)] = max(best.get(take.kind_of_loop(d), 0), d["cost"])
+    return [d for d in lines if d["what"] == "open" and d["cost"] > CLEARLY_MORE * best.get(take.kind_of_loop(d), 0) and d["cost"] >= take.LEAST_RATES[d["list"] == "per_second"]]
+
+
+def longer_turns(memories):
+    out = []
+    for name, lines in memories:
+        tried = collections.Counter({json.dumps(d["program"]["steps"]): d["tried_s"] for d in better_open(lines) if d.get("tried_s")}.values())
+        out += [f"{name}: {n:,} {'loop waits' if n == 1 else 'loops wait'} for a turn longer than {seconds:,} s" for seconds, n in sorted(tried.items(), reverse=True)]
+    return out
+
+
 def how_long(due, turn, waits):
     return (CLOSING_LOOPS_S, "--confirm") if due <= 0 and waits else (turn,)
 
@@ -606,7 +618,7 @@ def main():
     a = ap.parse_args()
     log = history(a.log)
     if a.show:
-        print(*report(log), *heap.told(lambda: heap_overview(memories(a.memory))), sep="\n")
+        print(*report(log), *longer_turns(memories(a.memory)), *heap.told(lambda: heap_overview(memories(a.memory))), sep="\n")
         return
     warn_of_other_processor()
     components = {n: Component(n, f, a) for n, f in (c.split("=") for c in a.components)}
@@ -723,7 +735,7 @@ def main():
             for f in done or ():
                 end(running.pop(f), *f.result())
             changed = bool(done) or not running
-    print("what each component brought last:", *(outcome(log, of_this_worker([r for r in log if r["component"] == n], keys[n]), n, c.givers, transfer.makers(c.schema)) for n, c in components.items()), sep="\n  ", flush=True)
+    print("what each component brought last:", *(outcome(log, of_this_worker([r for r in log if r["component"] == n], keys[n]), n, c.givers, transfer.makers(c.schema)) for n, c in components.items()), *longer_turns(memories(a.memory, components)), sep="\n  ", flush=True)
     if about := heap.told(lambda: heap_overview(memories(a.memory, components))):
         print(*about, sep="\n", flush=True)
 

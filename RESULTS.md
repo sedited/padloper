@@ -195,7 +195,7 @@ A kind of job rests for a component once more than half of its time there, and a
 at random; an ordinary search, from which all others begin, has 20 minutes. Its time goes to what still gives. It wakes for one more job when
 there is something new for it: for `pairs` a new state, for `loops` a gain of another kind, new `woken` calls from `wake`, or a loop that waits, would be the best and hasn't had a turn of ten minutes yet, for
 `carry` a gain or new `woken` entries, not of a loop, in a component whose states or values fit this one, for all a new build of the worker. A kind that failed three times in a row is left out. When all kinds
-rest for all components the run ends before `--hours` and says what each component brought last, what rests, and the last error. The log
+rest for all components the run ends before `--hours` and says what each component brought last, what rests, and the last error. `N loops wait for a turn longer than X s` are loops in the memory that would be the best, but no turn so far was long enough to confirm them: `loops.py --confirm` with more `--seconds` tries them again. The log
 decides this: a run with the same `--log` ends at once, a new log begins again. A rest does not show that nothing is left: rare finds come
 late, mostly in large components.
 
