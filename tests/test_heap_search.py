@@ -224,7 +224,7 @@ class SweepTest(unittest.TestCase):
         s = heap_search.Sweep(Toy({"Keep": leaves(0)}), "c", log=quiet)
         for n, (size, calls) in enumerate(((480, 1), (960, 1), (30, 32)), 1):
             way = heap_search.Way(["Keep"], f"form {n}", 0, [], [{"c": "Keep", "a": {}}], [["Keep", "{}"]], calls)
-            g = {"id": n, "names": ["Keep"], "ways": [way], "bytes": size, "sent": 100, "ins": 1, "rise": size * calls, "list": "stays"}
+            g = {"id": n, "names": ["Keep"], "ways": [way], "bytes": size, "sent": 100, "ins": 1, "rise": size * calls, "list": "stays", "who": "component", "case": str(n)}
             s.groups[n] = g
             s.told(s.place_of(g), {**s.row(g), "heap": size * calls, "rounds": 3000, "word": "grows", "on": True})
         heads = [(d["how"], d["heap"], d.get("forms")) for d in s.lines["stays"]]
@@ -432,7 +432,9 @@ class SweepTest(unittest.TestCase):
         _, first = sweep(calls, states=[state("Keep")], first=True)
         way = ["Keep"], "", 7, [], [{"c": "Keep", "a": {}}], [["Keep", "{}"]], 1, 0
         first["counts"].update(programs=first["counts"]["programs"] + 1, rising=first["counts"]["rising"] + 1)
-        first["groups"] = [{"id": 99, "names": ["Keep"], "who": "component", "bytes": 700, "sent": 100, "ways": [dict(zip(heap_search.Way._fields, way))], "list": "stays", "state": "new"}]
+        book = heap_search.Book()
+        first["groups"] = [{"id": 99, "names": ["Keep"], "who": "component", "bytes": 700, "sent": 100, "ways": [book.write(heap_search.Way(*way))], "from": 7, "size": 1, "standing": [[], False], "list": "stays", "state": "new"}]
+        first["book"] = book.entries
         _, found = sweep(calls, first)
         self.assertEqual(ended(found)["behind a state that is gone"], 1)
 
@@ -463,24 +465,55 @@ class SweepTest(unittest.TestCase):
         self.assertGreaterEqual(asked, found["counts"]["programs"])
         self.assertEqual({k: v for k, v in bytes_of(found["stays"]).items() if "," not in k}, {"Keep": 700, "Much": 4 * 10**7})
 
-    def test_all_that_waits_is_kept_and_is_the_same_program_later(self):
-        calls = {"Add": ([THING, option(3)], add), **{f"C{i}": leaves(200 * i + 200) for i in range(6)}}
-        states = [state("C1", "C2")]
-        s = heap_search.Sweep(Toy(calls), "c", states, log=quiet)
-        made = {}
-        new = heap_search.Sweep.new
+    def test_what_waits_stays_the_same_program_whatever_is_learned_since(self):
+        box = {"name": "box", "kind": "id", "of": "box", "lo": 0, "hi": 9999}
+        size, count = ({"name": n, "kind": "int", "of": "", "lo": 0, "hi": 10**6} for n in ("size", "count"))
+        calls = {"Make": ([box, size], lambda c, a: leaves(0)[1](c, a)), "Add": ([THING, count], add), "Put": ([box], leaves(300)[1]), "C1": leaves(200)}
+        states = [state("C1", "C1")]
 
-        def noted(self, g, *a, **k):
-            new(self, g, *a, **k)
-            made[g["id"]] = list(g["ways"])
-        with unittest.mock.patch.object(heap_search.Sweep, "jobs_now", lambda self: []), unittest.mock.patch.object(heap_search.Sweep, "new", noted):
-            found = json.loads(json.dumps(s.search()))
-        self.assertEqual(found["waiting"][0], found["counts"]["rising"] + found["counts"].get("second part", 0) - sum(ended(found).values()))
-        self.assertGreater(found["waiting"][0], 100)
-        for sharing in (None, {"b": [*calls], "c": [*calls]}):
-            again = heap_search.Sweep(Toy(calls), "c", states, sharing, found, log=quiet)
-            self.assertEqual({n: [w._replace(at=None) for w in (w if isinstance(w, heap_search.Way) else again.made_again(*w) for w in g["ways"])] for n, g in again.groups.items()}, {n: [w._replace(at=None) for w in made[n]] for n in again.groups})
-        self.assertLess(len(json.dumps(found["groups"])) / found["waiting"][0], 400)
+        class Learned(Toy):
+            def __init__(self, known, limits):
+                super().__init__(calls)
+                raw = copy.deepcopy(self.schema.raw)
+                next(c for c in raw["calls"] if c["name"] == "Make")["trigger"] = ["build"]
+                raw["limits"] = limits
+                self.schema = engine.Schema(raw)
+                self.schema.learn(known)
+        few, more = [["Add", "count", 77]], [["Add", "count", v] for v in (500, 77, 3)] + [["Make", "size", v] for v in (9, 900)] + [["Add", "count", 1234]]
+        program = lambda w: text([w.names, w.state, w.life, w.size, w.labels, w.before, w.tail])
+
+        def turned(*a, real=heap_search.pairs.forms, **k):
+            return real(*a, **k)[::-1]
+
+        def job(known, learned, limits, cut=None, forms=heap_search.pairs.forms):
+            made, e, s = {}, Learned(learned, limits), None
+            looks = iter(range(10**9))
+            look = heap_search.Sweep.first_look
+
+            def first_look(self, *a):
+                return cut is None or next(looks) < cut and look(self, *a) if cut is not None else look(self, *a)
+            with unittest.mock.patch.object(heap_search.Sweep, "jobs_now", lambda self: []), unittest.mock.patch.object(heap_search.Sweep, "first_look", first_look), unittest.mock.patch.object(heap_search.pairs, "forms", forms):
+                s = heap_search.Sweep(e, "c", states, None, known, log=quiet)
+                before = {n: [program(w if isinstance(w, heap_search.Way) else s.book.read(w)) for w in g["ways"]] for n, g in s.groups.items()}
+                found = json.loads(json.dumps(s.search()))
+                made = {n: [program(w if isinstance(w, heap_search.Way) else s.book.read(w)) for w in g["ways"]] for n, g in s.groups.items()}
+            return found, before, made, [x for x in e.asked if x.startswith('["worker"')]
+        text = heap_search.text
+        for forms in (heap_search.pairs.forms, turned):
+            first, _, waiting, asked = job(None, few, {}, cut=9)
+            self.assertGreater(len(first["groups"]), 20)
+            self.assertGreater(first["left"], 0)
+            second, before, _, again = job(first, more, {"most": 4321}, forms=forms)
+            self.assertEqual(before, waiting)
+            self.assertFalse({*asked} & {*again})
+            _, _, _, whole = job(None, more, {"most": 4321}, forms=forms)
+            self.assertLessEqual({*whole}, {*asked} | {*again})
+            self.assertEqual(len(again), len({*again}))
+            third, _, _, nothing = job(second, more, {"most": 4321}, forms=forms)
+            self.assertEqual((second["left"], third["left"], nothing), (0, 0, []))
+            _, _, _, new = job(third, [*more, ["Add", "count", 4444]], {"most": 4321}, forms=forms)
+            self.assertTrue(new)
+            self.assertTrue(all("4444" in x for x in new))
 
     def test_a_second_job_ends_from_the_file_what_the_first_one_left(self):
         def turn(c, a):
@@ -497,7 +530,14 @@ class SweepTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             heap_search.write(Path(folder) / "c.jsonl", "k", first)
             known, _ = heap_search.read(Path(folder) / "c.jsonl", "k")
+            brief, _ = heap_search.read(Path(folder) / "c.jsonl", "k", False)
+            self.assertTrue((Path(folder) / "c.jsonl").read_text().splitlines()[-1].startswith('{"what":"waiting"'))
+        self.assertEqual(known["groups"], first["groups"])
+        self.assertEqual((known["cases"], known["looked"]), (first["cases"], first["looked"]))
+        self.assertEqual((brief["counts"], "groups" in brief), (first["counts"], False))
         e, second = sweep(calls, known, states=states, toy=Apart)
+        looked = {(", ".join(names), who): n for names, who, _ in [json.loads(x) for x in second["looked"]] for n in [second["looked"][heap_search.text([names, who, _])]]}
+        self.assertTrue(looked["Much", "component"] and looked["Hand", "outside"] and looked["Turn", "outside"] and looked["Turn", "component"], looked)
         self.assertFalse([x for x in e.asked if x.startswith('["worker"')])
         self.assertEqual(second["waiting"], [0, 0])
         singles = lambda found: {k: {d["call"]: d["heap"] for d in found[k] if "," not in d["call"]} for k in heap_search.LISTS}
@@ -619,6 +659,58 @@ class SweepTest(unittest.TestCase):
         self.assertNotIn("Drip, Take (outside)", states.get("explained by its calls alone", {}))
         self.assertIn("Turn (outside)", states["ends"])
         self.assertTrue(any("in two parts" in line for line in heap_search.report(found, "bytes", "byte")))
+
+    def test_of_forms_that_leave_as_much_at_first_the_one_that_goes_on_is_told(self):
+        mode = {"name": "mode", "kind": "int", "of": "", "lo": 0, "hi": 1000}
+
+        def until(n, size, goes_on, part=0):
+            def f(c, a):
+                k = c["there"][size] = c["there"].get(size, 0) + 1
+                left = size * (k <= n or goes_on(a["mode"]))
+                return leaves(*(0, left)[::1 if part else -1])[1](c, a)
+            return [mode], f
+        used = lambda d: {z["a"]["mode"] for z in d["program"]["steps"] if "c" in z}
+        for calls in ({"Add": until(400, 1000, lambda m: m >= 900), "Hand": until(400, 2000, lambda m: m >= 900, 1)}, {"Late": until(400, 1500, lambda m: m == 0), "Fill": until(400, 1200, lambda m: False)}):
+            _, found = sweep(calls)
+            told = {(k, d["call"]): used(d) for k in ("stays", "outside") for d in found[k] if "," not in d["call"]}
+            if "Add" in calls:
+                self.assertEqual(sorted(told), [("outside", "Hand"), ("stays", "Add")])
+                self.assertGreaterEqual(min(min(x) for x in told.values()), 900)
+            else:
+                self.assertEqual(told, {("stays", "Late"): {0}})
+
+    def test_one_form_that_ends_says_nothing_of_the_others_and_every_pair_comes_first(self):
+        s = heap_search.Sweep(Toy({"A": leaves(0)}), "c", log=quiet)
+
+        def enter(call, how, label, size):
+            way = heap_search.Way([call], how, 0, [], [{"c": "A", "a": {"how": how}}], [[call, label]])
+            s.enter({"names": [call], "ways": [way], "bytes": size, "sent": 100, "ins": 1, "rise": size, "who": "component", "few": False, "sure": False, "sole": True})
+        for how, label in (("1", "x"), ("2", "x"), ("3", "x")):
+            enter("A", how, label, 50000)
+        enter("A", "4", "y", 49990)
+        enter("B", "1", "x", 300)
+        line = lambda: [(g["names"][0], self_form(g).how, len(g["ways"])) for g in s.by_turns(s.groups.values())]
+        self_form = s.form
+        self.assertEqual(line(), [("A", "1", 3), ("B", "1", 1), ("A", "4", 1)])
+        s.ended(next(g for g in s.groups.values() if s.form(g).how == "1" and g["names"] == ["A"]), 300)
+        self.assertEqual(line(), [("B", "1", 1), ("A", "4", 1), ("A", "2", 2)])
+        self.assertEqual({k: v["A"][0] for k, v in s.ends["programs"].items()}, {"ends": 1})
+        g = next(g for g in s.groups.values() if s.form(g).how == "2")
+        s.told(g, {**s.row(g), "heap": 50000, "rounds": 3000, "word": "grows", "on": True})
+        self.assertEqual({k: v["A"][0] for k, v in s.ends["programs"].items()}, {"ends": 1, "told in a line of its own": 1, heap_search.MERGED: 1})
+        enter("A", "5", "x", 50000)
+        self.assertEqual((s.ends["programs"][heap_search.MERGED]["A"][0], len(s.groups)), (2, 2))
+
+    def test_all_lists_have_the_same_words_and_a_step_in_the_last_round_is_no_growth(self):
+        s = heap_search.Sweep(Toy({"A": leaves(0)}), "c", log=quiet)
+        flat, n = [5000] * 300, 300
+        x = lambda values: {"n": n, "full": False, "loop": {"made": {"component": [0] * n, "outside": values, "returned": [0] * n}, "sent": [100] * n}}
+        for values, on, word in (([*flat[1:], 50000], False, "open"), ([50 * 1000 * (r > 100) for r in range(n)], True, "open"), ([700 * r for r in range(n)], True, "grows so far"), (flat, False, "ended")):
+            d = heap_search.judged(x(values), "outside", s.s)
+            self.assertEqual((d["on"], d["word"], heap_search.growth(x(values), "outside", s.s) > 0), (on, word, on))
+        g = s.place_of({"names": ["A"], "ways": [heap_search.Way(["A"], "A", 0, [], [{"c": "A", "a": {}}], [["A", "{}"]])], "who": "outside", "bytes": 700, "sent": 100, "ins": 50, "rise": 700})
+        line = heap_search.line_told({**s.row(g), **heap_search.judged(x([700 * r for r in range(n)]), "outside", s.s), "heap": 700, "rate": 7, "rounds": n}, "bytes", "byte")
+        self.assertIn("grows so far by 700 bytes a round made outside the measured calls, for 100 bytes, seen for 300 rounds: A", line)
 
     def test_a_small_leak_behind_a_table_that_gets_full_comes_before_the_rest_of_its_kind(self):
         calls = {n: store_of(150, 50000) for n in ("A", "B")}

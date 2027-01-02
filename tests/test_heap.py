@@ -542,8 +542,8 @@ class HeapTest(unittest.TestCase):
         self.assertIn("3,000 bytes with 9 instructions, the call 3 of step 1, in a program of 40 bytes", heap.peaks_told(found, "bytes")[1])
         lines = take.lines_of_result({"results": [{"target": t, "claim": 9, "program": {"steps": [p]}} for t, p in (("call:Add", "a"), ("step:Add", "b"), ("call:Drop", "b"))], "peaks": found}, "x")
         self.assertEqual([[*d.get("peaks", ())] for d in lines], [["Drop"], ["Add"], []])
-        a = engine.after_setting({"calls": {"Add": {"max_step": 3, "top_step": 4}}}, [{"c": "Tune", "a": {}}])
-        self.assertEqual(a["calls"]["Add"], {"max_step": 2, "top_step": 3})
+        a = engine.after_setting({"calls": {"Add": {"max_step": 3, "top_step": 4, "own_step": 2}}}, [{"c": "Tune", "a": {}}])
+        self.assertEqual(a["calls"]["Add"], {"max_step": 2, "top_step": 3, "own_step": 1})
 
     def test_the_memory_keeps_the_fields_until_the_worker_changes(self):
         with tempfile.TemporaryDirectory() as d:

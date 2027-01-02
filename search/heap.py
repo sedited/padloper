@@ -317,15 +317,15 @@ def seen_told(row):
 
 
 def loop_told(row, sent):
-    what, out = verdict(row), f"  {row['call']:28} "
-    own = f"{row['heap_own']:,.0f} bytes a round that the component made, {'by the round, not by the call, ' * bool(row.get('heap_by_round'))}for {row[sent]:,} {sent}"
-    others = f"; {row.get('heap_returned', 0):,.0f} marked as the adapter's, {row.get('heap_outside', 0):,.0f} made outside the measured calls"
+    what, out, made = verdict(row), f"  {row['call']:28} ", "made outside the measured calls" if row.get("part") == "outside" else "that the component made"
+    own = f"{row['heap_own']:,.0f} bytes a round {made}, {'by the round, not by the call, ' * bool(row.get('heap_by_round'))}for {row[sent]:,} {sent}"
+    others = f"; {row.get('heap_returned', 0):,.0f} marked as the adapter's, {row.get('heap_outside', 0):,.0f} made outside the measured calls" if row.get("part") != "outside" else ""
     seen = seen_told(row)
     level = f"{row.get('heap_filling') or row.get('heap_beside')}, at {row['heap_meter']:,.0f} of {row['heap_meter_max']:,} after {row['heap_meter_rounds']:,.0f} rounds" if row.get("heap_filling") or row.get("heap_beside") else ""
     jumps = f", in jumps, the last one of {row['heap_jump']:,.0f} bytes in round {row['heap_jump_round']:,}, the next due by round {row['heap_due']:,}" if row.get("heap_due") else f", most of it in one jump of {row['heap_jump']:,.0f} bytes in round {row['heap_jump_round']:,}" if row.get("heap_jump") else ""
     beside = f"; {level}, full only after about {until_full(row):,} rounds" if row.get("heap_beside") else ""
     if what == "open":
-        return out + f"undecided: one jump of {row['heap_jump']:,.0f} bytes that the component made, in round {row['heap_jump_round']:,}, and nothing since, seen for {seen}: it is full, or a structure that doubles and then leaves at most {row['heap_open']:,.0f} bytes a round, for {row[sent]:,} {sent}" + others
+        return out + f"undecided: one jump of {row['heap_jump']:,.0f} bytes {made}, in round {row['heap_jump_round']:,}, and nothing since, seen for {seen}: it is full, or a structure that doubles and then leaves at most {row['heap_open']:,.0f} bytes a round, for {row[sent]:,} {sent}" + others
     parts = f" ({row['heap_steady']:,.0f} steadily, the rest in jumps)" if row.get("heap_due") and row.get("heap_steady") and what != "overdue" else ""
     if what == "overdue":
         return out + f"undecided: {'no jump' if row.get('heap_jump') else 'nothing'} since round {row['heap_overdue']:,}, {'one' if row.get('heap_jump') else 'more'} was due by round {row['heap_due']:,}, seen for {seen}; until then {own}{others}"

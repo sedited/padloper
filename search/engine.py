@@ -211,7 +211,7 @@ def after_setting(a, setting):
     if "whole" in a:
         a["whole"] = {k: l for k, l in a["whole"].items() if k not in own}
     for c in (*a["calls"].values(), *(c for l in a.get("whole", {}).values() for c in l.values())):
-        c.update({k: max(-1, c[k] - n) for k in ("max_step", "fair_step", "top_step") if k in c})
+        c.update({k: max(-1, c[k] - n) for k in ("max_step", "fair_step", "top_step", "own_step") if k in c})
     if "steps" in a:
         a["steps"] = a["steps"][n:]
     if "cut" in a:
