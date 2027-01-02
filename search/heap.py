@@ -195,9 +195,9 @@ def look(l, rounds, schema, size=1):
         if jumps["is"] == "on" and jumps["wait"] >= 2:
             out |= {"heap_due": span * jumps["due"], "heap_wanted": span * next_due_after(LONG_ROUNDS / span, jumps)}
     if on and (rising := [(m["name"], dict(zip(METER_FIELDS, (max(level), m["max"], now / size, span * rounds)))) for m, level in zip(schema.raw["meters"], zip(*l.get("meters", ())[:rounds])) if m.get("max") and (now := pace(rises(level), math.ceil(2 * rounds / 3), rounds))]):
-        far = [x for x in rising if FILLED_FACTOR * until_full(x[1]) > MOST_ROUNDS]
-        name, fields = max(far or rising, key=lambda x: x[1]["heap_meter"] / x[1]["heap_meter_max"] if far else until_full(x[1]))
-        out |= fields | ({"heap_beside": name} if far else {"heap_filling": name, "heap_slower": 0})
+        near = [x for x in rising if FILLED_FACTOR * until_full(x[1]) <= MOST_ROUNDS]
+        name, fields = max(near or rising, key=lambda x: until_full(x[1]) if near else x[1]["heap_meter"] / x[1]["heap_meter_max"])
+        out |= fields | ({"heap_filling": name, "heap_slower": 0} if near else {"heap_beside": name})
     return {k: round(v, 3) if type(v) is float else v for k, v in out.items()} | ({"size": size} if size != 1 else {})
 
 

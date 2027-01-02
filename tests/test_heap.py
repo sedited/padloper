@@ -6,6 +6,7 @@ import math
 import random
 import sys
 import tempfile
+import types
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -536,6 +537,17 @@ class HeapTest(unittest.TestCase):
         text = shown.getvalue()
         order = [text.index(x) for x in ("most work per second", "most heap at once in one call", "within 240 rounds of 20 bytes and 0 before them, 4,800 in all", "what loops leave on the heap", "grows so far by 900", "grows by 600")]
         self.assertEqual(order, sorted(order))
+
+    def test_of_two_levels_that_rise_the_one_within_reach_is_waited_for_first(self):
+        schema = types.SimpleNamespace(raw={"meters": [{"name": "things", "max": 5000}, {"name": "bytes", "max": 75_000_000}]})
+        full = lambda i: min(i, 5000)
+        answer = lambda rounds: {"made": {"component": [500 * full(i) for i in range(rounds)], "returned": [0] * rounds, "outside": [0] * rounds}, "sent": [100] * rounds,
+                                 "meters": [[full(i), 500 * full(i)] for i in range(rounds)]}
+        first = heap.look(answer(300), 300, schema)
+        self.assertEqual((heap.verdict(first), first["heap_filling"]), ("filling", "things"))
+        rounds = heap.wanted_rounds(first)[0]
+        self.assertGreater(rounds, 2 * 5000)
+        self.assertEqual(heap.verdict(heap.look(answer(rounds), rounds, schema)), "ended")
 
 
 if __name__ == "__main__":
