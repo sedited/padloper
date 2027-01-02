@@ -1,3 +1,4 @@
+import itertools
 import mmap
 import random
 import sys
@@ -5,6 +6,7 @@ import tempfile
 import threading
 import types
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -425,6 +427,10 @@ class WakeTest(unittest.TestCase):
             return {"ok": True, "odd": 0, "spent": max(10, total), "calls": calls, "steps": out_steps, "meters": {}, "shape": 1}
 
         e = real_engine(sc, run, test=self)
+        ticks = itertools.count(1e6, 1e-5)
+        clock = unittest.mock.patch.object(loops, "time", types.SimpleNamespace(time=lambda: next(ticks), sleep=lambda seconds: None))
+        clock.start()
+        self.addCleanup(clock.stop)
         l = loops.Loops(e, 1e8, 0.3, None, 0)
         self.addCleanup(l.journal.file.close)
         unfolded = []
