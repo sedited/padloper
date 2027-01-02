@@ -115,6 +115,11 @@ class Toy:
         return {**a, **({"tries": tries} if tries else {})}
 
 
+class Apart(Toy):
+    def map(self, f, items, each=1):
+        return [f(x) for x in copy.deepcopy(items)]
+
+
 def leaves(component, outside=0, high=0):
     def f(c, a):
         c["heap"]["component"] += component
@@ -131,6 +136,14 @@ def add(c, a):
         if len(there) > 200:
             c["heap"]["component"] -= there.pop(next(iter(there)))
     return 0
+
+
+def store_of(n, size=4000):
+    def f(c, a):
+        name = f"store {n} {size}"
+        c["there"][name] = c["there"].get(name, 0) + 1
+        return leaves(size * (c["there"][name] <= n))[1](c, a)
+    return [], f
 
 
 def quiet(line):
@@ -213,7 +226,7 @@ class SweepTest(unittest.TestCase):
             way = heap_search.Way(["Keep"], f"form {n}", 0, [], [{"c": "Keep", "a": {}}], [["Keep", "{}"]], calls)
             g = {"id": n, "names": ["Keep"], "ways": [way], "bytes": size, "sent": 100, "ins": 1, "rise": size * calls, "list": "stays"}
             s.groups[n] = g
-            s.told(g, {**s.row(g), "heap": size * calls, "rounds": 3000, "word": "grows", "on": True})
+            s.told(s.place_of(g), {**s.row(g), "heap": size * calls, "rounds": 3000, "word": "grows", "on": True})
         heads = [(d["how"], d["heap"], d.get("forms")) for d in s.lines["stays"]]
         self.assertEqual(heads, [("form 2", 960, [["form 1", 480, True], ["form 3", 960, True]])])
 
@@ -419,7 +432,7 @@ class SweepTest(unittest.TestCase):
         _, first = sweep(calls, states=[state("Keep")], first=True)
         way = ["Keep"], "", 7, [], [{"c": "Keep", "a": {}}], [["Keep", "{}"]], 1, 0
         first["counts"].update(programs=first["counts"]["programs"] + 1, rising=first["counts"]["rising"] + 1)
-        first["groups"] = [{"id": 99, "names": ["Keep"], "sizes": [700, 0, 0], "bytes": 700, "sent": 100, "ways": [way], "list": "stays", "state": "new"}]
+        first["groups"] = [{"id": 99, "names": ["Keep"], "who": "component", "bytes": 700, "sent": 100, "ways": [dict(zip(heap_search.Way._fields, way))], "list": "stays", "state": "new"}]
         _, found = sweep(calls, first)
         self.assertEqual(ended(found)["behind a state that is gone"], 1)
 
@@ -450,13 +463,46 @@ class SweepTest(unittest.TestCase):
         self.assertGreaterEqual(asked, found["counts"]["programs"])
         self.assertEqual({k: v for k, v in bytes_of(found["stays"]).items() if "," not in k}, {"Keep": 700, "Much": 4 * 10**7})
 
-    def test_of_too_many_that_wait_the_largest_are_kept(self):
-        calls = {f"C{i}": leaves(200 * i + 200) for i in range(12)}
-        with unittest.mock.patch.object(heap_search, "WAYS_KEPT", 20), unittest.mock.patch.object(heap_search.Sweep, "jobs_now", lambda self: []):
-            _, found = sweep(calls, first=True)
-        self.assertLessEqual(found["waiting"][0], 20)
-        self.assertGreater(ended(found)["waited, but only the largest of each call or pair are kept for the next time"], 0)
-        self.assertEqual(max(found["groups"], key=lambda g: g["bytes"])["names"][0], "C11")
+    def test_all_that_waits_is_kept_and_is_the_same_program_later(self):
+        calls = {"Add": ([THING, option(3)], add), **{f"C{i}": leaves(200 * i + 200) for i in range(6)}}
+        states = [state("C1", "C2")]
+        s = heap_search.Sweep(Toy(calls), "c", states, log=quiet)
+        made = {}
+        new = heap_search.Sweep.new
+
+        def noted(self, g, *a, **k):
+            new(self, g, *a, **k)
+            made[g["id"]] = list(g["ways"])
+        with unittest.mock.patch.object(heap_search.Sweep, "jobs_now", lambda self: []), unittest.mock.patch.object(heap_search.Sweep, "new", noted):
+            found = json.loads(json.dumps(s.search()))
+        self.assertEqual(found["waiting"][0], found["counts"]["rising"] + found["counts"].get("second part", 0) - sum(ended(found).values()))
+        self.assertGreater(found["waiting"][0], 100)
+        for sharing in (None, {"b": [*calls], "c": [*calls]}):
+            again = heap_search.Sweep(Toy(calls), "c", states, sharing, found, log=quiet)
+            self.assertEqual({n: [w._replace(at=None) for w in (w if isinstance(w, heap_search.Way) else again.made_again(*w) for w in g["ways"])] for n, g in again.groups.items()}, {n: [w._replace(at=None) for w in made[n]] for n in again.groups})
+        self.assertLess(len(json.dumps(found["groups"])) / found["waiting"][0], 400)
+
+    def test_a_second_job_ends_from_the_file_what_the_first_one_left(self):
+        def turn(c, a):
+            k = c["there"]["turn"] = c["there"].get("turn", 0) + 1
+            return leaves(700 * (k > 100), 20000 * (k <= 100))[1](c, a)
+        calls = {"Much": leaves(4 * 10**7), "Hand": leaves(0, 4 * 10**7), "Turn": ([], turn), "Keep": leaves(700)}
+        states = [state("Keep", "Keep")]
+        _, whole = sweep(calls, states=states)
+        with unittest.mock.patch.object(heap_search.Sweep, "jobs_now", lambda self: []):
+            _, first = sweep(calls, states=states)
+        alone = {(g["names"][0], g["few"]) for g in first["groups"] if len(g["names"]) == 1}
+        self.assertLessEqual({("Much", True), ("Hand", True), ("Turn", False)}, alone)
+        self.assertEqual(first["left"], 0)
+        with tempfile.TemporaryDirectory() as folder:
+            heap_search.write(Path(folder) / "c.jsonl", "k", first)
+            known, _ = heap_search.read(Path(folder) / "c.jsonl", "k")
+        e, second = sweep(calls, known, states=states, toy=Apart)
+        self.assertFalse([x for x in e.asked if x.startswith('["worker"')])
+        self.assertEqual(second["waiting"], [0, 0])
+        singles = lambda found: {k: {d["call"]: d["heap"] for d in found[k] if "," not in d["call"]} for k in heap_search.LISTS}
+        self.assertEqual(singles(second), singles(whole))
+        self.assertEqual((singles(second)["stays"], singles(second)["outside"]), ({"Much": 4 * 10**7, "Keep": 700, "Turn": 700}, {"Hand": 4 * 10**7}))
 
     def test_a_call_that_comes_too_soon_gets_its_wait_and_one_that_never_runs_is_named(self):
         def waits(c, a):
@@ -530,15 +576,62 @@ class SweepTest(unittest.TestCase):
         _, found = sweep({"Store": ([], store), "Hook": ([], hook)})
         self.assertIn(("Store, Hook", 300), [(d["call"], d["heap"]) for d in found["stays"] if d["word"].startswith("grows")])
 
-    def test_every_call_and_pair_keeps_one_program_before_the_rest_goes_by_size(self):
+    def test_a_look_that_the_time_ended_says_nothing_about_bytes(self):
         s = heap_search.Sweep(Toy({"Keep": leaves(0)}), "c", log=quiet)
-        for n in range(40):
-            way = heap_search.Way(["Keep"] if n % 20 else [f"Small{n}"], f"form {n}", 0, [], [{"c": "Keep", "a": {}}], [["Keep", "{}"]])
-            s.new({"names": way.names, "ways": [way], "bytes": 1000 * n + 1, "sent": 100, "who": "component"})
-        with unittest.mock.patch.object(heap_search, "WAYS_KEPT", 10):
-            s.give_up_the_smallest()
-        self.assertEqual(len(s.groups), 10)
-        self.assertLessEqual({"Small0", "Small20", "Keep"}, {g["names"][0] for g in s.groups.values()})
+        g = s.place_of({"names": ["Keep"], "ways": [heap_search.Way(["Keep"], "Keep", 0, [], [{"c": "Keep", "a": {}}], [["Keep", "{}"]])], "who": "component", "sent": 100, "ins": 50, "rounds": 0})
+        s.time_for_looks = 100
+        for full, made, n in ((False, 5000, 1), (True, 9 * 10**8, 1), (False, 5000, 2)):
+            x = {"n": n, "full": full, "component": [made] * n, "outside": [0] * n, "loop": {"sent": [100] * n}}
+            with unittest.mock.patch.object(s, "measured", lambda ways, most=None: [x]):
+                r = s.few(g)
+            self.assertEqual((bool(r.get("why")), bool(r.get("large"))), (not full, full), (full, n))
+
+    def test_what_is_made_outside_has_a_line_and_an_end_of_its_own(self):
+        def both(c, a):
+            k = c["there"]["both"] = c["there"].get("both", 0) + 1
+            return leaves(4000 * (k <= 200), 20000)[1](c, a)
+
+        def open_it(c, a):
+            k = c["there"]["open"] = c["there"].get("open", 0) + 1
+            c["there"]["opened"] = 1
+            return leaves(4000 * (k <= 200))[1](c, a)
+
+        def handed(own):
+            return lambda c, a: leaves(own * c["there"].get("opened", 0), 20000 * c["there"].pop("opened", 0))[1](c, a)
+
+        def turn(c, a):
+            k = c["there"]["turn"] = c["there"].get("turn", 0) + 1
+            return leaves(700 * (k > 100), 20000 * (k <= 100))[1](c, a)
+        _, found = sweep({"Both": ([], both), "Open": ([], open_it), "Pass": ([], handed(0)), "Fill": store_of(200)})
+        outside = bytes_of(found["outside"])
+        self.assertEqual({n: outside.get(n) for n in ("Both", "Open, Pass", "Fill")}, {"Both": 20000, "Open, Pass": 20000, "Fill": None})
+        self.assertEqual([d["call"] for d in found["stays"]], [])
+
+        def drip(c, a):
+            c["there"]["opened"] = 1
+            return leaves(300)[1](c, a)
+        _, found = sweep({"Drip": ([], drip), "Take": ([], handed(0)), "Late": ([], handed(500)), "Turn": ([], turn)})
+        own, outside = bytes_of(found["stays"]), bytes_of(found["outside"])
+        self.assertEqual((own["Drip"], own["Drip, Late"], own["Turn"]), (300, 800, 700))
+        self.assertEqual((outside["Drip, Take"], outside["Drip, Late"], "Turn" in outside), (20000, 20000, False))
+        states = found["ends"]["programs"]
+        self.assertIn("Drip, Take", states["explained by its calls alone"])
+        self.assertNotIn("Drip, Take (outside)", states.get("explained by its calls alone", {}))
+        self.assertIn("Turn (outside)", states["ends"])
+        self.assertTrue(any("in two parts" in line for line in heap_search.report(found, "bytes", "byte")))
+
+    def test_a_small_leak_behind_a_table_that_gets_full_comes_before_the_rest_of_its_kind(self):
+        calls = {n: store_of(150, 50000) for n in ("A", "B")}
+        s = heap_search.Sweep(Toy(calls), "c", log=quiet)
+        way = lambda a, b: heap_search.Way([a, b], f"{a}, then {b}", 0, [], [{"c": a, "a": {}}, {"c": b, "a": {}}], [[a, "{}"], [b, "{}"]])
+        alone = {"names": ["A"], "ways": [heap_search.Way(["A"], "A", 0, [], [{"c": "A", "a": {}}], [["A", "{}"]])], "bytes": 50000, "sent": 100, "ins": 50, "rise": 50000, "who": "component", "few": False, "sure": True, "sole": True}
+        s.enter(alone)
+        for a, b, more in (("A", "B", 30), ("A", "C", 90)):
+            s.enter({**{k: alone[k] for k in ("sent", "ins", "rise", "who", "few", "sure", "sole")}, "names": [a, b], "ways": [way(a, b)], "bytes": 50000 + more})
+        self.assertEqual([g["state"] for g in s.groups.values()], ["new", "behind", "behind"])
+        s.ended(alone, 300)
+        s.settle()
+        self.assertEqual([(g["names"][1], g["rank"], g["rounds"]) for g in s.by_turns(s.groups.values())], [("C", 90, 300), ("B", 30, 300)])
 
     def test_what_needs_many_rounds_is_asked_alone(self):
         s = heap_search.Sweep(Toy({"Keep": leaves(0)}), "c", log=quiet)
