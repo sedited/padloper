@@ -16,6 +16,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
 import heap
+import heap_search
 import pairs
 import places
 import replay
@@ -36,20 +37,22 @@ CHEAP_STATE_EVERY, SETTING_STATE_EVERY = 6, 10
 KEY_PREFIX_LENGTH, CARRIED_STATES_PER_JOB, MEMORIES_READ, CARRY_SOURCE = 12, 8, 64, "finds of"
 # of 43 programs in one job only 13 got a turn with the money there was
 CARRIED_FINDS_PER_JOB = 12
-ONE_AT_A_TIME = "forms", "wake", "carry", "waiting", "loops", "compared", "groups"
+ONE_AT_A_TIME = "forms", "wake", "carry", "waiting", "loops", "compared", "groups", "heap"
 GUESSED_GB_PER_PROCESS, MEMORY_MARGIN, FREE_MEMORY_SHARE, WATCH_EVERY_S = 0.5, 1.2, 0.9, 3
-JOB_KINDS = "forms", "search", "wake", "carry", "pairs", "waiting", "loops", "compared", "groups", "without"
+JOB_KINDS = "forms", "search", "wake", "carry", "pairs", "waiting", "loops", "compared", "groups", "heap", "without"
 # with 33 calls asleep, the last one that got to work did so after 1.5e12 of 1e13
 WAKE_BUDGET_SHARE = 0.2
 DRAWN_AT_RANDOM = "search", "without"
 RESTING_TIME_SHARE, USUAL_PATIENCE_S = 0.5, 300
 OVERVIEW_LINES = 10
+SHORTEST_HEAP_S, LONGEST_HEAP_S, HEAP_PROCESSES = 60, 600, 8
+FIRST_HEAP_S, FIRST_HEAP_SHARE, FIRST_HOUR_S = 60, 0.1, 3600
 # replayed on logs of 43 hours: 20 minutes keep 88% of the gain in 17 hours, 25 minutes 91% in 20
 SEARCH_PATIENCE_S = 1200
 
 
 class Component:
-    jobs, room, process, used, peak, listened = 1, 0, None, 0, 0, 0
+    jobs, room, process, used, peak, listened, family = 1, 0, None, 0, 0, 0, ()
 
     def __init__(self, name, folder, a):
         self.name, self.folder, self.a = name, Path(folder), a
@@ -88,6 +91,9 @@ class Component:
             return min(states, key=lambda d: -d["n"] if newest else d.get("spent", 0) if done % CHEAP_STATE_EVERY == CHEAP_STATE_EVERY - 1 else (-value(d), -d.get("spent", 0)) if done % 2 == 0 else -d["n"], default=None)
         if kind == "loops":
             return self.a.seed + done if any(d["what"] in ("find", "loop", "woken") for d in lines) else None
+        if kind == "heap":
+            through = len(self.family) > 1 and all(heap_search.own_part_done(*c.heap_known()) for c in self.family)
+            return (through,) if heap_search.due(*self.heap_known(), [d["n"] for d in lines if d["what"] == "state"], through) else None
         if kind == "groups":
             learned = sum(d["what"] == "value" for d in lines)
             return None if not self.schema.finish or self.a.end - time.time() < SHORTEST_LOOPS_S or any(d["what"] == "worker" and d.get("grouped") == learned for d in lines) else (self.a.seed + done, learned)
@@ -95,7 +101,7 @@ class Component:
         return sorted(some, key=lambda d: -instructions(d) / max(1e9, d.get("price") or instructions(d))) or None
 
     def run(self, kind, what, out):
-        return {"forms": self.forms, "wake": self.wake, "search": self.search, "carry": self.carry, "pairs": self.crossing, "waiting": self.waiting, "loops": self.loops, "compared": self.compared, "groups": self.groups, "without": self.without}[kind](what, out)
+        return {"forms": self.forms, "wake": self.wake, "search": self.search, "carry": self.carry, "pairs": self.crossing, "waiting": self.waiting, "loops": self.loops, "compared": self.compared, "groups": self.groups, "heap": self.heap, "without": self.without}[kind](what, out)
 
     def call(self, program, *more, out):
         command = [sys.executable, "-B", str(HERE / f"{program}.py"), self.name, *map(str, more), *["--places"] * (program == "find"), "--adapter", str(self.folder), "--jobs", str(self.jobs), "--out", f"{out}.json"]
@@ -233,6 +239,20 @@ class Component:
             self.memory.change(lambda lines: next(d for d in lines if d["what"] == "worker").update(grouped=learned))
         return take.lines_of_loops(rows, f"groups {seed}")
 
+    @property
+    def heap_file(self):
+        return heap_file(self.a.memory, self.name)
+
+    def heap_known(self):
+        file = self.heap_file
+        return kept_of_heap(file, file.stat().st_mtime_ns, self.key) if file.exists() else ({}, False)
+
+    def heap(self, what, out):
+        others, turn, *first = what
+        known, family = [self.memory.path] * self.memory.path.exists(), [f"{c.name}={c.folder}" for c in self.family]
+        self.call("heap_search", *known, "--kept", self.heap_file, "--seconds", round(turn), *["--share", *family] * (len(family) > 1), *["--others"] * others, *["--first"] * bool(first), out=out)
+        return []
+
     def waiting(self, some, out, turn=WAITING_TURN_S):
         end, new, gone, again = time.time() + turn, [], [], {}
 
@@ -338,6 +358,15 @@ class Component:
             return {"what": "state", "program": {"steps": steps}, "meters": a["meters"], "spent": a["setup"], "light": {name: cost for name, cost in light.items() if cost >= least}}
         with ThreadPoolExecutor(max(1, self.jobs // 4)) as pool:
             return [d for d in pool.map(one, [s for t, s in heads.items() if t not in known]) if d]
+
+
+def heap_file(memory, name):
+    return Path(memory) / "heap" / f"{name}.jsonl"
+
+
+@functools.lru_cache(MEMORIES_READ)
+def kept_of_heap(path, _, key):
+    return heap_search.read(path, key, False)
 
 
 def schema_in(folder):
@@ -516,6 +545,23 @@ def next_job(ways, log):
     return max(ways, key=hope)
 
 
+def seconds_for_heap(rows, running, share, jobs):
+    paid = lambda rows: sum(r["seconds"] * r.get("jobs", 1) for r in rows)
+    own, rest = (paid(r for r in rows if (r["kind"] == "heap") == it) for it in (True, False))
+    own += sum(job.jobs * job.what[1] for job in running if job.kind == "heap")
+    rest += sum(job.jobs * job.seconds() for job in running if job.kind != "heap")
+    return (share * (own + rest) - own) / jobs
+
+
+def processes_for_first_heap(processes, most_jobs):
+    beside = processes - min(most_jobs, processes)
+    return min(HEAP_PROCESSES, most_jobs, processes, beside or processes)
+
+
+def room_for_first_heap(rows, processes, hours, jobs):
+    return FIRST_HEAP_SHARE * processes * min(FIRST_HOUR_S, 3600 * hours) >= sum(r["seconds"] * r["jobs"] for r in rows) + FIRST_HEAP_S * jobs
+
+
 def heap_overview(memories):
     peaks, loops = [], {}
     for name, lines in memories:
@@ -537,6 +583,20 @@ def heap_overview(memories):
     return out + [f"  {waiting:,} {'loop' if waiting == 1 else 'loops'} not looked at yet"] * bool(waiting) + [f"  {short:,} {'loop' if short == 1 else 'loops'} not looked at, or not for longer, for lack of heap or instructions"] * bool(short)
 
 
+def swept_overview(folder, keys, failed={}):
+    out, found = ["the search for heap, every component"] * bool(keys), {}
+    for name, key in keys.items():
+        known, same = heap_search.read(heap_file(folder, name), key, False)
+        what = "never swept" if not known else "swept with another worker only, comes again" if not same else known.get("without") or heap_search.in_short(known)
+        out.append(f"  {name}: {what}" + f"; the last job FAILED: {failed.get(name)}" * (name in failed))
+        if known and same and "without" not in known:
+            found[name] = known
+    for k, (title, tell) in heap_search.TOLD_AS.items():
+        rows = sorted(((name, known, d) for name, known in found.items() for d in heap_search.told_apart(known["lines"][k])[0]), key=lambda t: heap_search.order(t[2]))
+        out += [title] * bool(rows) + [heap.told(lambda: [tell({**d, "call": f"{name} {d['call']}"}, known["sent"], known["one"])])[0] for name, known, d in rows[:OVERVIEW_LINES]] + [f"  {len(rows) - OVERVIEW_LINES:,} more"] * (len(rows) > OVERVIEW_LINES)
+    return out
+
+
 def memories(folder, components=()):
     paths = sorted(Path(folder).glob("*.jsonl")) if folder else ()
     return [(path.stem, take.Memory(path.parent, path.stem).lines()) for path in paths if not components or path.stem in components]
@@ -556,7 +616,8 @@ def report(log):
         out.append(f"{c:12} {k:8} {len(l):4} jobs {sum(r['seconds'] for r in l) / 60:6.0f} min  gain {sum(r['score'] for r in l):6.1f}  of it in the second half {sum(r['score'] for r in l if r['at'] > end / 2):6.1f}  states {sum(r['states'] for r in l):3}  failed {sum(bool(r.get('failed')) for r in l)}")
     for c in dict.fromkeys(r["component"] for r in log):
         rows = [r for r in log if r["component"] == c]
-        out.append(outcome(log, of_this_worker(rows, rows[-1].get("worker")), c))
+        rows = [r for r in rows if r["kind"] != "heap"] or rows
+        out.append(outcome([r for r in log if r["kind"] != "heap"] or log, of_this_worker(rows, rows[-1].get("worker")), c))
     best = sorted((g for r in log for g in r["gains"]), key=lambda g: -g[2])
     out += [f"  {g[2]:.2e} (before {g[1]:.2e}) {g[0]}" for g in best[:15]]
     causes = [(r, c) for r in log for c in r.get("causes", ())]
@@ -608,6 +669,7 @@ def main():
     ap.add_argument("--gb", type=float, help="memory for all jobs together, most of what is free if it is left out")
     ap.add_argument("--budget", type=float, default=DEFAULT_BUDGET, help="instructions of an ordinary search")
     ap.add_argument("--loop-share", type=float, default=0.25, help="the part of the time of a component that jobs of the kind `loops` get, ahead of all others, unless they bring nothing any more")
+    ap.add_argument("--heap-share", type=float, default=0.05, help="the most that jobs of the kind `heap` get of the time of all processes")
     ap.add_argument("--seed", type=int, default=1000, help="seed of the first search; later ones count up")
     ap.add_argument("--kinds", nargs="+", default=JOB_KINDS[:-1], help="kinds of jobs to do")
     ap.add_argument("--leave", nargs="+", default=["begin", "alone"], help="phases that the kind `without` leaves out")
@@ -618,7 +680,10 @@ def main():
     a = ap.parse_args()
     log = history(a.log)
     if a.show:
-        print(*report(log), *longer_turns(memories(a.memory)), *heap.told(lambda: heap_overview(memories(a.memory))), sep="\n")
+        swept = [r for r in log if r["kind"] == "heap"]
+        last = {r["component"]: r for r in swept}
+        keys = {name: next((d["key"] for d in lines if d["what"] == "worker"), None) for name, lines in memories(a.memory)} if swept else {}
+        print(*report(log), *longer_turns(memories(a.memory)), *heap.told(lambda: heap_overview(memories(a.memory))), *heap.told(lambda: swept_overview(a.memory, keys, {n: r["failed"] for n, r in last.items() if r.get("failed")})), sep="\n")
         return
     warn_of_other_processor()
     components = {n: Component(n, f, a) for n, f in (c.split("=") for c in a.components)}
@@ -627,6 +692,7 @@ def main():
             raise SystemExit(f"{c.name}: the memory is for workers without options, on is {', '.join(on)}")
         c.memory.worker(c.key)
         c.jobs = a.jobs
+        c.family = [x for x in components.values() if heap_search.signature(x.schema) == heap_search.signature(c.schema)]
     for path, finds, states in fill_memory(a.memory, components, a.fill):
         print(f"{path}: {finds} finds, {states} new states", flush=True)
     for name, path in (x.split("=", 1) for x in a.states):
@@ -639,9 +705,10 @@ def main():
             print(f"{c.name}: {len(again)} finds run again; now " + ", ".join(f"{n} {w}" for w, n in collections.Counter(d["what"] for d in c.memory.lines()).items()))
         return
     folder, before, start = Path(f"{a.log}.jobs"), log[-1]["at"] if log else 0, time.time()
+    heaps, log = [r for r in log if r["kind"] == "heap"], [r for r in log if r["kind"] != "heap"]
     folder.mkdir(parents=True, exist_ok=True)
     a.end = start + 3600 * a.hours
-    most, running, late, closed, started = a.gb or FREE_MEMORY_SHARE * memory_left() / 1e9, {}, {}, set(), len(log)
+    most, running, late, closed, started = a.gb or FREE_MEMORY_SHARE * memory_left() / 1e9, {}, {}, set(), len(log) + len(heaps)
     keys = {n: c.key[:KEY_PREFIX_LENGTH] for n, c in components.items()}
     room = most * min(1, a.jobs / a.processes)
     print(f"{a.processes} processes and {most:.1f} GB for all jobs together", flush=True)
@@ -649,16 +716,55 @@ def main():
         if len(components) > 1 and not any(k in transfer.makers(c.schema) or transfer.shares_objects(other.schema, c.schema) for k, other in components.items() if k != n):
             print(f"{n}: no call of another component fits, nothing is carried into it", flush=True)
 
+    begun_last = {"kind": None}
+
+    def begin_first_heap(pool):
+        jobs, alone = processes_for_first_heap(a.processes, a.jobs), a.processes <= a.jobs
+        if "heap" not in a.kinds or alone and begun_last["kind"] == "heap" and {*a.kinds} - {"heap"} or a.end - time.time() < FIRST_HEAP_S or any(job.kind == "heap" for job in running.values()) or a.processes - sum(job.jobs for job in running.values()) < jobs or not room_for_first_heap(heaps, a.processes, a.hours, jobs):
+            return None
+        for n, c in components.items():
+            if not any(r["component"] == n and r["worker"] == keys[n] for r in heaps) and not c.heap_known()[1]:
+                fits = fitting(heaps, (n, "heap"), jobs, jobs, left_for_heap(), not running, most)
+                return start_job(pool, n, "heap", (False, FIRST_HEAP_S, True), fits) if fits else None
+        return None
+
+    def left_for_heap():
+        return min(memory_left() / 1e9, most - sum(job.used for job in running.values())) - sum(max(0, job.need - job.used) for job in running.values())
+
+    def begin_heap(pool, idle=False):
+        jobs, ordinary = min(a.jobs, a.processes, HEAP_PROCESSES), {k for k in a.kinds if k != "heap"}
+        most_s = seconds_for_heap(heaps + log, running.values(), a.heap_share, jobs) if ordinary and not idle else math.inf
+        if "heap" not in a.kinds or a.processes - sum(job.jobs for job in running.values()) < jobs or min(most_s, a.end - time.time()) < SHORTEST_HEAP_S:
+            return None
+        ended = {(r["component"], r["kind"]) for r in log if r.get("worker") == keys.get(r["component"])}
+        begun = ended | {(job.name, job.kind) for job in running.values()}
+        waits = lambda n: "search" in ordinary and (n, "search") not in ended or "loops" in ordinary and (n, "loops") not in begun and components[n].candidate("loops", 0) is not None
+        own = {n: [r for r in heaps if r["component"] == n and r["worker"] == keys[n]] for n in components}
+        for n in sorted(components, key=lambda n: max((r["at"] for r in own[n]), default=-1)):
+            if waits(n) and not idle or (n, "heap") in begun or keeps_failing(own[n], "heap") or not (what := components[n].candidate("heap", 0)):
+                continue
+            turn = min(LONGEST_HEAP_S, max(SHORTEST_HEAP_S, seconds(own[n])))
+            fits = fitting(heaps, (n, "heap"), jobs, jobs, left_for_heap(), not running, most)
+            return start_job(pool, n, "heap", (*what, min(turn, a.end - time.time())), fits) if fits and turn <= most_s else None
+        return None
+
+    def start_job(pool, n, kind, what, fits):
+        job = components[n].begin(kind, what, folder / f"{started}.{n}.{kind}", fits[0], room)
+        job.need = fits[1]
+        running[pool.submit(job.whole)] = job
+        begun_last["kind"] = kind
+        return job
+
     def ways_now():
         mine = {n: of_this_worker([r for r in log if r["component"] == n], keys[n]) for n in components}
-        active = collections.Counter((job.name, job.kind) for job in running.values())
+        active = collections.Counter((job.name, job.kind) for job in running.values() if job.kind != "heap")
         done = active + collections.Counter((r["component"], r["kind"]) for r in log)
         crossing = {n: [job.what["n"] for job in running.values() if job.name == n and job.kind == "pairs"] for n in components}
         ways, early = {}, {}
         late.clear()
         loops = [job for job in running.values() if job.kind == "loops"]
         room, longest = sum(job.jobs for job in loops) < a.loop_share * a.processes, (len(loops) + sum(r["kind"] == "loops" for r in log)) % 2 == 0
-        for kind in a.kinds:
+        for kind in (k for k in a.kinds if k != "heap"):
             for n, c in components.items():
                 if kind == "wake" and "search" in a.kinds and not any(r["kind"] == "search" for r in mine[n]):
                     continue
@@ -687,10 +793,7 @@ def main():
         while free and ways:
             n, kind = max(ways.keys() & late.keys(), key=late.get, default=None) or next_job(list(ways), now)
             if fits := fitting(log, (n, kind), min(a.jobs, a.processes), free, left, not running, most):
-                job = components[n].begin(kind, ways[n, kind], folder / f"{started}.{n}.{kind}", fits[0], room)
-                job.need = fits[1]
-                running[pool.submit(job.whole)] = job
-                return job
+                return start_job(pool, n, kind, ways[n, kind], fits)
             del ways[n, kind]
         return None
 
@@ -703,7 +806,7 @@ def main():
                "gains": [[f"{line['target']} after {line.get('a') or 'nothing'}", old or 0, now] for what, _, old, now, line in gains if what == "find" and now >= job.least],
                "loops": [[f"{line['call']}{' after ' + ', '.join(line['settings']) if line.get('settings') else ''} {line['list']}", old or 0, now] for old, now, line in take.better_loops(gains)],
                "worker": keys[job.name], "jobs": job.jobs, "memory": round(job.peak, 2), **({"woken": woken} if woken else {}), **({"failed": job.failed} if job.failed else {}), **({"short": True} if short else {}), **({"starved": starved} if starved else {})}
-        log.append(row)
+        (heaps if job.kind == "heap" else log).append(row)
         with open(a.log, "a") as f:
             f.write(json.dumps(row) + "\n")
         print(f"[{row['at']}s] {job.name} {job.kind}: {row['seconds']}s" + f" and {job.listened}s for the heap" * bool(job.listened) + f", {job.jobs} processes, {job.peak:.1f} GB, gain {row['score']}, {len(job.new)} new causes, {len(states)} new states" + f", {row['learned']} numbers learned" * bool(row["learned"]) + (f", left out: {len(long)} too long (up to {max(long, default=0):.3g}), {sum(why is False for _, why in job.left)} too cheap" + f", {states_left} states too long" * bool(states_left) + f", {aside} set aside before" * bool(aside) if job.left else "") + ", lost processes to memory" * short + (f", STARVED {', '.join(starved)}" if starved else "") + (f", FAILED {job.failed}" if job.failed else ""), flush=True)
@@ -713,10 +816,10 @@ def main():
         while True:
             over = time.time() >= a.end
             if changed and (not over or ways_at_the_end()):
-                now = [*(r for r in log if not (r.get("failed") and r.get("short"))), *({"component": job.name, "kind": job.kind, "seconds": max(WAITING_TURN_S, job.seconds()), "score": 0} for job in running.values())]
+                now = [*(r for r in log if not (r.get("failed") and r.get("short"))), *({"component": job.name, "kind": job.kind, "seconds": max(WAITING_TURN_S, job.seconds()), "score": 0} for job in running.values() if job.kind != "heap")]
                 ways = ways_at_the_end() if over else ways_now()
                 nothing_left = not ways
-                if job := begin(pool, now, ways):
+                if job := not over and (begin_first_heap(pool) or begin_heap(pool, nothing_left and not running)) or begin(pool, now, ways):
                     closed |= {job.name} if over else set()
                     started += 1
                     continue
@@ -736,7 +839,8 @@ def main():
                 end(running.pop(f), *f.result())
             changed = bool(done) or not running
     print("what each component brought last:", *(outcome(log, of_this_worker([r for r in log if r["component"] == n], keys[n]), n, c.givers, transfer.makers(c.schema)) for n, c in components.items()), *longer_turns(memories(a.memory, components)), sep="\n  ", flush=True)
-    if about := heap.told(lambda: heap_overview(memories(a.memory, components))):
+    last = {r["component"]: r for r in heaps}
+    if about := [*heap.told(lambda: heap_overview(memories(a.memory, components))), *heap.told(lambda: swept_overview(a.memory, {n: c.key for n, c in components.items()}, {n: r["failed"] for n, r in last.items() if r.get("failed")}) if "heap" in a.kinds else [])]:
         print(*about, sep="\n", flush=True)
 
 
