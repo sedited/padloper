@@ -434,6 +434,12 @@ class SettingTest(unittest.TestCase):
                 self.assertEqual(job.causes(gains, []), [])
             self.assertEqual({x["target"]: x.get("places") for x in c.memory.of("find")}, {"call:Add": None, "time:Add": {"here": 1.0}})
 
+    def test_a_job_that_took_nearly_all_memory_can_start_again_when_nothing_else_runs(self):
+        log = [{"component": "c", "kind": "loops", "jobs": jobs, "memory": memory} for jobs, memory in ((2, 5.2), (1, 5.2))]
+        fits = lambda free, alone: rounds.fitting(log, ("c", "loops"), 2, 2, free, alone, 5.8)
+        self.assertEqual([fits(5.8, True), fits(5.8, False), fits(5, True)], [(1, 5.8), None, None])
+        self.assertEqual(rounds.fitting(log[:1], ("c", "loops"), 2, 2, 5.8, True, 5.8), (1, rounds.MEMORY_MARGIN * 2.6))
+
     def test_an_open_loop_keeps_its_line_in_both_lists(self):
         loop = {"what": "open", "who": "person", "call": "Add", "program": {"steps": [{"c": "Add", "a": {}, "n": 1}], "loop": {"from": 0, "to": 0, "rounds": 30}}}
         with tempfile.TemporaryDirectory() as d:

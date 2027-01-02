@@ -416,12 +416,13 @@ def memory_used(jobs):
         job.peak = max(job.peak, job.used)
 
 
-def fitting(log, way, most_jobs, free, room, alone):
+def fitting(log, way, most_jobs, free, room, alone, most=math.inf):
     rows = [r for r in log if r["component"] == way[0] and r.get("jobs")]
     own = [r for r in rows if r["kind"] == way[1]]
     limit = max(1, min([most_jobs, *(r["jobs"] // 2 for r in own if r.get("short"))]))
     each = lambda rows: [r["memory"] / r["jobs"] * (1 + bool(r.get("short"))) for r in rows if r.get("memory")]
     need = MEMORY_MARGIN * max(each(own) or [GUESSED_GB_PER_PROCESS, *each(rows)])
+    need = min(need, most) if alone else need
     jobs = min(limit, free, int(room / need))
     return (jobs, jobs * need) if jobs >= (1 if alone else (limit + 1) // 2) else None
 
@@ -669,7 +670,7 @@ def main():
         left = min(memory_left() / 1e9, most - used) - sum(max(0, job.need - job.used) for job in running.values())
         while free and ways:
             n, kind = max(ways.keys() & late.keys(), key=late.get, default=None) or next_job(list(ways), now)
-            if fits := fitting(log, (n, kind), min(a.jobs, a.processes), free, left, not running):
+            if fits := fitting(log, (n, kind), min(a.jobs, a.processes), free, left, not running, most):
                 job = components[n].begin(kind, ways[n, kind], folder / f"{started}.{n}.{kind}", fits[0], room)
                 job.need = fits[1]
                 running[pool.submit(job.whole)] = job

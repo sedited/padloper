@@ -187,7 +187,7 @@ Loops take `--loop-share` of the time of a component, a quarter without it: a jo
 to thirty minutes, and the next one comes when the other jobs have made up for it. One comes early if a loop that is not confirmed yet would be the best, or if nothing else is left to do.
 
 `--processes` and `--gb` are for all jobs together, without them all processors and most of the free memory. `--jobs` is the most for one job.
-A job starts only if the memory is there that earlier jobs of its component took. If the kernel took a process of it away, the next ones of
+A job starts only if the memory is there that earlier jobs of its component took. One that would need more than all jobs together may take starts with one process when nothing else runs. If the kernel took a process of it away, the next ones of
 its kind have half as many processes.
 
 A kind of job rests for a component once more than half of its time there, and at least 5 minutes, brought no gain, after two jobs if it draws
