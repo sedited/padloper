@@ -1,5 +1,6 @@
 import contextlib
 import io
+import itertools
 import json
 import math
 import random
@@ -199,6 +200,29 @@ class HeapTest(unittest.TestCase):
         e, x, told = self.looks(lambda size: (lambda r: 545632 * min(size // 8 * r, 2) + 480 * size // 8 * r, flat, flat))
         self.assertEqual((heap.surely(x), x["heap_own"], [n for _, n, _ in e.asked]), (True, 480, [300, 300, 3000]))
 
+    def test_a_pause_like_an_earlier_one_is_no_end(self):
+        bursts = lambda turn: lambda r: 10000 * (r // turn * 302 + min(r % turn, 302))
+        state = lambda f, n=3000: {k: x["is"] for k, x in heap.course([f(r) for r in range(n)]).items()}
+        self.assertEqual(state(bursts(1008)), {"steady": "overdue"})
+        self.assertEqual(state(lambda r: 10000 * min(r, 2318)), {"steady": "ended"})
+        self.assertEqual(state(lambda r: 10000 * min(r, 700)), {"jumps": "ended"})
+        e, x, told = self.looks(lambda size: (lambda r: bursts(1008)(size // 8 * r), flat, flat))
+        self.assertFalse(any("stops" in line for line in told))
+
+    def test_a_store_that_random_keys_fill_is_not_called_growing(self):
+        for keys in (1200, 2500, 4000):
+            chance, seen, filled = random.Random(keys), set(), [0]
+            for _ in range(20000):
+                seen.add(chance.randrange(keys))
+                filled.append(len(seen))
+            e, x, told = self.looks(lambda size: (lambda r: 1000 * filled[size // 8 * r], flat, flat))
+            self.assertIn(heap.verdict(x), ("slowing", "ended"), keys)
+        self.assertIn("undecided: left ", told[0])
+        chance = random.Random(1)
+        for _ in range(20):
+            left = [*itertools.accumulate(chance.randrange(2000) for _ in range(3000))]
+            self.assertEqual(heap.course(left)["steady"]["slower"], 0)
+
     def test_curves_with_known_truth_are_named_rightly(self):
         def said(f, confirm, chance):
             held = [f(r + 1) for r in range(confirm)]
@@ -250,7 +274,7 @@ class HeapTest(unittest.TestCase):
     def test_what_still_rises_beside_something_that_was_filled_is_named(self):
         ramp = lambda size: (lambda r: 20000 * min(size / 8 * r, 150) + 528 * size / 8 * r, flat, flat)
         e, x, told = self.looks(ramp)
-        self.assertEqual((heap.surely(x), x["heap_own"], [n for _, n, _ in e.asked]), (True, 528, [300, 300, 3000]))
+        self.assertEqual((heap.surely(x), x["heap_own"], [n for _, n, _ in e.asked]), (True, 528, [300, 3000, 750]))
         e, x, told = self.looks(lambda size: (lambda r: 20000 * min(size / 8 * r, 200) + 528 * size / 8 * r, flat, flat), seconds=0.1)
         self.assertEqual(heap.verdict(x), "slowing")
         self.assertIn("Add                          undecided: left 14,128 bytes a round at first and still leaves 528 bytes a round that the component made", told[0])

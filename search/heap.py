@@ -33,6 +33,8 @@ JUMP_SHARE = 0.25
 FAR = 8
 # a judgement: so many rounds of the last half have to leave something for a steady rise, fewer are jumps
 REGULAR = 8
+# a judgement: a store that random keys fill leaves less in every quarter of a run, a leak hardly ever loses so much twice running
+FALLING = 0.85
 STATES = "ended", "open", "overdue", "on"
 # a jump comes a little later than the ones before it tell where the rounds aren't all alike; 600 made-up lists that double or take half as much again never waited longer
 DUE_SLACK = 1.1
@@ -113,9 +115,13 @@ def steadily(steps, n):
         return None
     half, before = pace(steps, n // 2, n), pace(steps, n // 2, 3 * n // 4)
     now, is_now = pace(steps, 3 * n // 4, n), state(late[-1], max(b - a for a, b in itertools.pairwise(late)), n)
+    if is_now["is"] == "ended":
+        longest = state(late[-1], max(b[0] - a[0] for a, b in itertools.pairwise(steps)), n)
+        is_now = longest if longest["is"] == "ended" else {**longest, "is": "overdue"}
     if is_now["is"] != "on":
         return {"own": pace(steps, n // 2, late[-1] + 1), "slower": 0, **is_now}
-    return {"own": min(now, half), "slower": before if 2 * now < before else 0, **is_now}
+    falls = now <= FALLING * before <= FALLING ** 2 * pace(steps, n // 4, n // 2)
+    return {"own": min(now, half), "slower": before if 2 * now < before or falls else 0, **is_now}
 
 
 def in_jumps(steps, n):

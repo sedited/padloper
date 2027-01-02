@@ -104,7 +104,7 @@ saved loop (`from a saved loop or program`) and one from this run are both good.
   - `undecided: no jump since round N, one was due by round M`, or `nothing since round N, more was due`: the next rise did not come, or what rose was given back. It may be full.
   - `undecided: ... and seen for only N rounds`: it goes on in jumps, but was seen for fewer than 300 rounds.
   - `undecided: one jump of N bytes ...`: one large jump and nothing since. Something that is full looks like that, and so does a list that doubles again only after many more rounds; the line says how much a round that would be at most.
-  - `undecided: left N bytes a round at first and still leaves M`: the last quarter left less than half of the one before it. Something got full, or gets full more and more slowly, and beside it something may go on.
+  - `undecided: left N bytes a round at first and still leaves M`: the last quarter left less than half of the one before it, or each of the last three at least 15% less than the one before, as a store does that random keys fill. Something got full, or gets full more and more slowly, and beside it something may go on.
   - `undecided: N bytes a round ..., but ...`: the look was shorter than the run that confirmed the loop, and that one saw the heap stand still, or rise by less than half as much at its end. A few rounds say who made what stays, but not whether that goes on.
   - `undecided: in the N rounds that confirmed the loop the heap went on rising ..., but seen for M it left nothing more at the end`: the two don't fit together, and there was no time for a longer look.
   - `still filling NAME, at V of MAX after N rounds`: a level of the schema with a greatest value rose in the last third as well. That may be all there is to it. If it got to its greatest value in that time, the line says so. The loop runs
@@ -112,7 +112,7 @@ saved loop (`from a saved loop or program`) and one from this run are both good.
     Levels without a greatest value aren't looked at.
   - `rises with NAME by N bytes a round`: as `grows`, but a level with a greatest value still rises that no look can see full: the line says how far it is and after how many rounds it would be full. It may be a pool that fills up, and it
     may be a leak beside something that only counts; that isn't told apart, so it is not called growing. It stands among the loops that grow, sorted by its bytes a round like them.
-  - `stops at N rounds`: it grew at first and was full after about N rounds. That is said only if nothing rose for twice as long as the next rise would have taken, and in looks below 3,000 rounds for as long as it had risen; otherwise it is
+  - `stops at N rounds`: it grew at first and was full after about N rounds. That is said only if nothing rose for twice as long as the next rise would have taken, and in looks below 3,000 rounds for as long as it had risen, and not if an earlier pause was nearly as long; otherwise it is
     `undecided`. `leaves less than 100 bytes a round in a longer look`: what is left of it is too little to be listed.
   - `not looked at yet`: no turn, so nothing is known; the next run with the same memory or file looks at them first in this phase.
 
