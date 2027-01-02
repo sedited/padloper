@@ -119,6 +119,7 @@ saved loop (`from a saved loop or program`) and one from this run are both good.
   - `stops at N rounds ..., seen for M rounds`: it grew at first and was full after about N rounds. That is said only if nothing rose for twice as long as the next rise would have taken, and in looks below 3,000 rounds for as long as it had risen, and not if an earlier pause was nearly as long; otherwise it is
     `undecided`. `leaves less than 100 bytes a round in a longer look`: what is left of it is too little to be listed.
   - `not looked at yet`: no turn, so nothing is known; the next run with the same memory or file looks at them first in this phase.
+  - `not looked at, or not for longer: what stands in front of them, or one round, needs more heap than a job had`: the look ended at its limit of heap before a round was over. `heap_short_of` is that limit; they get another look in a job whose limit is clearly higher.
 
   **Growth is a lead, not a proof.** A list with a limit that is reached only after more rounds than were run looks just like one without, and so does something that is thrown away later, by time or by another call. A cache that has no level
   in the schema looks like growth as far as the look went. Whoever reads it has to look in the code what ends it. Growth can also be hidden: if the component frees memory that was never counted, because something else allocated it,

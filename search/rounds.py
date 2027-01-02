@@ -515,8 +515,9 @@ def heap_overview(memories):
                               ("loops that leave more on the heap in every round, a lead and no proof", of("grows", "rises"), lambda d: heap.loop_told(d, d["of"])),
                               ("loops that leave more on the heap where it isn't decided whether that goes on", of("slowing", "filling", "overdue", "early", "short", "unclear", "open"), lambda d: heap.loop_told(d, d["of"]))):
         out += [title] * bool(rows) + [tell(x) for x in rows[:OVERVIEW_LINES]] + [f"  {len(rows) - OVERVIEW_LINES:,} more"] * (len(rows) > OVERVIEW_LINES)
-    waiting = sum(map(heap.unseen, loops.values()))
-    return out + [f"  {waiting:,} {'loop' if waiting == 1 else 'loops'} not looked at yet"] * bool(waiting)
+    short = sum(bool(d.get("heap_short_of")) for d in loops.values())
+    waiting = sum(heap.unseen(d) and not d.get("heap_short_of") for d in loops.values())
+    return out + [f"  {waiting:,} {'loop' if waiting == 1 else 'loops'} not looked at yet"] * bool(waiting) + [f"  {short:,} {'loop' if short == 1 else 'loops'} not looked at, or not for longer, for lack of heap"] * bool(short)
 
 
 def memories(folder, components=()):
