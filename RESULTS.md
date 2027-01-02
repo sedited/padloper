@@ -88,12 +88,13 @@ saved loop (`from a saved loop or program`) and one from this run are both good.
   adapter or something that it made and the component keeps; that isn't told apart. A loop where only that rises is listed after the others with both numbers, as `stays`.
 
   To see who made what, the last phase (`held`) runs confirmed loops again in `worker_full`. It has the time that the others left, at most the 3% of the whole that the measurements may take, and nothing in the search depends on it.
-  `rounds.py` keeps its seconds apart (`heap_seconds`) and doesn't count them when it gives out turns. First come loops whose heap rose by 100 bytes a round or more over the whole confirming run, in one jump or in many steps: 300 rounds,
+  `rounds.py` keeps its seconds apart (`heap_seconds`) and doesn't count them when it gives out turns. First come loops whose heap rose by 100 bytes a round or more over the whole confirming run, in one jump or in many steps, those first that leave most for what the look costs: 300 rounds,
   and if the component made what stays, 300 more with four rounds in one, or with a quarter of the repeats if that would cost too much. Then what grows or isn't decided runs for 3,000 rounds or more, at most 30,000. Last, if there is time,
   loops whose heap did not rise at all run for 30,000 or 3,000 rounds: a list that doubles its room may not have done so in the confirming run. Those without a turn are counted at the end of the list.
   No such run may take more heap than the largest run of the search before it (or 100 MB), so one that leaves very much ends after fewer rounds.
   - `grows by N bytes a round`: the last third of at least 300 rounds left more than all before, at two sizes, and not less than half of what the third before it left. `seen for 300, 1,200 and 3,000 rounds` says how far that was looked at; four
-    rounds in one count as four. `grows so far` means fewer than 300 rounds or one size.
+    rounds in one count as four. `grows so far` means fewer than 300 rounds or one size. A loop that is too expensive for 300
+    rounds in that time runs as many as fit, and again in a later job only if that has time for at least twice as many.
   - `most of it in single jumps, the last one of N bytes after M rounds`: something that gets its room in large pieces, like a list that doubles. The bytes a round are then counted from one jump to the next.
   - `undecided: one jump of N bytes ...`: one large jump and nothing since. Something that is full looks like that, and so does a list that doubles again only after many more rounds; the line says how much a round that would be at most.
   - `undecided: left N bytes a round at first and still leaves M`: something got full, or gets full more and more slowly, and beside it something may go on.

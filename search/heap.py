@@ -18,6 +18,8 @@ ROUNDS = 300
 LONG_ROUNDS = 3000
 # an answer has all numbers of every round
 MOST_ROUNDS = 30000
+# a loop that is too expensive for so many rounds runs as many as fit, and in a later job again only if it is worth the difference
+WORTH_ANOTHER_LOOK = 2
 # a look takes no more memory than the search did before it, or this, so that later jobs are given as many processes as without it
 LEAST_LOOK_HEAP = 1e8
 # a run is that much longer than what a level needs to get full, so that its last third comes after that
@@ -224,7 +226,8 @@ def loop_told(row, sent):
 def loops_told(rows, sent):
     known = {json.dumps(r["program"]["steps"]): r for r in rows if "heap_rise" in r}.values()
     some = [r for r in known if r["heap_rise"] >= LEAST_GROWTH or "heap_rounds" in r and (verdict(r) == "grows" or undecided(r))]
-    of = lambda *names: [r for r in some if "heap_rounds" in r and verdict(r) in names]
+    short = [r for r in some if 0 < r.get("heap_rounds", 0) < ROUNDS and verdict(r) == "ended"]
+    of = lambda *names: [r for r in some if "heap_rounds" in r and verdict(r) in names and r not in short]
     flat = [r for r in known if r["heap_rise"] < LEAST_GROWTH and "heap_rounds" not in r]
     out = ["what loops leave on the heap"] * bool(some or flat) + [loop_told(r, sent) for l in (of("grows"), of("slowing"), of("filling"), of("open")) for r in sorted(l, key=lambda r: -max(r["heap_own"], r.get("heap_open", 0)))]
     out += [f"  {r['call']:28} " + (f"stops at {r['heap_stops']:,} rounds" if r["heap_own"] * 2 < 1 else f"slows down to {r['heap_own']:,.0f}") + f", before that {r['heap_until']:,.0f} bytes a round that the component made, for {r[sent]:,} {sent}" for r in sorted((r for r in of("ended") if "heap_until" in r), key=lambda r: -r["heap_until"])]
@@ -232,6 +235,7 @@ def loops_told(rows, sent):
     out += [f"  {r['call']:28} stays: {r['heap_own']:,.0f} bytes a round that the component made and {r['heap_outside']:,.0f} made outside the measured calls, for {r[sent]:,} {sent}; the adapter's own or kept by the component, that isn't told apart; {r['heap_rounds']:,} rounds" for r in rest if r.get("heap_outside", 0) >= LEAST_GROWTH]
     told = ((sum("heap_rounds" not in r for r in some), "not looked at yet, whether the component keeps something isn't known"),
             (sum(r.get("heap_outside", 0) < LEAST_GROWTH for r in rest), f"ran again and kept less than {LEAST_GROWTH} bytes a round at the end, of what the component made or what was made outside the measured calls"),
+            (len(short), f"ran again for fewer than {ROUNDS} rounds and kept less than {LEAST_GROWTH} bytes a round in these, which decides nothing"),
             (sum(r["heap_rounds"] > 0 for r in of("unknown")), "where the worker doesn't say who made what stays"),
             (sum(not r["heap_rounds"] for r in of("unknown")), "that could not run again, or whose answer could not be read"),
             (len(flat), f"whose heap did not rise, but that were run for at most {max((r['heap_rise_rounds'] for r in flat), default=0):,} rounds: what gets larger only now and then, as a list that doubles, may not have shown"))

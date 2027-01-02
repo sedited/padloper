@@ -248,6 +248,33 @@ class HeapTest(unittest.TestCase):
             self.assertEqual(e.asked, [])
 
 
+    def test_a_loop_too_expensive_for_all_rounds_runs_as_many_as_fit(self):
+        grows = lambda size: (by(size * 1000), flat, flat)
+        e, x, told = self.looks(grows, ins=10**8)
+        (_, n, _), = e.asked
+        self.assertTrue(5 < n < 40)
+        self.assertEqual((x["heap_rounds"], "heap_done" in x, heap.surely(x)), (n, False, False))
+        self.assertIn(f"grows so far by 8,000 bytes a round that the component made, for 20 bytes, seen for {n} rounds;", told[0])
+        known = {**x, "what": "loop"}
+        for seconds, asked in ((99, 0), (150, 0), (300, 1)):
+            e = Worker(".", grows)
+            looked(e, [], [{**known}], seconds=seconds)
+            self.assertEqual(len(e.asked), asked, seconds)
+        looked(e := Worker(".", grows), [], [{**known}], seconds=99999)
+        self.assertEqual([n for _, n, _ in e.asked], [300, 300, 3000])
+        e, x, told = self.looks(grows, ins=10**10)
+        self.assertEqual((e.asked, "heap_rounds" in x), ([], False))
+        self.assertIn("1 loop not looked at yet", told[0])
+        e, x, told = self.looks(lambda size: (flat, flat, flat), ins=10**8)
+        self.assertIn("rounds and kept less than 100 bytes a round in these, which decides nothing", told[0])
+
+    def test_the_largest_growth_for_its_price_is_looked_at_first(self):
+        e, seen = Worker(".", lambda size: (by(600), flat, flat)), []
+        one = e.ask
+        e.ask = lambda p, *a, **k: seen.append(p["steps"][0]["a"]["thing"]["b"] if "a" in p["steps"][0] else None) or one(p, *a, **k)
+        looked(e, [row(1, rise=200, ins=100), row(2, rise=10**7, ins=10**6), row(3, rise=10**9, ins=10**8), row(4, rise=300, ins=10**5)])
+        self.assertEqual([n for n in dict.fromkeys(seen) if n], [3, 2, 1, 4])
+
     def test_a_worker_without_these_fields_is_asked_nothing_more(self):
         e, plain = Worker(".", lambda size: ()), {k: v for k, v in row(1).items() if not k.startswith("heap")}
         looked(e, [plain])
