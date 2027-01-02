@@ -76,13 +76,13 @@ class Toy:
 
     def ran(self, c, p):
         begun, full = sum(c["heap"].values()), False
-        loop, steps, calls, rows = p.get("loop"), [], {}, {"ins": [], "sent": [], "held": [], "made": {"component": [], "returned": [], "outside": []}, "meters": []}
+        loop, steps, calls, rows = p.get("loop"), [], {}, {"ins": [], "skipped": [], "sent": [], "held": [], "made": {"component": [], "returned": [], "outside": []}, "meters": []}
         for at, s in enumerate(p["steps"]):
             steps.append({"sent": 0})
             if loop and loop["from"] < at <= loop["to"]:
                 continue
             for r in range(loop["rounds"] if loop and at == loop["from"] else 1):
-                sent = 0
+                sent, before = 0, sum(x["skipped"] for x in calls.values())
                 for k in range(at, loop["to"] + 1) if loop and at == loop["from"] else (at,):
                     out = {"calls": calls, "sent": 0, "at": k}
                     try:
@@ -92,7 +92,7 @@ class Toy:
                     sent += out["sent"]
                 steps[-1]["sent"] += sent
                 if loop and at == loop["from"]:
-                    for k, v in (("ins", 50), ("sent", sent), ("held", sum(c["heap"].values())), ("meters", [])):
+                    for k, v in (("ins", 50), ("skipped", sum(x["skipped"] for x in calls.values()) - before), ("sent", sent), ("held", sum(c["heap"].values())), ("meters", [])):
                         rows[k].append(v)
                     for k in rows["made"]:
                         rows["made"][k].append(c["heap"].get(k, 0))
@@ -472,6 +472,26 @@ class SweepTest(unittest.TestCase):
         self.assertEqual((found["unheard"], found["turns"]["calls"]), (["Never"], [2, 3]))
         self.assertIn("no answer: a call that isn't made in the state it meets, also not after a wait", found["ends"]["programs"])
         self.assertNotIn(heap_search.DEAR, found["ends"]["programs"])
+
+    def test_a_call_that_is_only_valid_after_a_wait_is_searched_and_others_are_asked_no_more(self):
+        def after_a_wait(size, rounds=10**9):
+            def f(c, a):
+                there = c["there"]
+                there["round"] = there.get("round", -1) + 1
+                return leaves(size * (there["round"] <= rounds))[1](c, a) if c["pass"] >= 60 and there["round"] else None
+            return [], f
+
+        calls = {"Late": after_a_wait(700), "Idle": after_a_wait(0), "Full": after_a_wait(700, 90), "Never": ([], lambda c, a: None), "Keep": leaves(300), "Look": leaves(0)}
+        e, found = sweep(calls)
+        late = next(d for d in found["stays"] if d["call"] == "Late")
+        self.assertEqual((late["heap"], late["pass_s"], late["program"]["loop"]["pass"]), (700, 60, 60))
+        self.assertEqual({d["call"] for d in found["stays"] if "," not in d["call"]}, {"Late", "Keep"})
+        self.assertEqual((found["never"], found["unheard"], found["turns"]["calls"]), (["Never"], ["Never"], [5, 6]))
+        self.assertFalse([state for state in found["ends"]["programs"] if "isn't made" in state])
+        waited = [steps for exe, _, steps, loop in map(json.loads, e.asked) if exe == "worker" and loop["pass"]]
+        self.assertTrue(waited)
+        for steps in waited:
+            self.assertFalse(engine.names(steps[-1]) <= {"Keep", "Look"}, steps)
 
     def test_what_the_memory_ends_is_never_said_to_end(self):
         for size, every in ((6 * 10**7, 4), (6 * 10**7, 11), (9 * 10**7, 3)):

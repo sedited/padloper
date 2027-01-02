@@ -310,8 +310,13 @@ class Sweep:
         return None
 
     @staticmethod
-    def too_soon(a):
+    def odd(a):
         return bool(a and a.get("ok") and a.get("odd") and len(a.get("loop", {}).get("ins", ())) <= LEAST_ROUNDS)
+
+    @staticmethod
+    def skipped(w, a):
+        rounds = ((a or {}).get("loop") or {}).get("skipped", ())
+        return bool(rounds) and min(rounds[1:] or rounds) >= times_called(w.tail, {*w.names})
 
     def seen(self, w, a):
         l, at = a["loop"], len(w.before)
@@ -351,19 +356,20 @@ class Sweep:
         if len(answers) < len(ways):
             return False
         for wait in self.s.raw["waits"]:
-            soon = {i: w._replace(life=wait) for i, (w, a) in enumerate(answers) if self.too_soon(a)}
+            soon = {i: w._replace(life=wait) for i, (w, a) in enumerate(answers) if self.odd(a) or self.skipped(w, a)}
             found = [*self.run(soon.values())] if soon else []
             if len(found) < len(soon):
                 return False
-            for i, answer in zip(soon, found):
-                answers[i] = answer
+            for i, (w, a) in zip(soon, found):
+                if not (self.odd(a) or self.skipped(w, a)):
+                    answers[i] = w, a
         new = {"counts": collections.Counter(programs=len(ways)), "ends": [], "ran": set(), "heard": set()}
         rising, high, spare = [], [], []
         spare_time = out["clock"][1] > FULL_SHARE * sum(out["clock"])
         for w, a in answers:
             calls = (a or {}).get("calls", {})
             new["ran"] |= {n for n in w.names if calls.get(n, {}).get("calls", 0) > calls.get(n, {}).get("refused", 0)}
-            why = self.why(w, a) or self.too_soon(a) and "a call that isn't made in the state it meets, also not after a wait"
+            why = self.why(w, a) or self.odd(a) and "a call that isn't made in the state it meets, also not after a wait"
             if why:
                 new["ends"].append((f"no answer: {why}", w, 0))
                 new["counts"]["rising"] += 1
@@ -375,7 +381,7 @@ class Sweep:
                     new["counts"]["peak: nothing sent" if not p.sent else "peak: below the bar"] += 1
                 else:
                     high.append(p)
-            if len(w.names) == 1 and len(a["loop"]["ins"]) - bool(a.get("stopped")) >= LEAST_ROUNDS:
+            if len(w.names) == 1 and not self.skipped(w, a) and len(a["loop"]["ins"]) - bool(a.get("stopped")) >= LEAST_ROUNDS:
                 new["heard"] |= {*w.names}
             if x.rise < heap.LEAST_GROWTH:
                 if x.rounds > 0:
