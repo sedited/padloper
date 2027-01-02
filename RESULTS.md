@@ -82,6 +82,7 @@ saved loop (`from a saved loop or program`) and one from this run are both good.
 - An open loop of a memory that could not be judged, because time, money or memory ran out, is handed on as open.
 - `most heap at once in one call`, if the worker tells it: the largest peak while the loops were confirmed. It may come from the last of all these rounds or from what was sent before them, so both stand beside it:
   `within 240 rounds of 100 bytes and 2,000 before them, 26,000 in all`. Compare by that sum, not by a round; the lines are sorted by the size of the peak alone.
+- **An empty list of heap does not say that there is nothing.** Nobody searches for heap yet: peaks and growth are only told of programs and loops that were kept for their instructions. A call that keeps 64 KiB for a message of 100 bytes and a few hundred instructions stays below 10 instructions for each byte, so its loop is dropped before anyone looks at its heap, and its peak is not seen either.
 - `what loops leave on the heap`, if the worker tells it. First come loops that grow, sorted by what the component made in a round and is still there, with what a round takes of
   `sent`; beside it what the adapter made inside a measured call and marked as its own, and what was made outside the measured calls. A result that a call hands back counts as the component's as long as it is there, so an adapter that
   keeps results makes a call look growing. What was made outside may be a store of the
