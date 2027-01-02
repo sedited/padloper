@@ -1667,10 +1667,10 @@ class Loops:
         with self.budget.phase("", seconds=time_for_it):
             self.most_money = self.money()
         spent, self.most_heap, found = self.e.spent, int(max(heap.LEAST_LOOK_HEAP, self.e.sums["heap"])), {}
-        value = lambda row: -max(row["heap_rise"], row.get("heap_own", 0), row.get("heap_open", 0)) / min(self.price(row, heap.ROUNDS), self.most_money)
+        value = lambda row: -max(row["heap_rise"], row.get("heap_own", 0), row.get("heap_open", 0)) / min(self.price(row, heap.first_rounds(row)), self.most_money)
         light = lambda l: sorted(filter(heap.unseen, l), key=value)
         some = [*light(before.values()), *light(l[0] for k, l in rows.items() if k not in before or not heap.unseen(before[k]))]
-        long = lambda: sorted((row for row in {**before, **{k: l[0] for k, l in rows.items()}}.values() if "heap_long" not in row and (heap.surely(row) or heap.undecided(row))), key=value)
+        long = lambda: sorted((row for row in {**before, **{k: l[0] for k, l in rows.items()}}.values() if heap.looks_on(row)), key=value)
         flat = lambda: sorted((row for row in {**before, **{k: l[0] for k, l in rows.items()}}.values() if heap.still(row)), key=lambda row: row["ins"])
         if not some and not long() and not flat():
             return
@@ -1685,10 +1685,11 @@ class Loops:
             look(self.kept_by_the_component, some)
             again = long()
             look(self.kept_for_long, again)
+            look(lambda row: {"heap_lacks_time": 1} if heap.looks_on(row) else None, [row for row in again if heap.rounds_seen(row) < heap.LONG_ROUNDS])
             quiet = flat()
             look(self.kept_for_long, quiet)
         self.looked_at = [before[k] for k in found if k in before and k not in rows]
-        self.e.log(f"{len(some)} confirmed loops whose heap rose: {sum('heap_rounds' in row for row in some)} ran again to see who made what stays, {sum(map(heap.unseen, some))} had no turn or not all of it and come first next time; {sum('heap_long' in row for row in again)} of {len(again)} that grow or aren't decided ran for {heap.LONG_ROUNDS:,} rounds or more, and so did {sum('heap_rounds' in row for row in quiet)} of {len(quiet)} whose heap did not rise; spent {self.e.spent - spent:.3g} in {time.time() - begun:.1f} s")
+        self.e.log(f"{len(some)} confirmed loops whose heap rose: {sum('heap_rounds' in row for row in some)} ran again to see who made what stays, {sum(map(heap.unseen, some))} had no turn or not all of it and come first next time; {sum(heap.rounds_seen(row) >= heap.LONG_ROUNDS for row in again)} of {len(again)} that grow or aren't decided ran for {heap.LONG_ROUNDS:,} rounds or more, and so did {sum('heap_rounds' in row for row in quiet)} of {len(quiet)} whose heap did not rise; spent {self.e.spent - spent:.3g} in {time.time() - begun:.1f} s")
         self.write()
         if self.out:
             in_one_piece(Path(f"{self.out}.heap"), json.dumps({"seconds": round(time.time() - begun, 1), "found": found}))
@@ -1704,41 +1705,48 @@ class Loops:
             return None
         tail = tail if size == 1 else [{"n": size, "s": rounds_in_one(tail, size)}] if size > 1 else shrunk(tail, size)
         a, cut = self.cut_off(lambda: self.e.ask({**fair(before, tail, rounds, life=row.get("pass_s")), "only": heap.LOOK_FIELDS, "max_heap": self.most_heap}, self.money(), exe="worker_full"))
-        return heap.listened(self.e, lambda: heap.look(a["loop"], len(a["loop"]["ins"]) - bool(a.get("stopped")), self.s, size), {"heap_rounds": 0}) if a else None if cut else {"heap_rounds": 0}
+        return heap.listened(self.e, lambda: heap.look(a["loop"], len(a["loop"]["ins"]) - bool(a.get("stopped")), self.s, heap.real_size(a["loop"], row.get(self.s.sent), size)), {"heap_rounds": 0}) if a else None if cut else {"heap_rounds": 0}
 
-    def other_size(self, row, rounds, sizes):
-        for size in sizes:
+    def other_size(self, row, sizes):
+        for size, rounds in sizes:
             if found := self.look(row, rounds, size):
+                if size < 1 and not heap.goes_on(found):
+                    return {"heap_done": 1}
                 seen = {"heap_second": size * rounds} if size > 1 else {"heap_quarter": 1}
                 return {"heap_done": 1, **({**seen, **heap.after(row, found, size)} if found["heap_rounds"] >= rounds else {})}
         return {}
 
     def kept_by_the_component(self, row):
-        known = {k: row[k] for k in heap.RESULTS if k in row}
-        if known.get("heap_rounds", 0) < heap.ROUNDS:
-            rounds, before = heap.ROUNDS, known.get("heap_rounds", 0)
+        known, wanted = {k: row[k] for k in heap.RESULTS if k in row}, heap.first_rounds(row)
+        if known.get("heap_rounds", 0) < wanted:
+            rounds, before = wanted, known.get("heap_rounds", 0)
             if self.price(row, rounds) > self.most_money:
-                rounds = int(self.money() / self.price(row, 1))
+                rounds = min(wanted, int(self.money() / self.price(row, 1)))
                 if rounds < max(FIRST_ROUNDS, heap.WORTH_ANOTHER_LOOK * before):
                     return None
             found = self.look(row, rounds)
-            if not found or rounds < heap.ROUNDS and found["heap_rounds"] <= max(2, before):
+            if not found or rounds < wanted and found["heap_rounds"] <= max(2, before):
                 return None
-            if rounds < heap.ROUNDS:
+            if rounds < wanted:
                 return found
             known = {"heap_rounds": found["heap_rounds"], **(heap.after(row, found) if found["heap_rounds"] >= rounds else found)}
-        if known["heap_rounds"] < heap.ROUNDS or not heap.goes_on(known):
+        if known["heap_rounds"] < wanted or not heap.goes_on(known):
             return {**known, "heap_done": 1}
         tail = row["program"]["steps"][row["program"]["loop"]["from"]:]
-        return {**known, **self.other_size({**row, **known}, heap.ROUNDS, (4, *[1 / 4] * (shrunk(tail, 1 / 4) != tail)))}
+        sizes = (4, max(heap.ROUNDS, math.ceil(wanted / 4))), *[(1 / 4, wanted)] * (shrunk(tail, 1 / 4) != tail)
+        return {**known, **self.other_size({**row, **known}, sizes)}
 
     def kept_for_long(self, row):
-        for rounds in heap.wanted_rounds(row):
-            if found := self.look(row, rounds):
-                out = {"heap_long": found["heap_rounds"], **({} if "heap_rounds" in row else {"heap_rounds": found["heap_rounds"], "heap_done": 1}), **heap.after(row, found)}
-                both = {**row, **out}
-                return {**out, **(self.other_size(both, max(heap.ROUNDS, math.ceil(rounds / 4)), (4,)) if heap.goes_on(both) and not both.get("heap_other") else {})}
-        return None
+        fit = int(self.money() / self.price(row, 1))
+        rounds = next((n for n in heap.wanted_rounds(row) if n <= fit), fit)
+        if rounds < heap.LONG_ROUNDS and (heap.still(row) or rounds < max(FIRST_ROUNDS, heap.WORTH_ANOTHER_LOOK * heap.rounds_seen(row))):
+            return None
+        found = self.look(row, rounds)
+        if not found:
+            return None
+        out = {"heap_long": found["heap_rounds"], "heap_lacks_time": int(rounds < heap.LONG_ROUNDS), **({} if "heap_rounds" in row else {"heap_rounds": found["heap_rounds"], "heap_done": 1}), **heap.after(row, found)}
+        both = {**row, **out}
+        return {**out, **(self.other_size(both, [(4, max(heap.ROUNDS, math.ceil(rounds / 4)))]) if heap.goes_on(both) and not both.get("heap_other") else {})}
 
 
 def in_one_piece(path, text):
@@ -1826,8 +1834,7 @@ def print_loops(out, schema, looked_at=()):
             print(f"  {o['who']:6} {o['call']:28} {o[schema.rates[0]]:>10,.0f} per {one} {o['per_second'] / INSTRUCTIONS_PER_SECOND:>8.3%} busy {o['ins']:>14,} per round {paid[0]} {o['wait_s']:>6} s wait {paid[1]} setup  " + "; ".join(more))
             if "measured" in o:
                 print(f"         a round takes {measure.told(o['measured'])}")
-    high = heap.largest(heap.peak_of_loop(o, sent) for o in out if "heap_peak" in o)
-    print(*measure.loaded([o.get("measured") for o in out]), *heap.peaks_told(high, sent), *heap.loops_told([*out, *looked_at], sent), sep="\n")
+    print(*measure.loaded([o.get("measured") for o in out]), *heap.told(lambda: heap.peaks_told(heap.largest(heap.peak_of_loop(o, sent) for o in out if "heap_peak" in o), sent)), *heap.told(lambda: heap.loops_told([*out, *looked_at], sent)), sep="\n")
 
 
 def main():

@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import math
+import random
 import sys
 import tempfile
 import unittest
@@ -28,7 +29,7 @@ def program(name, n=8):
 
 
 def row(name, rise=500, n=8, **more):
-    return {"list": "per_byte", "who": "person", "call": "Add", "per_byte": 50, "per_second": 1, "ins": 1000, "bytes": 20, "pass_s": 0, "share": {}, "heap_rise": rise, "heap_rise_rounds": 60, "program": program(name, n), **more}
+    return {"list": "per_byte", "who": "person", "call": "Add", "per_byte": 50, "per_second": 1, "ins": 1000, "bytes": 20, "pass_s": 0, "share": {}, "heap_rise": rise, "heap_rise_rounds": 60, "program": program(name, n)} | more
 
 
 class Worker:
@@ -75,9 +76,10 @@ class HeapTest(unittest.TestCase):
             x = heap.look({"made": {"component": [f(r) for r in range(n)], "outside": [0] * n}}, n, engine.Schema(RAW))
             return heap.verdict(x), x["heap_own"]
         self.assertEqual(own(by(400)), ("grows", 400))
-        self.assertEqual([own(f) for f in (flat, lambda r: 1000 * (r % 50), lambda r: 900 * min(r, 150), lambda r: 10**6 - r)], 4 * [("ended", 0)])
-        self.assertEqual(own(lambda r: 900 * min(r, 150) + 200 * r), ("slowing", 200))
-        self.assertEqual(own(lambda r: 65536 * (r // 32)), ("grows", 1966.08))
+        self.assertEqual([own(f) for f in (flat, lambda r: 1000 * (r % 50), lambda r: 900 * min(r, 140), lambda r: 10**6 - r)], 4 * [("ended", 0)])
+        self.assertEqual(own(lambda r: 900 * min(r, 200))[0], "overdue")
+        self.assertEqual(own(lambda r: 900 * min(r, 200) + 200 * r), ("slowing", 200))
+        self.assertEqual(own(lambda r: 65536 * (r // 32)), ("grows", 2048))
         self.assertEqual(heap.look({"held": [1, 2, 3]}, 3, engine.Schema(RAW)), {"heap_rounds": 3})
 
     def looks(self, made, seconds=99, ins=1000, **k):
@@ -90,12 +92,12 @@ class HeapTest(unittest.TestCase):
         self.assertEqual([x.get(k) for k in ("heap_own", "heap_outside", "heap_rounds", "heap_second", "heap_long", "heap_done")], [480, 5, 300, 1200, 3000, 1])
         self.assertEqual(told, ["  Add                          grows by 480 bytes a round that the component made, for 20 bytes, seen for 300, 1,200 and 3,000 rounds; 0 marked as the adapter's, 5 made outside the measured calls"])
         full = lambda at: lambda size: (lambda r: 600 * min(size / 8 * r, at), flat, flat)
-        for at, text in ((700, "stops at 704 rounds"), (1700, "stops at 1,701 rounds")):
+        for at, text in ((700, "stops at 701 rounds"), (1700, "stops at 1,701 rounds")):
             e, x, told = self.looks(full(at))
             self.assertEqual(heap.verdict(x), "ended")
             self.assertIn(text + ", before that 600 bytes a round", told[0])
         e, x, told = self.looks(lambda size: (lambda r: 600 * min(size / 8 * r, 1000) + 90 * size / 8 * r, flat, flat))
-        self.assertIn("slows down to 90, before that 396 bytes a round", told[0])
+        self.assertIn("leaves less than 100 bytes a round in a longer look, before that 690 bytes a round", told[0])
         e, x, told = self.looks(lambda size: (flat, by(70), by(900)))
         self.assertIn("stays: 0 bytes a round that the component made and 900 made outside the measured calls, for 20 bytes", told[0])
         e, x, told = self.looks(lambda size: (by(600), flat, flat), stop=91)
@@ -113,31 +115,145 @@ class HeapTest(unittest.TestCase):
             e, x, told = self.looks(doubles(begin))
             self.assertTrue(heap.surely(x), begin)
             self.assertAlmostEqual(x["heap_own"], 1024, delta=5)
-            self.assertIn("most of it in single jumps, the last one of", told[0])
+            self.assertIn("in jumps, the last one of", told[0])
         self.assertEqual([n for _, n, _ in e.asked], [300, 30000, 7500])
-        self.assertIn("the last one of 33,554,432 bytes after 28,892 rounds", told[0])
+        self.assertIn("in jumps, the last one of 33,554,432 bytes in round 28,892, the next due by round ", told[0])
         e, x, told = self.looks(doubles(3880), seconds=0.1)
         self.assertEqual((heap.verdict(x), [n for _, n, _ in e.asked]), ("open", [300]))
-        self.assertIn("undecided: one jump of 4,194,304 bytes that the component made, after 217 rounds, and nothing since, seen for 300 rounds: it is full, or a structure that doubles and then leaves at most 50,534 bytes a round", told[0])
+        self.assertIn("undecided: one jump of 4,194,304 bytes that the component made, in round 217, and nothing since, seen for 300 rounds, not longer for lack of time: it is full, or a structure that doubles and then leaves at most 50,534 bytes a round", told[0])
         self.assertNotIn("stops", str(told))
         for begin, most in ((1, 200), (1, 700), (100, 300)):
             e, x, told = self.looks(doubles(begin, most))
             self.assertEqual(heap.verdict(x), "ended", (begin, most))
 
+    def test_a_list_that_doubles_up_to_a_limit_is_not_called_growing_once_a_jump_is_overdue(self):
+        full = lambda most: lambda size: (lambda r: 1024 * 2 ** math.ceil(math.log2(min(most, size // 8 * (r + 1)))), flat, flat)
+        for most in range(20, 4090, 110):
+            e, x, told = self.looks(full(most))
+            self.assertIn(heap.verdict(x), ("ended", "overdue"), most)
+        e, x, told = self.looks(full(3000))
+        self.assertEqual([n for _, n, _ in e.asked], [300, 300, 4312])
+        self.assertIn("undecided: no jump since round 2,049, one was due by round 4,302, seen for 300, 1,200 and 4,312 rounds; until then 1,024 bytes a round that the component made", told[0])
+        e, x, told = self.looks(full(6000))
+        self.assertIn("grows by 1,024 bytes a round that the component made, for 20 bytes, seen for 300, 1,200 and 4,312 rounds, in jumps, the last one of 4,194,304 bytes in round 4,097, the next due by round 8,603", told[0])
+        self.assertEqual(heap.course([1000 * min(r, 280) for r in range(300)])["steady"]["is"], "overdue")
+
+    def test_a_later_look_without_any_rise_is_told_too(self):
+        for later in (flat, lambda r: 10**6 - r):
+            e, x, told = self.looks(lambda size: (by(1000) if size == 8 else later, flat, flat))
+            self.assertEqual(len(told), 1)
+        x = row(1, heap_own=0.0, heap_rounds=300, heap_second=1200, heap_until=1000.0, heap_done=1)
+        self.assertIn("leaves less than 100 bytes a round in a longer look, before that 1,000 bytes a round", heap.loops_told([x], "bytes")[1])
+        self.assertIn("can't be told: KeyError", heap.told(lambda: heap.loops_told([{"heap_rise": 500, "program": {"steps": []}, "heap_rounds": 300, "heap_own": 900}], "bytes"))[0])
+
+    def test_steady_growth_shows_beside_large_pieces_at_the_start(self):
+        e, x, told = self.looks(lambda size: (lambda r: 10**6 * min(size // 8 * r, 9) + 480 * size // 8 * r, flat, flat))
+        self.assertTrue(heap.surely(x))
+        self.assertIn("grows by 480 bytes a round", told[0])
+        both = lambda size: (lambda r: 2**20 * 2 ** math.ceil(math.log2(size // 8 * (r + 1) / 100 + 1)) + 700 * size // 8 * r, flat, flat)
+        e, x, told = self.looks(both)
+        self.assertTrue(heap.surely(x))
+        self.assertAlmostEqual(x["heap_steady"], 700, delta=2)
+        self.assertIn(" steadily, the rest in jumps), seen for", told[0])
+
+    def test_a_look_is_as_long_as_the_run_that_confirmed_the_loop(self):
+        e, x = Worker(".", lambda size: (lambda r: 50000 * min(size // 8 * r, 500), flat, flat)), row(1, heap_rise_rounds=2735, heap_rise_last=501, heap_rise_end=0)
+        looked(e, [x])
+        self.assertEqual(([n for _, n, _ in e.asked], heap.verdict(x)), ([2735], "ended"))
+        e, x = Worker(".", lambda size: (by(50000), flat, flat)), row(1, ins=10**7, heap_rise_rounds=2735, heap_rise_last=501, heap_rise_end=0)
+        looked(e, [x])
+        self.assertTrue(20 < x["heap_rounds"] < 2735)
+        self.assertIn("but in the 2,735 rounds that confirmed the loop the heap did not go on rising, nearly all of it was there by round 501", heap.loops_told([x], "bytes")[1])
+
+    def test_what_jumps_grows_only_after_the_long_run(self):
+        doubles = lambda size: (lambda r: 1024 * 2 ** math.ceil(math.log2(size // 8 * (r + 1))), flat, flat)
+        e, x, told = self.looks(doubles)
+        self.assertTrue(heap.surely(x))
+        for ins, seen in ((15 * 10**5, "300 and 1,200 rounds, not longer for lack of time"), (10**6, "rounds, not longer for lack of time")):
+            e, x, told = self.looks(doubles, ins=ins)
+            self.assertEqual((heap.surely(x), heap.verdict(x), x["heap_lacks_time"]), (False, "grows", 1))
+            self.assertIn("grows so far by 1,024 bytes", told[0])
+            self.assertIn(seen, told[0])
+        self.assertTrue(2400 <= x["heap_long"] < 3000)
+        again = {**x, "what": "loop"}
+        for seconds, asked in ((99, 0), (999, 1)):
+            e = Worker(".", doubles)
+            looked(e, [], [{**again}], seconds=seconds)
+            self.assertEqual(sum(n > 1000 for _, n, _ in e.asked), asked)
+        early = {"heap_own": 13107.0, "heap_rounds": 78, "heap_jump": 524288, "heap_jump_round": 41, "heap_due": 90}
+        self.assertEqual([heap.verdict(row(1, **early, **more)) for more in ({}, {"heap_steady": 500.0}, {"heap_rise_rounds": 1000, "heap_rise_end": 13000.0})], ["early", "grows", "grows"])
+        self.assertIn("undecided: 13,107 bytes a round that the component made, for 20 bytes, in jumps, the last one of 524,288 bytes in round 41, the next due by round 90, and seen for only 78 rounds", heap.loops_told([row(1, **early)], "bytes")[1])
+
+    def test_a_level_at_its_greatest_value_is_not_filling(self):
+        e, x, told = self.looks(lambda size: (by(600 * size / 8), flat, flat), things=lambda size: lambda r: 4 * size / 8 * r, seconds=0.1)
+        self.assertIn("undecided: things got to its greatest value of 1,000 only at the end of 300 rounds, until then 600 bytes a round", told[0])
+        e, x, told = self.looks(lambda size: (by(600 * size / 8), flat, flat), things=lambda size: lambda r: 4 * size / 8 * r)
+        self.assertEqual((heap.surely(x), x["heap_still"]), (True, "things"))
+
+    def test_bytes_a_round_at_a_quarter_of_the_size_count_by_what_was_sent(self):
+        self.assertEqual([heap.real_size({"sent": [4, 4]}, 20, 1 / 4), heap.real_size({"sent": [80]}, 20, 4), heap.real_size({}, 20, 1 / 4), heap.real_size({"sent": [0]}, 20, 1 / 4)], [0.2, 4, 0.25, 0.25])
+        x = heap.look({"made": {"component": [208 * r for r in range(300)]}}, 300, engine.Schema(RAW), 0.2)
+        self.assertEqual((x["heap_own"], heap.rounds_seen(x)), (1040, 300))
+
+    def test_steady_growth_after_a_large_set_up_gets_the_long_run(self):
+        e, x, told = self.looks(lambda size: (lambda r: 545632 * min(size // 8 * r, 2) + 480 * size // 8 * r, flat, flat))
+        self.assertEqual((heap.surely(x), x["heap_own"], [n for _, n, _ in e.asked]), (True, 480, [300, 300, 3000]))
+
+    def test_curves_with_known_truth_are_named_rightly(self):
+        def said(f, confirm, chance):
+            held = [f(r + 1) for r in range(confirm)]
+            e, x = Worker(".", lambda size: (lambda r: f(size // 8 * (r + 1)), flat, flat)), row(1, **heap.confirmed({}, {"held": held}, confirm, engine.Schema(RAW), 0))
+            looked(e, [x])
+            return heap.verdict(x) if "heap_rounds" in x else "not looked at"
+
+        def doubles(begin, most=math.inf):
+            return lambda r: 1024 * 2 ** math.ceil(math.log2(max(1, min(most, begin + r))))
+        for seed in range(150):
+            chance = random.Random(seed)
+            size = lambda low, high: low * (high / low) ** chance.random()
+            each, until, begin, wait, turn = size(300, 1e5), int(size(10, 1200)), int(size(1, 1e4)), size(2, 900), int(size(3, 700))
+            by_chance = [chance.randrange(int(each * 20)) for _ in range(997)]
+            leaks = [lambda r: int(each * r), doubles(begin), lambda r: doubles(begin)(r) + int(each * r), lambda r: int(each * wait) * int(r / wait + 0.4), lambda r: int(30 * each * min(r, until) + each * r), lambda r: int(each * r) + by_chance[r % 997]]
+            bounded = [lambda r: int(each * min(r, until)), doubles(0, until), lambda r: by_chance[r % 997], lambda r: int(each * (r % turn)), lambda r: int(each * 1000), lambda r: int(1e6 * (r >= until))]
+            i, confirm = seed % 6, chance.choice((60, 240, 1000))
+            self.assertIn(said(leaks[i], confirm, chance), ("grows", "open"), (seed, i))
+            self.assertNotIn(said(bounded[i], confirm, chance), ("grows", "rises"), (seed, i))
+
+    def test_a_shorter_look_says_no_growth_where_the_confirming_run_saw_none(self):
+        schema = engine.Schema(RAW)
+        seen = lambda f, n=240, **l: heap.confirmed({}, {"held": [f(r) for r in l.get("looks", range(n))], **l}, n, schema, 0)
+        few = lambda r: 20000 * min(r, 60)
+        self.assertEqual([seen(few)[k] for k in ("heap_rise_last", "heap_rise_end")], [61, 0])
+        looks = [*range(0, 240, 15), *range(230, 240)]
+        self.assertEqual([seen(f, looks=looks)["heap_rise_end"] >= 100 for f in (few, by(500), lambda r: 5000 * r + 10**4 * (r % 30))], [False, True, True])
+        chance = [seen(lambda r, k=k: random.Random(1000 * k + r).randrange(10**6))["heap_rise_end"] >= 100 for k in range(100)]
+        self.assertLess(sum(chance), 3)
+        x = row(1, heap_rise_rounds=832, heap_rise_last=832, heap_rise_end=480.0, heap_own=475874.0, heap_rounds=38)
+        self.assertEqual(heap.verdict(x), "short")
+        self.assertIn("but at the end of the 832 rounds that confirmed the loop the heap rose by only 480 a round", heap.loops_told([x], "bytes")[1])
+        for f, word in ((few, "short"), (by(20000), "grows")):
+            e, x = Worker(".", lambda size: (lambda r: f(size // 8 * r), flat, flat)), row(1, ins=10**8, **seen(f))
+            looked(e, [x])
+            self.assertLess(x["heap_rounds"], 40)
+            self.assertEqual(heap.verdict(x), word)
+            told = heap.loops_told([x], "bytes")[1]
+            self.assertEqual("grows" in told, word == "grows")
+            self.assertEqual("but in the 240 rounds that confirmed the loop the heap did not go on rising, nearly all of it was there by round 61" in told, word == "short")
+
     def test_rare_pieces_are_counted_from_one_to_the_next(self):
         e, x, told = self.looks(lambda size: (lambda r: 10**6 * ((size // 8 * r + 149) // 250), flat, flat))
         self.assertTrue(heap.surely(x))
-        self.assertAlmostEqual(x["heap_own"], 4000, delta=60)
+        self.assertAlmostEqual(x["heap_own"], 4000, delta=150)
         e, x, told = self.looks(lambda size: (lambda r: 10**6 * (r > 2), flat, flat))
         self.assertEqual((heap.verdict(x), [n for _, n, _ in e.asked], "stops" in str(told)), ("ended", [300, 11005], False))
 
     def test_what_still_rises_beside_something_that_was_filled_is_named(self):
         ramp = lambda size: (lambda r: 20000 * min(size / 8 * r, 150) + 528 * size / 8 * r, flat, flat)
         e, x, told = self.looks(ramp)
-        self.assertEqual((heap.surely(x), x["heap_own"], [n for _, n, _ in e.asked]), (True, 528, [300, 3000, 750]))
-        e, x, told = self.looks(ramp, seconds=0.1)
+        self.assertEqual((heap.surely(x), x["heap_own"], [n for _, n, _ in e.asked]), (True, 528, [300, 300, 3000]))
+        e, x, told = self.looks(lambda size: (lambda r: 20000 * min(size / 8 * r, 200) + 528 * size / 8 * r, flat, flat), seconds=0.1)
         self.assertEqual(heap.verdict(x), "slowing")
-        self.assertIn("Add                          undecided: left 10,728 bytes a round at first and still leaves 528 bytes a round that the component made", told[0])
+        self.assertIn("Add                          undecided: left 14,128 bytes a round at first and still leaves 528 bytes a round that the component made", told[0])
 
     def test_the_confirming_run_counts_as_a_whole(self):
         schema, looks = engine.Schema(RAW), [0, 30, 60, 90]
@@ -193,14 +309,14 @@ class HeapTest(unittest.TestCase):
         self.assertIn("grows by 150 bytes a round that the component made, for 20 bytes, seen for 300 and 3,000 rounds, at the end with things standing still", told[0])
         slow = lambda size: by(size / 8 / 4)
         e, x, told = self.looks(lambda size: (lambda r: 600 * min(1000, slow(size)(r)), flat, by(3)), things=slow)
-        self.assertEqual(([n for _, n, _ in e.asked], heap.verdict(x)), ([300, 7202], "ended"))
+        self.assertEqual(([n for _, n, _ in e.asked], heap.verdict(x)), ([300, 8403], "ended"))
         e, x, told = self.looks(lambda size: (by(600 * size / 8), flat, by(3)), things=things, seconds=0.1)
         self.assertEqual(([n for _, n, _ in e.asked], heap.verdict(x), "heap_long" in x), ([300], "filling", False))
         self.assertEqual(told, ["  Add                          still filling things, at 299 of 1,000 after 300 rounds, full after about 1,001 at this pace: 600 bytes a round that the component made, for 20 bytes; 0 marked as the adapter's, 3 made outside the measured calls"])
 
     def test_a_level_that_hardly_rises_or_is_never_reached_hides_no_growth(self):
         e, x, told = self.looks(lambda size: (by(600 * size / 8), flat, flat), rare=lambda r: min(50, r // 100))
-        self.assertEqual(([n for _, n, _ in e.asked], heap.verdict(x), x["heap_still"]), ([300, 9180, 2295], "grows", "rare"))
+        self.assertEqual(([n for _, n, _ in e.asked], heap.verdict(x), x["heap_still"]), ([300, 10710, 2678], "grows", "rare"))
         e, x, told = self.looks(lambda size: (by(600 * size / 8), flat, flat), rare=lambda r: r // 100, seconds=0.1)
         self.assertIn("still filling rare, at 2 of 50 after 300 rounds", told[0])
         found = lambda own, rare, n=300: heap.look({"made": {"component": [own(r) for r in range(n)]}, "meters": [[0, 0, rare(r)] for r in range(n)]}, n, engine.Schema(RAW))
@@ -270,7 +386,7 @@ class HeapTest(unittest.TestCase):
         self.assertEqual((e.asked, "heap_rounds" in x), ([], False))
         self.assertIn("1 loop not looked at yet", told[0])
         e, x, told = self.looks(lambda size: (flat, flat, flat), ins=10**8)
-        self.assertIn("rounds and kept less than 100 bytes a round in these, which decides nothing", told[0])
+        self.assertIn("kept less than 100 bytes a round in these, which decides nothing", told[0])
 
     def test_the_largest_growth_for_its_price_is_looked_at_first(self):
         e, seen = Worker(".", lambda size: (by(600), flat, flat)), []
@@ -286,7 +402,7 @@ class HeapTest(unittest.TestCase):
         found = lambda a, l, rounds, since: heap.confirmed(a, l, rounds, e.schema, since)
         self.assertEqual(found({"calls": {"Add": {"max": 9}}}, {"ins": [1]}, 1, 0), {})
         a = {"calls": {"Add": {"top_peak": 50, "top_step": 0}, "Make": {"top_peak": 900, "top_step": 3}}}
-        self.assertEqual(found(a, {"ins": [1] * 30, "held": [10 * r for r in range(30)]}, 30, 0), {"heap_rise": 10, "heap_rise_rounds": 30, "heap_peak": 50, "heap_peak_of": "Add", "heap_peak_rounds": 30})
+        self.assertEqual(found(a, {"ins": [1] * 30, "held": [10 * r for r in range(30)]}, 30, 0), {"heap_rise": 10, "heap_rise_rounds": 30, "heap_rise_last": 30, "heap_rise_end": 0, "heap_peak": 50, "heap_peak_of": "Add", "heap_peak_rounds": 30})
         self.assertNotIn("heap_peak", found(a, {"ins": [1]}, 1, 2))
 
     def test_a_loop_whose_heap_did_not_rise_runs_longer_if_there_is_time(self):
@@ -357,7 +473,7 @@ class HeapTest(unittest.TestCase):
 
     def test_loops_print_both_lists_after_the_others(self):
         shown = io.StringIO()
-        full = row(1, heap_own=600.0, heap_outside=5, heap_rounds=300, heap_one=1, heap_other=1, heap_done=1, heap_peak=4096, heap_peak_of="Add", heap_peak_rounds=240, wait_s=0, lasts=None, setup_bytes=0)
+        full = row(1, heap_own=600.0, heap_steady=600.0, heap_outside=5, heap_rounds=300, heap_one=1, heap_other=1, heap_done=1, heap_peak=4096, heap_peak_of="Add", heap_peak_rounds=240, wait_s=0, lasts=None, setup_bytes=0)
         with contextlib.redirect_stdout(shown):
             loops.print_loops([full], engine.Schema(RAW), [row(2, heap_own=900.0, heap_rounds=300, heap_one=1)])
         text = shown.getvalue()

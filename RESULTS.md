@@ -88,22 +88,32 @@ saved loop (`from a saved loop or program`) and one from this run are both good.
   adapter or something that it made and the component keeps; that isn't told apart. A loop where only that rises is listed after the others with both numbers, as `stays`.
 
   To see who made what, the last phase (`held`) runs confirmed loops again in `worker_full`. It has the time that the others left, at most the 3% of the whole that the measurements may take, and nothing in the search depends on it.
-  `rounds.py` keeps its seconds apart (`heap_seconds`) and doesn't count them when it gives out turns. First come loops whose heap rose by 100 bytes a round or more over the whole confirming run, in one jump or in many steps, those first that leave most for what the look costs: 300 rounds,
+  `rounds.py` keeps its seconds apart (`heap_seconds`) and doesn't count them when it gives out turns. First come loops whose heap rose by 100 bytes a round or more over the whole confirming run, in one jump or in many steps, those first that leave most for what the look costs: 300 rounds, or as many as the confirming run had,
   and if the component made what stays, 300 more with four rounds in one, or with a quarter of the repeats if that would cost too much. Then what grows or isn't decided runs for 3,000 rounds or more, at most 30,000. Last, if there is time,
   loops whose heap did not rise at all run for 30,000 or 3,000 rounds: a list that doubles its room may not have done so in the confirming run. Those without a turn are counted at the end of the list.
   No such run may take more heap than the largest run of the search before it (or 100 MB), so one that leaves very much ends after fewer rounds.
-  - `grows by N bytes a round`: the last third of at least 300 rounds left more than all before, at two sizes, and not less than half of what the third before it left, and no level of the schema with a greatest value rose any more. `seen for 300, 1,200 and 3,000 rounds` says how far that was looked at; four
-    rounds in one count as four. `grows so far` means fewer than 300 rounds or one size. A loop that is too expensive for 300
-    rounds in that time runs as many as fit, and again in a later job only if that has time for at least twice as many.
-  - `most of it in single jumps, the last one of N bytes after M rounds`: something that gets its room in large pieces, like a list that doubles. The bytes a round are then counted from one jump to the next.
+  The bytes of the component are split in two: jumps, rounds that leave more than eight times as much as the middle one of those that leave anything, and what rises steadily beside them. Where less than eight rounds of the last half leave something, all of it counts as jumps.
+  Each part is judged by itself, and growth by one of them is enough. Steady: the last half of the run, or its last quarter if that leaves less. Jumps: the bytes from one to the next, and the round by which the next is due, which follows from the ones before.
+  - `grows by N bytes a round`: one of the parts goes on at two sizes, over at least 300 rounds, its last rise isn't overdue, what stays at least in the last third is more than in the first, and no level of the schema with a greatest value rises any more.
+    What goes on in jumps alone is called that only after the long run, until then it is `grows so far`.
+    `seen for 300, 1,200 and 3,000 rounds` says how far that was looked at; four rounds in one count as four. `(N steadily, the rest in jumps)` stands there if both parts go on. `grows so far` means fewer rounds or one size. `not longer for lack of time`: the long run didn't fit, it had as many rounds as did, or none if
+    that was less than twice what had been seen; a later job with more time goes on from there. At a quarter of the size the bytes a round count by what was really sent. A loop that is too
+    expensive for all the rounds in that time runs as many as fit, and again in a later job only if that has time for at least twice as many.
+  - `in jumps, the last one of N bytes in round M, the next due by round K`: something that gets its room in large pieces, like a list that doubles. The longest look goes on until just after the round of such a jump, if the time allows it: if it
+    comes the loop grows, as far as was looked. `most of it in one jump` names the last large jump of a loop that grows steadily.
+  - `undecided: no jump since round N, one was due by round M`, or `nothing since round N, more was due`: the next rise did not come, or what rose was given back. It may be full.
+  - `undecided: ... and seen for only N rounds`: it goes on in jumps, but was seen for fewer than 300 rounds.
   - `undecided: one jump of N bytes ...`: one large jump and nothing since. Something that is full looks like that, and so does a list that doubles again only after many more rounds; the line says how much a round that would be at most.
-  - `undecided: left N bytes a round at first and still leaves M`: something got full, or gets full more and more slowly, and beside it something may go on.
-  - `still filling NAME, at V of MAX after N rounds`: a level of the schema with a greatest value rose in the last third as well. That may be all there is to it. The loop runs
+  - `undecided: left N bytes a round at first and still leaves M`: the last quarter left less than half of the one before it. Something got full, or gets full more and more slowly, and beside it something may go on.
+  - `undecided: N bytes a round ..., but ...`: the look was shorter than the run that confirmed the loop, and that one saw the heap stand still, or rise by less than half as much at its end. A few rounds say who made what stays, but not whether that goes on.
+  - `undecided: in the N rounds that confirmed the loop the heap went on rising ..., but seen for M it left nothing more at the end`: the two don't fit together, and there was no time for a longer look.
+  - `still filling NAME, at V of MAX after N rounds`: a level of the schema with a greatest value rose in the last third as well. That may be all there is to it. If it got to its greatest value in that time, the line says so. The loop runs
     until that level would have been full for a while; once the level stands still the ordinary rule decides, and if the loop leaves something even then it grows (`with NAME standing still`).
     Levels without a greatest value aren't looked at.
   - `rises with NAME by N bytes a round`: as `grows`, but a level with a greatest value still rises that no look can see full: the line says how far it is and after how many rounds it would be full. It may be a pool that fills up, and it
     may be a leak beside something that only counts; that isn't told apart, so it is not called growing. It stands among the loops that grow, sorted by its bytes a round like them.
-  - `stops at N rounds`: it grew at first and was full after about N rounds. That is said only if nothing rose for twice as long as the next jump would have taken. `slows down to N`: less than 100 bytes a round were left at the end.
+  - `stops at N rounds`: it grew at first and was full after about N rounds. That is said only if nothing rose for twice as long as the next rise would have taken, and in looks below 3,000 rounds for as long as it had risen; otherwise it is
+    `undecided`. `leaves less than 100 bytes a round in a longer look`: what is left of it is too little to be listed.
   - `not looked at yet`: no turn, so nothing is known; the next run with the same memory or file looks at them first in this phase.
 
   **Growth is a lead, not a proof.** A list with a limit that is reached only after more rounds than were run looks just like one without, and so does something that is thrown away later, by time or by another call. A cache that has no level

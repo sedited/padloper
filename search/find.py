@@ -1731,7 +1731,7 @@ def main():
         print(*places.listed(res["results"]), sep="\n")
     for t, x in res["held_once"].items():
         print(f"{t} does not count, it was expensive in one {x['only']} of {len(x['costs'])}: {', '.join(f'{v:,}' for v in x['costs'])}")
-    print(*measure.loaded([r.get("measured") for r in res["results"]]), *heap.peaks_told(res.get("peaks", ()), schema.sent), sep="\n")
+    print(*measure.loaded([r.get("measured") for r in res["results"]]), *heap.told(lambda: heap.peaks_told(res.get("peaks", ()), schema.sent)), sep="\n")
     print(f"programs in {out}")
 
 

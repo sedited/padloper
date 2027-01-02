@@ -513,7 +513,7 @@ def heap_overview(memories):
     out = []
     for title, rows, tell in ((f"most heap at once in one call, the largest of all components, {heap.NOT_ONLY_ITS_OWN}", heap.largest(peaks), lambda p: heap.peaks_told([p], p["of"])[1]),
                               ("loops that leave more on the heap in every round, a lead and no proof", of("grows", "rises"), lambda d: heap.loop_told(d, d["of"])),
-                              ("loops that leave more on the heap where it isn't decided whether that goes on", of("slowing", "filling", "open"), lambda d: heap.loop_told(d, d["of"]))):
+                              ("loops that leave more on the heap where it isn't decided whether that goes on", of("slowing", "filling", "overdue", "early", "short", "unclear", "open"), lambda d: heap.loop_told(d, d["of"]))):
         out += [title] * bool(rows) + [tell(x) for x in rows[:OVERVIEW_LINES]] + [f"  {len(rows) - OVERVIEW_LINES:,} more"] * (len(rows) > OVERVIEW_LINES)
     waiting = sum(map(heap.unseen, loops.values()))
     return out + [f"  {waiting:,} {'loop' if waiting == 1 else 'loops'} not looked at yet"] * bool(waiting)
@@ -600,7 +600,7 @@ def main():
     a = ap.parse_args()
     log = history(a.log)
     if a.show:
-        print(*report(log), *heap_overview(memories(a.memory)), sep="\n")
+        print(*report(log), *heap.told(lambda: heap_overview(memories(a.memory))), sep="\n")
         return
     warn_of_other_processor()
     components = {n: Component(n, f, a) for n, f in (c.split("=") for c in a.components)}
@@ -718,8 +718,8 @@ def main():
                 end(running.pop(f), *f.result())
             changed = bool(done) or not running
     print("what each component brought last:", *(outcome(log, of_this_worker([r for r in log if r["component"] == n], keys[n]), n, c.givers, transfer.makers(c.schema)) for n, c in components.items()), sep="\n  ", flush=True)
-    if heap := heap_overview(memories(a.memory, components)):
-        print(*heap, sep="\n", flush=True)
+    if about := heap.told(lambda: heap_overview(memories(a.memory, components))):
+        print(*about, sep="\n", flush=True)
 
 
 if __name__ == "__main__":
