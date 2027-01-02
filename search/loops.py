@@ -364,10 +364,10 @@ class Loops:
         self.width, self.by_money = engine.jobs, bool(money)
         self.seconds = money / self.width / PROCESS_SPEED if money else seconds
         self.slack = seconds / self.seconds
-        self.aside, self.combs, self.pool, self.done, self.todo, self.lost, self.ways, self.old, self.hand, self.first, self.rest, self.failed, self.open, self.waiting = {}, {}, {}, {}, [], [], {}, {}, set(), None, [], set(), [], {}
+        self.aside, self.combs, self.pool, self.done, self.todo, self.lost, self.ways, self.old, self.hand, self.first, self.rest, self.failed, self.open, self.waiting, self.turn_s = {}, {}, {}, {}, [], [], {}, {}, set(), None, [], set(), [], {}, {}
         self.sums, self.journal = Shared({"tried": 0, "steady": 0, "written": 0, "aside": 0, "second": 0, "given": 0, "busy": 0}), engine.journal
         self.budget = Budget(engine, money, deadline=self.start + self.seconds, clock=self.now, phases=(*TIMED_WORK, "waiting", "groups", "wake", "search", "grow", "prove", "restart", "polish", "shake", "measure", "held"))
-        self.journal.on.update({f.__name__: f for f in (self.plan, self.take, self.add, self.settle, self.note, self.comb_of, self.paid_for, self.fail)}, judged=lambda steps: self.waiting.pop(steps, None))
+        self.journal.on.update({f.__name__: f for f in (self.plan, self.take, self.add, self.settle, self.note, self.comb_of, self.paid_for, self.fail, self.had_turn)}, judged=lambda steps: self.waiting.pop(steps, None))
         self.lock, self.tell = self.journal.lock, self.journal.tell
         self.calls = [n for n in self.s.calls if n not in self.s.outside and not self.s.calls[n].get("auto") and n not in self.s.build]
         self.rates, self.often = self.s.rates, [t for t, apart in self.s.triggers.items() if not apart]
@@ -1493,6 +1493,18 @@ class Loops:
             self.tell("judged", json.dumps([*before, *tail]))
         self.soon(LAST_PRIORITY, origin, "known", (before, tail))
 
+    def worth_a_turn(self, ahead, seconds, one=False):
+        tried = lambda p: self.turn_s.get(json.dumps(p["steps"]), 0)
+        for n in range(len(ahead), 0, -1):
+            some = sorted(ahead, key=tried)[:n]
+            each = max(LEAST_WAITING_S, seconds * max(1, self.width // len(CONFIRM_SEEDS)) / n)
+            if take.worth_a_turn({"tried_s": tried(some[-1])}, min(each, seconds)) or one and n == 1:
+                return [p for p in ahead if p in some], each
+        return [], 0
+
+    def had_turn(self, steps, seconds):
+        self.turn_s[steps] = max(self.turn_s.get(steps, 0), round(seconds))
+
     def confirmed(self, steps, at):
         before, tail = flat(steps[:at]), flat(steps[at:])
         runs, cut = self.cut_off(lambda: [self.run(before, [tail], cap=KNOWN_LOOP_CAP_FACTOR * self.cap, life=pace)[0] for pace in PASS_S])
@@ -1557,12 +1569,13 @@ class Loops:
     def search(self, programs, loops=(), inner=(), hand=(), saved=((), ()), others=(), woken=(), waiting=(), ahead=(), only=False):
         self.waiting = {steps: [{**{k: v for k, v in d.items() if k != "n"}, "unconfirmed": True} for d in waiting if json.dumps(d["program"]["steps"]) == steps] for steps in dict.fromkeys(json.dumps(p["steps"]) for p in saved[1])}
         self.hand, self.first = set(hand), len(programs) + len(loops) + 1
+        self.turn_s = {steps: max(d.get("tried_s", 0) for d in l) for steps, l in self.waiting.items() if any("tried_s" in d for d in l)}
+        time_for_it = self._left(1 if only else WAITING_TIME_SHARE)
+        ahead, each = self.worth_a_turn(ahead, time_for_it, only)
         if ahead:
-            time_for_it = self._left(1 if only else WAITING_TIME_SHARE)
-            each = max(LEAST_WAITING_S, time_for_it * max(1, self.width // len(CONFIRM_SEEDS)) / len(ahead))
-
             def confirm(p):
                 with self.budget.phase("waiting", seconds=each):
+                    self.tell("had_turn", json.dumps(p["steps"]), self.budget.remaining_s())
                     return self.confirmed(p["steps"], p["loop"]["from"])
             with self.budget.phase("waiting", seconds=time_for_it):
                 good = self.e.map(confirm, ahead, len(CONFIRM_SEEDS))
@@ -1650,7 +1663,8 @@ class Loops:
         return sorted((key for key, (held, _) in places.items() if not held), key=lambda key: (places[key][1], -value(key)))
 
     def ended(self):
-        self.open, self.pool = [*self.unconfirmed(), *(d for l in self.waiting.values() for d in l)], {}
+        tried = lambda d: {"tried_s": self.turn_s[steps]} if (steps := json.dumps(d["program"]["steps"])) in self.turn_s else {}
+        self.open, self.pool = [{**d, **tried(d)} for d in [*self.unconfirmed(), *(d for l in self.waiting.values() for d in l)]], {}
         self.write()
         self.look_at_heap()
         return self.results()
@@ -1779,7 +1793,7 @@ def ahead_of_all(known, saved):
     for d in known:
         if take.steady(d):
             best |= collections.Counter({take.kind_of_loop(d): d["cost"]})
-    for d in sorted((d for d in known if d["what"] == "open"), key=lambda d: -d["cost"]):
+    for d in sorted((d for d in known if d["what"] == "open"), key=lambda d: (d.get("tried_s", 0), -d["cost"])):
         key = take.kind_of_loop(d)
         if d["cost"] > CLEARLY_MORE * best[key] and json.dumps(d["program"]["steps"]) in fits:
             out.setdefault(key, (key[-1], d["list"] == "per_second", -d["cost"] / max(LEAST_RATE, best[key]), d["program"]))

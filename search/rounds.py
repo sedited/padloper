@@ -204,7 +204,7 @@ class Component:
         for d in lines:
             if take.steady(d):
                 best[take.kind_of_loop(d)] = max(best.get(take.kind_of_loop(d), 0), d["cost"])
-        return any(d["what"] == "open" and d["cost"] > CLEARLY_MORE * best.get(take.kind_of_loop(d), 0) and d["cost"] >= take.LEAST_RATES[d["list"] == "per_second"] for d in lines)
+        return any(d["what"] == "open" and d["cost"] > CLEARLY_MORE * best.get(take.kind_of_loop(d), 0) and d["cost"] >= take.LEAST_RATES[d["list"] == "per_second"] and take.worth_a_turn(d, CLOSING_LOOPS_S) for d in lines)
 
     def loops(self, what, out):
         seed, time_for_it, *more = what

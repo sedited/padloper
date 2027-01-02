@@ -352,6 +352,7 @@ class Memory:
                 return False
             for d in lines:
                 d.pop("crossed", None)
+                d.pop("tried_s", None)
                 if old and (d["what"] == "find" or steady(d)):
                     d["old"] = True
             lines[:] = [{"what": "worker", "key": key}, *(without_heap(d) for d in lines if d["what"] not in ("worker", "form", "woken"))]
@@ -561,6 +562,10 @@ def read_component_programs(paths):
                 yield d["component"], res + woken
             for name in dict.fromkeys(r["component"] for r in d) if isinstance(d, list) else ():
                 yield name, loops_in_turns([r for r in d if r["component"] == name], lambda r: r.get(r.get("list"), 0))
+
+
+def worth_a_turn(d, seconds):
+    return seconds > CLEARLY_MORE * d.get("tried_s", 0)
 
 
 def lines_of_loops(rows, source):

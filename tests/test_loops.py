@@ -1385,6 +1385,34 @@ class LoopsTest(unittest.TestCase):
             l.search([], saved=([], [program]), waiting=[row], ahead=[program], only=True)
         self.assertEqual([d["per_byte"] for d in l.open], [7])
 
+    def test_loops_that_are_never_confirmed_get_longer_turns_and_then_none(self):
+        one = lambda p: loops.looped([], [{"c": "Give", "a": {"t": {"r": 1, "k": [1]}, "p": p}, "n": 1}], 30)
+        line = lambda call, cost, p: {"what": "open", "list": "per_byte", "call": call, "cost": cost, "per_byte": cost, "program": one(p)}
+        known, turns, jobs = [line("Give", 300, 1), line("Give", 200, 2), line("Look", 100, 3), line("Point", 100, 4)], [], 0
+
+        def job(seconds, only):
+            l = loops.Loops(Toy(), 4e9, seconds, None, timed=False)
+            l.e.log, l.work, l.mix = lambda line: None, lambda *a: None, lambda *a, **k: None
+
+            def confirmed(steps, at):
+                turns.append((steps[0]["a"]["p"], round(l.budget.remaining_s())))
+                if steps[0]["a"]["p"] == 4 and turns[-1][1] > 400:
+                    l.tell("judged", json.dumps(steps))
+                return False
+            l.confirmed = confirmed
+            l.search([], saved=([], [d["program"] for d in known]), waiting=known, ahead=loops.ahead_of_all(known, [d["program"] for d in known]), only=only)
+            return loops.take.lines_of_loops(l.open, "loops 1")
+        while any(loops.take.worth_a_turn(d, 600) for d in known) and jobs < 30:
+            known, jobs = job(600, True), jobs + 1
+        self.assertLess(jobs, 30)
+        self.assertEqual(sorted((d["program"]["steps"][0]["a"]["p"], d["tried_s"]) for d in known), [(1, 600), (2, 600), (3, 600)])
+        self.assertEqual(len(turns), len(set(turns)))
+        turns.clear()
+        self.assertEqual([d["tried_s"] for d in job(1800, False)], [600] * 3)
+        self.assertEqual(turns, [])
+        job(1800, True)
+        self.assertEqual([seconds for _, seconds in turns], [900, 900])
+
     def judged(self, engine, *tails):
         search = loops.Loops(engine, 4e9, 99, timed=False)
         search.work = lambda process: None

@@ -218,6 +218,14 @@ class SettingTest(unittest.TestCase):
             self.assertFalse(c.better_loop_waits())
             c.add([loop("open", 60)])
             self.assertTrue(c.better_loop_waits())
+            tried = lambda seconds: c.memory.change(lambda lines: [d.update(tried_s=seconds) for d in lines if d["what"] == "open"])
+            tried(rounds.CLOSING_LOOPS_S / 2)
+            self.assertTrue(c.better_loop_waits())
+            tried(rounds.CLOSING_LOOPS_S)
+            self.assertFalse(c.better_loop_waits())
+            c.memory.worker("another build")
+            c.add([loop("loop", 50)])
+            self.assertTrue(c.better_loop_waits())
 
     def operated(self, d):
         raw = {"sent": {"name": "bytes", "speed": 1}, "prices": [], "triggers": {"person": 0}, "component": "c", "meters": [{"name": "m", "max": 100}], "calls": [{"name": n, "trigger": [t], "args": []} for n, t in (("Add", "person"), ("Fill", "person"), ("Open", "operator"))]}
