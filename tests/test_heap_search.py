@@ -425,13 +425,18 @@ class SweepTest(unittest.TestCase):
     def test_programs_are_made_one_at_a_time_and_the_clock_is_looked_at(self):
         many = [{"name": f"n{i}", "kind": "int", "of": "", "lo": 0, "hi": 10**6} for i in range(8)]
         calls = {f"C{i}": ([THING, *many], lambda c, a: 0) for i in range(30)}
-        seconds, begun = 3, time.time()
-        e, found = sweep(calls, seconds=seconds)
+        seconds, begun, look, through = 3, time.time(), heap_search.Sweep.first_look, []
+
+        def counted(*a):
+            through.append(look(*a))
+            return through[-1]
+        with unittest.mock.patch.object(heap_search.Sweep, "first_look", counted):
+            e, found = sweep(calls, seconds=seconds)
         self.assertLess(time.time() - begun, 3 * seconds)
         self.assertGreater(found["left"], 0)
         again, _ = sweep(calls, found, seconds=seconds)
         self.assertGreater(len(again.asked), 0)
-        self.assertLessEqual(len({*again.asked} & {*e.asked}), heap_search.WAYS_PER_LOT * 2)
+        self.assertLessEqual(len({*again.asked} & {*e.asked}), heap_search.WAYS_PER_LOT * through.count(False))
 
     def test_the_sum_comes_out_over_many_short_jobs(self):
         calls, found, asked = {"Add": ([THING, option(3)], add), "Keep": leaves(700), "Much": leaves(4 * 10**7), "Look": leaves(0)}, None, 0
