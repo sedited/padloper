@@ -204,16 +204,29 @@ struct Marks {
     static constexpr int SPACE = 47; // bits of an address
     static inline bool on{false}; static inline const u64* within{nullptr}; static inline int own{0}; static inline i64 inside{0}, back{0}; // `within`: not 0 while a call is measured
     static inline u64 *made{nullptr}, *mine{nullptr};
-    static void begin(const u64& running)
+    // Only an empty component can be followed from the start. From then on the marks stay on, also in the copies of a state; where something ran
+    // without them nobody knows any more whose the pieces are, and nothing is told.
+    static inline bool started{false}, broken{false};
+    static void ask(bool any, bool most, bool ran, const u64& running, const int& payer, const u64* changes)
     {
         const auto map = [] { void* p = mmap(nullptr, size_t{1} << (SPACE - 4 - 3), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0); return p == MAP_FAILED ? nullptr : static_cast<u64*>(p); };
-        if (!made) { made = map(); mine = map(); } else for (u64* const old : {made, mine}) if (old) madvise(old, size_t{1} << (SPACE - 4 - 3), MADV_DONTNEED); // of a program before in this process
-        within = &running; inside = back = 0; on = made && mine;
+        if (!any) broken |= started || ran;
+        else if (!broken && !std::exchange(started, true)) { made = map(); mine = map(); within = &running; part = &payer; turns = changes; broken = !made || !mine; }
+        on = any && !broken; peaks = on && most; plain = on && !most;
     }
     static bool flip(u64* bits, uintptr_t p) { u64& x = bits[p >> 10]; const u64 b = u64{1} << (p >> 4 & 63); x ^= b; return x & b; }
     static bool has(const u64* bits, uintptr_t p) { return bits[p >> 10] >> (p >> 4 & 63) & 1; }
     static void add(const void* q, i64 size) { const auto p = uintptr_t(q); if (!p || !*within) return; flip(made, p); inside += size; if (own) { flip(mine, p); back += size; } }
     static void take(const void* q, i64 size) { const auto p = uintptr_t(q); if (!p || !has(made, p)) return; flip(made, p); inside -= size; if (has(mine, p)) { flip(mine, p); back -= size; } }
+    // The most that the component itself has made and not given back: since an execution began, in one measurement, and in one turn of a part. Who
+    // pays is read from the meter when a piece comes or goes, so that nothing is added to what is measured.
+    static inline bool peaks{false}, plain{false}; static inline const int* part{nullptr}; static inline const u64* turns{nullptr};
+    static inline i64 begun{0}, high{0}, low{0}, top{0}, since{0}, each[128]{}; static inline int was{-1}; static inline u64 turned{0};
+    static i64 now() { return inside - back; }
+    static void turn() { if (const u64 t = turns[0] + turns[1]; *part != was || t != turned) { was = *part; turned = t; since = now(); } }
+    static void raise() { const i64 v = now(); high = std::max(high, v); top = std::max(top, v); if (was >= 0) each[was] = std::max(each[was], v - since); }
+    static void execution() { begun = high = now(); }
+    static void measurement() { low = top = since = now(); was = -1; turned = 0; }
 };
 // All that an allocation does only for programs that ask, behind one question: everything that stands in the allocation functions themselves
 // is counted in every call that allocates, and makes them too large to be built into operator delete.
@@ -224,21 +237,27 @@ struct More {
     template <typename F> __attribute__((noinline)) static auto ask(F&& f, void* gone, size_t n)
     {
         struct Back { Back() { on = false; } ~Back() { on = true; } } back; // f comes here again
-        if (Marks::on) return marked(f, gone, n);
+        if (Marks::plain) return marked<false>(f, gone, n);
+        if (Marks::peaks) return marked<true>(f, gone, n); // behind the other one, which so costs nothing more
         return Inside::count(f);
     }
-    template <typename F> __attribute__((noinline)) static auto marked(F& f, void* gone, size_t n)
+    template <bool PEAKS, typename F> __attribute__((noinline)) static auto marked(F& f, void* gone, size_t n)
     {
+        if constexpr (PEAKS) Marks::turn();
         if (gone) Marks::take(gone, heap_size(gone));
         const auto all = [&] { if (Inside::by) return Inside::count(f); return f(); };
-        if constexpr (std::is_void_v<decltype(f())>) all(); else { void* const p = all(); if (void* const q = p ? p : n ? gone : nullptr) Marks::add(q, heap_size(q)); return p; }
+        if constexpr (std::is_void_v<decltype(f())>) all(); else { void* const p = all(); if (void* const q = p ? p : n ? gone : nullptr) { Marks::add(q, heap_size(q)); if constexpr (PEAKS) Marks::raise(); } return p; }
     }
 };
 #define PADLOPER_MORE(gone, n, call) if (padloper::More::on) [[unlikely]] return padloper::More::ask([&] { return call; }, gone, n)
 // What an adapter does for itself inside a measured call, in a callback for example: what it allocates as long as one of these lives is not the component's.
 struct OwnWork { OwnWork() { ++Marks::own; } ~OwnWork() { --Marks::own; } };
+#define PADLOPER_IF_FULL(...) __VA_ARGS__
+#define PADLOPER_OWN(call, peak, all, mine) if (Marks::peaks) own(call, peak, all, mine);
 #else
 #define PADLOPER_MORE(gone, n, call)
+#define PADLOPER_IF_FULL(...)
+#define PADLOPER_OWN(call, peak, all, mine)
 struct OwnWork { OwnWork() {} };
 #endif
 
@@ -367,11 +386,26 @@ struct Meter {
         if (part >= 0) return each[part].ins + (count > since.ins ? count - since.ins : 0);
         u64 rest = last.ins + count - begun; rest -= std::min(rest, turns[0] * cost.from_call + turns[1] * cost.from_part); for (int i = 0; i < parted; ++i) rest -= std::min(rest, each[order[i]].ins); return rest;
     }
+#ifdef PADLOPER_FULL
+    struct Own { u64 beside, peak, ins; }; // the component's own peak in the run that `tops` has, and the largest one of all runs
+    static inline Own owns[NAMES]; // not in the meter itself: that lies on the stack, and what is measured would find its own place there moved
+    // What split() writes down still counts as the component's work, so there has to be room for it before.
+    __attribute__((noinline)) void ready(size_t n) { if (follow.capacity() < n + NAMES) follow.reserve(2 * n + NAMES); Marks::measurement(); }
+    void own(int call, u64 peak, u64 all, u64 mine) // before top()
+    {
+        Own& x = owns[call]; const Top& t = tops[call]; const bool first = !has_top[call];
+        if (first || peak > t.peak || (peak == t.peak && all > t.ins)) x.beside = mine;
+        if (first || mine > x.peak || (mine == x.peak && all > x.ins)) x.peak = mine, x.ins = all;
+    }
+#endif
     void stop() { while (parted) open_part[order[--parted]] = false; part = -1; turns[0] = turns[1] = 0; }
     void begin()
     {
         last = {}; follow.clear(); level = high = 0; together = 0;
         while (n_topped) has_top[topped[--n_topped]] = false;
+#ifdef PADLOPER_FULL
+        if (Marks::peaks) Marks::execution();
+#endif
     }
     i64 noted() const { return heap_size(const_cast<std::pair<int, Cost>*>(follow.data())); }
     // Measure exactly one call of the component. Everything else in exec() is adapter work and is not counted as cost.
@@ -379,12 +413,15 @@ struct Meter {
     template <typename F> void run(F&& f)
     {
         const i64 before = g_live; [[maybe_unused]] const i64 list = noted(); const u64 ins0 = last.ins, peak0 = std::exchange(last.peak, 0); const size_t n = follow.size();
+#ifdef PADLOPER_FULL
+        if (Marks::peaks) ready(n);
+#endif
         count(f);
 #ifndef PADLOPER_FULL
         high = std::max(high, level + i64(last.peak)); level += g_live - before - (noted() - list); // without what the list of the calls in it has grown by
 #endif
         together += last.ins - ins0; last.peak = std::max(last.peak, peak0);
-        for (size_t i = n; i < follow.size(); ++i) { const auto& [call, c] = follow[i]; together += c.ins; top(call, c.peak, c.ins); }
+        for (size_t i = n; i < follow.size(); ++i) { const auto& [call, c] = follow[i]; together += c.ins; PADLOPER_OWN(call, c.peak, c.ins, std::exchange(Marks::each[call], 0)) top(call, c.peak, c.ins); }
     }
     template <typename F> __attribute__((noinline)) void count(F& f)
     {
@@ -417,7 +454,7 @@ struct Meter {
         begun = 0;
     }
     // Measure a follow-up call that the component always makes; it is booked under its own name.
-    template <typename F> void run_as(int call, F&& f) { const Cost keep = main = last; last = {}; together = 0; doing = call; run(f); doing = -1; top(call, last.peak, together); follow.emplace_back(call, last); last = keep; }
+    template <typename F> void run_as(int call, F&& f) { const Cost keep = main = last; last = {}; together = 0; doing = call; run(f); doing = -1; PADLOPER_OWN(call, last.peak, together, Marks::top - Marks::low) top(call, last.peak, together); follow.emplace_back(call, last); last = keep; }
 };
 
 inline Meter* g_meter{nullptr};
@@ -670,6 +707,7 @@ struct Program { std::vector<Step> steps; int from{-1}, to{-1}; i64 rounds{0}, p
     bool inside{false}; std::vector<Places::Want> places;
 #endif
     bool want(std::string_view k) const { return all || only.contains(k); }
+    bool asked(std::string_view k) const { return !all && only.contains(k); } // for what takes time: only if it is named
     void counters(Meter& m) const
     {
 #ifdef PADLOPER_FULL
@@ -793,13 +831,16 @@ struct Record {
     std::array<Whole, WHOLES> wholes;
     std::array<Uses, PARTS> uses;
     struct Top { u64 peak{0}, ins{0}; int step{-1}; i64 at{-1}; }; std::array<Top, CALLS> tops; // the execution of each call with the largest peak, whatever it cost
+#ifdef PADLOPER_FULL
+    std::array<u64, CALLS> beside; std::array<Top, CALLS> owns; // what the component itself had at most in that execution, and the execution where that is most
+#endif
     std::array<u64, CALLS> refused; std::array<u64, PARTS> refused_in; // calls that the component refused, by call and by top-level step
     void use(size_t step)
     {
         if (step >= PARTS) return;
         for (size_t i = 0; i < g_use.n; ++i) { const Use& u = g_use.all[i]; if (Use* s = uses[step].find(u.limit)) *s = {u.limit, s->used + u.used, u.floor, u.of, std::max(s->most, u.used)}; else uses[step].add(u); }
     }
-    void clear(size_t steps) { for (size_t i = 0; i < std::min(steps, PARTS); ++i) uses[i].n = 0; fair.fill({}); more.fill(false); for (auto& x : at) x.fill(0); n = 0; sum.fill(0); refused.fill(0); tops.fill({}); std::fill_n(most.begin(), std::min(steps, PARTS), 0); std::fill_n(refused_in.begin(), std::min(steps, PARTS), 0); }
+    void clear(size_t steps) { for (size_t i = 0; i < std::min(steps, PARTS); ++i) uses[i].n = 0; fair.fill({}); more.fill(false); for (auto& x : at) x.fill(0); n = 0; sum.fill(0); refused.fill(0); tops.fill({}); PADLOPER_IF_FULL(beside.fill(0); owns.fill({});) std::fill_n(most.begin(), std::min(steps, PARTS), 0); std::fill_n(refused_in.begin(), std::min(steps, PARTS), 0); }
 };
 inline Record g_record;
 inline std::string named(const std::string& s) { return '"' + s + '"'; }
@@ -905,9 +946,19 @@ struct Runner {
     void heaps(int call, bool ok, i64 at)
     {
         const auto see = [&](int c, u64 peak, u64 ins) { if (Record::Top& t = g_record.tops[c]; t.step < 0 || peak > t.peak) t = {peak, ins, top, at}; };
+#ifdef PADLOPER_FULL
+        const auto own = [&](int c, u64 peak, const Meter::Own& x) { // before see()
+            if (const Record::Top& t = g_record.tops[c]; t.step < 0 || peak > t.peak) g_record.beside[c] = x.beside;
+            if (Record::Top& t = g_record.owns[c]; t.step < 0 || x.peak > t.peak) t = {x.peak, x.ins, top, at};
+        };
+        for (int i = 0; Marks::peaks && i < m.n_topped; ++i) own(m.topped[i], m.tops[m.topped[i]].peak, m.owns[m.topped[i]]);
+#endif
         for (int i = 0; i < m.n_topped; ++i) see(m.topped[i], m.tops[m.topped[i]].peak, m.tops[m.topped[i]].ins);
         if (!ok) return;
         u64 all = m.last.ins; for (const auto& [_, k] : m.follow) all += k.ins;
+#ifdef PADLOPER_FULL
+        if (const u64 most = Marks::high - Marks::begun; Marks::peaks) own(call, m.high, {most, most, all});
+#endif
         see(call, m.high, all);
     }
     void book(int call, const Cost& k, i64 at, i64 ret)
@@ -1014,7 +1065,8 @@ struct Runner {
     {
         if (p.make) { Component::making = true; Component::made.clear(); }
 #ifdef PADLOPER_FULL
-        Marks::on = false; if (p.rounds && want("made")) Marks::begin(m.begun); More::set(); // a copy has it from the state it starts from
+        const bool own = p.asked("own_peak") || p.asked("top_own");
+        Marks::ask(own || p.asked("made") || (p.rounds && want("made")), own, !p.steps.empty(), m.begun, m.part, m.turns); More::set();
 #endif
         start = m.now = m.ins.read();
         const int n = p.steps.size(); const int from = p.rounds ? p.from : n;
@@ -1027,7 +1079,7 @@ struct Runner {
         if (p.rounds) {
             if (want("held")) left.emplace();
 #ifdef PADLOPER_FULL
-            if (Marks::on) by.emplace();
+            if (Marks::on && want("made")) by.emplace();
 #endif
             for (i64 r = 0; r < p.rounds && !stopped; ++r) {
                 Amounts pr{}; const auto count = [&](i64 sign) { for (int i = p.from; i <= p.to; ++i) for (size_t k = 0; k < pr.size(); ++k) pr[k] += sign * ss[i].paid[k]; }; count(-1);
@@ -1092,6 +1144,9 @@ struct Runner {
             o += '"' + sc.calls[i].name + "\":{"; field(o, "calls", q.calls); field(o, "skipped", q.skipped); if (g_record.refused[i]) field(o, "refused", g_record.refused[i]); field(o, "ins", q.ins); field(o, "max", q.max.ins); ifield(o, "max_step", q.step); ifield(o, "max_at", q.at);
             field(o, "max_kins", q.max.kins); field(o, "max_l2", q.max.l2); field(o, "max_allocs", q.max.allocs); field(o, "max_peak", q.max.peak); ifield(o, "max_ret", q.ret);
             if (const Record::Top& t = g_record.tops[i]; t.step >= 0) { field(o, "top_peak", t.peak); ifield(o, "top_step", t.step); ifield(o, "top_at", t.at); field(o, "top_ins", t.ins); }
+#ifdef PADLOPER_FULL
+            if (const Record::Top& t = g_record.owns[i]; Marks::peaks && t.step >= 0) { field(o, "top_own", g_record.beside[i]); field(o, "own_peak", t.peak); ifield(o, "own_step", t.step); ifield(o, "own_at", t.at); field(o, "own_ins", t.ins); }
+#endif
 #ifdef PADLOPER_FULL
             more(o, "max_", q.max);
 #endif

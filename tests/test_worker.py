@@ -18,7 +18,7 @@ struct Box final : padloper::Component {
     static padloper::Schema schema()
     {
         padloper::Schema s; s.component = "box";
-        for (const char* n : {"Keep", "Look", "Hand", "Tell", "Outer", "Fail", "Inner", "Split", "Many"}) s.calls.push_back({n, {"client"}, {{"bytes", "int", "", 0, 1 << 24}, {"work", "int", "", 0, 1 << 24}}, !strcmp(n, "Inner")});
+        for (const char* n : {"Keep", "Look", "Hand", "Tell", "Outer", "Fail", "Inner", "Split", "Many", "Mixed", "Lent", "Swap"}) s.calls.push_back({n, {"client"}, {{"bytes", "int", "", 0, 1 << 24}, {"work", "int", "", 0, 1 << 24}}, !strcmp(n, "Inner")});
         s.meters = {{"kept", -1}}; s.sent = "requests"; s.triggers = {{"client", 0}}; return s;
     }
     std::unique_ptr<char[]> piece(i64 n) { std::unique_ptr<char[]> p{new char[n + 1]}; p[0] = 1; sink = p[0]; return p; }
@@ -34,6 +34,12 @@ struct Box final : padloper::Component {
         if (call == 5) { m.run_as(6, [&] { piece(n); work(w); }); return false; }
         if (call == 7) { m.run([&] { piece(n); work(5 * w); }); m.run_as(6, [&] { piece(2 * n); work(w); }); m.run([&] { work(w); }); }
         if (call == 8) for (i64 i = 0; i < n; ++i) m.run([&] { Part part{6}; work(w); });
+        if (call == 9) m.run([&] { const auto p = piece(n); work(w); std::unique_ptr<char[]> store; { padloper::OwnWork mine; store = piece(3 * n); } const auto q = piece(n); });
+        if (call == 10) { // once it makes what it frees, the next time it frees what others made and makes less
+            if (own.empty()) m.run([&] { const auto p = piece(9 * n); }); else m.run([&] { padloper::OwnWork mine; const auto p = piece(2 * n); });
+            own.push_back(nullptr);
+        }
+        if (call == 11 && !kept.empty()) m.run([&] { kept.back().reset(); kept.back() = piece(n); }); // gives back a large piece and makes another one
         return call != 6;
     }
     void meters(std::vector<i64>& out) override { out = {i64(kept.size())}; }
@@ -141,12 +147,70 @@ class WorkerTest(unittest.TestCase):
         plain = {"steps": [step("Look", 9000, n=50)], "digest": "none"}
         fields = ["loop", "ins", "held", "calls", "max"]
         without = self.ask({**loop, "only": fields, "tries": [plain]}, "worker_full")["tries"][0]["calls"]["Look"]["ins"]
-        after = self.ask({**loop, "only": [*fields, "made"], "tries": [plain]}, "worker_full")["tries"][0]["calls"]["Look"]["ins"]
+        after = self.ask({**loop, "only": [*fields, "made"], "tries": [{**plain, "only": fields}]}, "worker_full")["tries"][0]["calls"]["Look"]["ins"]
         self.assertAlmostEqual(after / without, 1, delta=.08)
-        _, b, c = self.ask({**loop, "tries": [plain, loop, {**loop, "only": ["loop", "held"]}]}, "worker_full")["tries"]
+        own = {**loop, "only": [*fields, "made"]}
+        b, c = self.ask({**own, "tries": [own, {**loop, "only": fields}]}, "worker_full")["tries"]
         self.assertAlmostEqual(grown(b["loop"]["made"]["component"]) / 30, 1016, delta=60)
-        self.assertLess(b["loop"]["made"]["component"][-1], 45000)
+        self.assertEqual(len({sum(x) - h for *x, h in zip(*b["loop"]["made"].values(), b["loop"]["held"])}), 1)
         self.assertNotIn("made", c["loop"])
+
+    def test_behind_a_state_own_pieces_are_known_or_nothing_is_told(self):
+        fields = ["calls", "ins", "top_peak", "own_peak", "top_own", "loop", "held", "made"]
+        state, swap = [step("Keep", 900000)], [step("Swap", 800000)]
+        whole = self.ask({"steps": [*state, *swap], "only": fields}, "worker_full")["calls"]["Swap"]
+        self.assertLess(whole["own_peak"], 1000)
+        again = {"steps": swap, "digest": "none", "only": fields}
+        looped = {"steps": [step("Keep", 1000), step("Hand", 10)], "loop": {"from": 0, "to": 1, "rounds": 20}, "digest": "none", "only": fields}
+        for only, known in ((fields, True), (["own_peak"], True), (["made"], True), (["calls", "ins"], False), (None, False)):
+            a, b = self.ask({"steps": state, **({"only": only} if only else {}), "tries": [again, looped]}, "worker_full")["tries"]
+            got = a["calls"]["Swap"]
+            self.assertEqual(("own_peak" in got, "made" in b["loop"]), (known, known), only)
+            self.assertLess(got["top_peak"], 1000)
+            if known:
+                self.assertEqual(got["own_peak"], whole["own_peak"])
+                self.assertGreater(b["loop"]["made"]["component"][0], 900000)
+        empty, = self.ask({"steps": [], "tries": [looped]}, "worker_full")["tries"]
+        self.assertIn("made", empty["loop"])
+
+    def test_the_most_that_the_component_itself_has_in_one_call(self):
+        fields = ["calls", "ins", "max", "top_peak", "top_step", "top_at", "top_own", "own_peak", "own_step", "own_at", "own_ins"]
+        ask = lambda *steps, **more: self.ask({"steps": list(steps), "only": fields, **more}, "worker_full")
+        calls = ask(step("Look", 90000), step("Tell", 70000), step("Mixed", 50000), step("Mixed", 60000, 9000), step("Hand", 8000))["calls"]
+        self.assertEqual(calls["Look"]["own_peak"], calls["Look"]["top_peak"])
+        self.assertEqual((calls["Tell"]["own_peak"], calls["Hand"]["own_peak"]), (0, 0))
+        self.assertGreaterEqual(calls["Tell"]["top_peak"], 70000)
+        mixed = calls["Mixed"]
+        self.assertAlmostEqual(mixed["top_peak"], 5 * 60000, delta=300)
+        self.assertAlmostEqual(mixed["own_peak"], 2 * 60000, delta=300)
+        self.assertEqual((mixed["top_own"], mixed["own_step"], mixed["own_at"]), (mixed["own_peak"], 3, 0))
+        calls = ask(step("Lent", 10000), step("Lent", 90000), step("Lent", 1))["calls"]["Lent"]
+        self.assertEqual((calls["top_step"], calls["own_step"]), (1, 0))
+        self.assertAlmostEqual(calls["own_peak"], 90000, delta=100)
+        self.assertEqual(calls["top_own"], 0)
+
+    def test_the_own_peak_of_parts_and_of_calls_in_pieces(self):
+        fields = ["calls", "ins", "max", "top_peak", "top_ins", "top_own", "own_peak", "own_ins"]
+        ask = lambda *steps: self.ask({"steps": list(steps), "only": fields}, "worker_full")["calls"]
+        for name, size in (("Outer", 50000), ("Split", 50000), ("Many", 20000)):
+            calls = ask(step(name, size, 1 if name == "Many" else 100), step(name, 10, 1), step(name, 10, 1))
+            for call in (name, "Inner"):
+                self.assertEqual(calls[call]["own_peak"], calls[call]["top_peak"], (name, call))
+                self.assertEqual(calls[call]["top_own"], calls[call]["top_peak"], (name, call))
+        self.assertEqual(calls["Many"]["own_peak"], 0)
+
+    def test_the_own_peak_is_only_told_when_it_is_named(self):
+        steps = {"steps": [step("Look", 9000, n=20)]}
+        plain = self.ask(steps, "worker_full")
+        self.assertNotIn("own_peak", plain["calls"]["Look"])
+        named = {**steps, "only": ["calls", "ins", "own_peak"]}
+        self.assertNotIn("own_peak", self.ask(named)["calls"]["Look"])
+        a, b = self.ask({**named, "tries": [{**named, "digest": "none"}, {**steps, "only": ["calls", "ins"], "digest": "none"}]}, "worker_full")["tries"]
+        self.assertIn("own_peak", a["calls"]["Look"])
+        self.assertNotIn("own_peak", b["calls"]["Look"])
+        looped = self.loop(step("Look", 9000), exe="worker_full", only=["loop", "calls", "own_peak", "held"])
+        self.assertNotIn("made", looped["loop"])
+        self.assertGreaterEqual(looped["calls"]["Look"]["own_peak"], 9000)
 
     def test_the_rounds_have_what_a_skipped_call_had_set_off(self):
         a = self.loop(step("Fail", 1000, 5000), step("Look"), exe="worker_full")
