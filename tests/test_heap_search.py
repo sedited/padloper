@@ -11,6 +11,7 @@ import time
 import types
 import unittest
 import unittest.mock
+from concurrent.futures import Future
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -653,15 +654,57 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(left([*rows, {"kind": "heap", "seconds": 100, "jobs": 8}]), 5)
 
     def test_first_sweeps_leave_room_for_the_first_job_and_keep_to_a_tenth_of_the_first_hour(self):
-        self.assertEqual([rounds.processes_for_first_heap(n, 16) for n in (96, 20, 16, 8)], [8, 4, 8, 8])
+        self.assertEqual([rounds.first_heap(n, 16) for n in (96, 20, 16, 8)], [(16, 30), (4, 60), (16, 30), (8, 60)])
         begun = {}
         for processes in (96, 20, 8):
-            rows, jobs = [], rounds.processes_for_first_heap(processes, 16)
-            while len(rows) < 22 and rounds.room_for_first_heap(rows, processes, 10, jobs):
-                rows.append({"seconds": rounds.FIRST_HEAP_S, "jobs": jobs})
+            rows, (jobs, turn) = [], rounds.first_heap(processes, 16)
+            while len(rows) < 22 and rounds.room_for_first_heap(rows, processes, 10, jobs, turn):
+                rows.append({"seconds": turn, "jobs": jobs})
             begun[processes] = len(rows)
             self.assertLessEqual(sum(r["seconds"] * r["jobs"] for r in rows), 0.1 * 3600 * processes)
         self.assertEqual(begun, {96: 22, 20: 22, 8: 6})
+
+    def plan(self, processes, heap=True, short=()):
+        clock, plan, ends, turns = [1e6], [], {}, itertools.count(1)
+
+        class Pool(contextlib.nullcontext):
+            def submit(self, whole):
+                job, f = whole.__self__, Future()
+                seconds = job.what[1] if job.kind == "heap" else 60 + 47 * (len(plan) % 11)
+                plan.append((clock[0] - 1e6, seconds, job.name, job.kind, job.jobs))
+                ends[f] = clock[0] + seconds, whole
+                return f
+
+        def wait(running, timeout, when):
+            f = min(running, key=lambda f: ends[f][0])
+            clock[0] = max(clock[0], ends[f][0])
+            f.set_result(ends[f][1]())
+            return {f}, {*running} - {f}
+
+        def run(job, kind, what, out):
+            if kind == "heap":
+                heap_search.write(job.heap_file, job.key, {"left": 1, "waiting": (0, 0), "first": len(what) > 2, "others": what[0], "states": [], "counts": {}, "ends": {}, "never": [], "unheard": []})
+                return []
+            return [{"what": "find", "target": "call:Add", "who": "person", "instructions": 10**6 * 2**next(turns), "program": {"steps": [{"c": "Add", "a": {}}]}}]
+        with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()):
+            (Path(folder) / "schema.json").write_text(json.dumps(raw(("Add", []))))
+            (Path(folder) / "key").write_text("k")
+            (Path(folder) / "worker").write_text(f"#!/bin/sh\ncat '{folder}/schema.json'\n")
+            (Path(folder) / "worker").chmod(0o755)
+            command = ["rounds.py", *(f"c{i}={folder}" for i in range(12)), "--memory", f"{folder}/memory", "--log", f"{folder}/log.jsonl", "--hours", "2", "--jobs", "16", "--processes", str(processes), "--gb", "1000", "--kinds", "search", "loops", *["heap"] * heap]
+            instead = {"run": run, "causes": lambda job, gains, known: [], "states": lambda job, lines: [], "short_of_memory": lambda job: job.kind == "heap" and job.name in short}
+            with unittest.mock.patch.multiple(rounds, time=types.SimpleNamespace(time=lambda: clock[0], sleep=lambda seconds: None), ThreadPoolExecutor=lambda n: Pool(Pool()), wait=wait, memory_left=lambda: 1e12, memory_used=lambda jobs: None), unittest.mock.patch.multiple(rounds.Component, **instead), unittest.mock.patch.object(sys, "argv", command):
+                rounds.main()
+        return plan
+
+    def test_ordinary_jobs_are_as_wide_beside_sweeps_as_without_them(self):
+        for processes, short in ((96, ()), (64, ()), (96, ("c1", "c4", "c7"))):
+            with self.subTest(processes=processes, short=short):
+                plan = self.plan(processes, short=short)
+                widths = {heap: {jobs for *_, kind, jobs in plan if (kind == "heap") == heap} for heap in (True, False)}
+                self.assertEqual((widths[False], max(widths[True]), min(widths[True]) < 16), ({16}, 16, bool(short)))
+                self.assertEqual({name for _, _, name, kind, _ in plan if kind == "heap"}, {f"c{i}" for i in range(12)})
+                self.assertLessEqual(max(sum(jobs for begun, seconds, *_, jobs in plan if begun <= at < begun + seconds) for at, *_ in plan), processes)
 
 
 if __name__ == "__main__":

@@ -45,8 +45,8 @@ WAKE_BUDGET_SHARE = 0.2
 DRAWN_AT_RANDOM = "search", "without"
 RESTING_TIME_SHARE, USUAL_PATIENCE_S = 0.5, 300
 OVERVIEW_LINES = 10
-SHORTEST_HEAP_S, LONGEST_HEAP_S, HEAP_PROCESSES = 60, 600, 8
-FIRST_HEAP_S, FIRST_HEAP_SHARE, FIRST_HOUR_S = 60, 0.1, 3600
+SHORTEST_HEAP_S, LONGEST_HEAP_S = 60, 600
+FIRST_HEAP_S, FIRST_HEAP_PROCESSES, FIRST_HEAP_SHARE, FIRST_HOUR_S = 60, 8, 0.1, 3600
 # replayed on logs of 43 hours: 20 minutes keep 88% of the gain in 17 hours, 25 minutes 91% in 20
 SEARCH_PATIENCE_S = 1200
 
@@ -553,13 +553,13 @@ def seconds_for_heap(rows, running, share, jobs):
     return (share * (own + rest) - own) / jobs
 
 
-def processes_for_first_heap(processes, most_jobs):
-    beside = processes - min(most_jobs, processes)
-    return min(HEAP_PROCESSES, most_jobs, processes, beside or processes)
+def first_heap(processes, most_jobs):
+    jobs = min(most_jobs, processes - min(most_jobs, processes) or processes)
+    return jobs, FIRST_HEAP_S * min(1, FIRST_HEAP_PROCESSES / jobs)
 
 
-def room_for_first_heap(rows, processes, hours, jobs):
-    return FIRST_HEAP_SHARE * processes * min(FIRST_HOUR_S, 3600 * hours) >= sum(r["seconds"] * r["jobs"] for r in rows) + FIRST_HEAP_S * jobs
+def room_for_first_heap(rows, processes, hours, jobs, turn):
+    return FIRST_HEAP_SHARE * processes * min(FIRST_HOUR_S, 3600 * hours) >= sum(r["seconds"] * r["jobs"] for r in rows) + turn * jobs
 
 
 def heap_overview(memories):
@@ -719,20 +719,20 @@ def main():
     begun_last = {"kind": None}
 
     def begin_first_heap(pool):
-        jobs, alone = processes_for_first_heap(a.processes, a.jobs), a.processes <= a.jobs
-        if "heap" not in a.kinds or alone and begun_last["kind"] == "heap" and {*a.kinds} - {"heap"} or a.end - time.time() < FIRST_HEAP_S or any(job.kind == "heap" for job in running.values()) or a.processes - sum(job.jobs for job in running.values()) < jobs or not room_for_first_heap(heaps, a.processes, a.hours, jobs):
+        (jobs, turn), alone = first_heap(a.processes, a.jobs), a.processes <= a.jobs
+        if "heap" not in a.kinds or alone and begun_last["kind"] == "heap" and {*a.kinds} - {"heap"} or a.end - time.time() < turn or any(job.kind == "heap" for job in running.values()) or a.processes - sum(job.jobs for job in running.values()) < jobs or not room_for_first_heap(heaps, a.processes, a.hours, jobs, turn):
             return None
         for n, c in components.items():
             if not any(r["component"] == n and r["worker"] == keys[n] for r in heaps) and not c.heap_known()[1]:
                 fits = fitting(heaps, (n, "heap"), jobs, jobs, left_for_heap(), not running, most)
-                return start_job(pool, n, "heap", (False, FIRST_HEAP_S, True), fits) if fits else None
+                return start_job(pool, n, "heap", (False, turn, True), fits, jobs) if fits else None
         return None
 
     def left_for_heap():
         return min(memory_left() / 1e9, most - sum(job.used for job in running.values())) - sum(max(0, job.need - job.used) for job in running.values())
 
     def begin_heap(pool, idle=False):
-        jobs, ordinary = min(a.jobs, a.processes, HEAP_PROCESSES), {k for k in a.kinds if k != "heap"}
+        jobs, ordinary = min(a.jobs, a.processes), {k for k in a.kinds if k != "heap"}
         most_s = seconds_for_heap(heaps + log, running.values(), a.heap_share, jobs) if ordinary and not idle else math.inf
         if "heap" not in a.kinds or a.processes - sum(job.jobs for job in running.values()) < jobs or min(most_s, a.end - time.time()) < SHORTEST_HEAP_S:
             return None
@@ -745,12 +745,12 @@ def main():
                 continue
             turn = min(LONGEST_HEAP_S, max(SHORTEST_HEAP_S, seconds(own[n])))
             fits = fitting(heaps, (n, "heap"), jobs, jobs, left_for_heap(), not running, most)
-            return start_job(pool, n, "heap", (*what, min(turn, a.end - time.time())), fits) if fits and turn <= most_s else None
+            return start_job(pool, n, "heap", (*what, min(turn, a.end - time.time())), fits, jobs) if fits and turn <= most_s else None
         return None
 
-    def start_job(pool, n, kind, what, fits):
+    def start_job(pool, n, kind, what, fits, asked=0):
         job = components[n].begin(kind, what, folder / f"{started}.{n}.{kind}", fits[0], room)
-        job.need = fits[1]
+        job.need, job.width = fits[1], max(asked, fits[0])
         running[pool.submit(job.whole)] = job
         begun_last["kind"] = kind
         return job
@@ -788,7 +788,7 @@ def main():
         return {(n, "loops"): (c.candidate("loops", done[n]), CLOSING_LOOPS_S, "--confirm") for n, c in components.items() if "loops" in a.kinds and n not in closed | active and c.better_loop_waits()}
 
     def begin(pool, now, ways):
-        free, used = a.processes - sum(job.jobs for job in running.values()), sum(job.used for job in running.values())
+        free, used = max(0, a.processes - sum(job.width for job in running.values())), sum(job.used for job in running.values())
         left = min(memory_left() / 1e9, most - used) - sum(max(0, job.need - job.used) for job in running.values())
         while free and ways:
             n, kind = max(ways.keys() & late.keys(), key=late.get, default=None) or next_job(list(ways), now)
