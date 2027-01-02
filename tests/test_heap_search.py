@@ -655,6 +655,21 @@ class SweepTest(unittest.TestCase):
             _, found = sweep({"Both": leaves(7000, 11000)}, toy=type("Dear", (Dear,), {"fit": 5}), first=True)
         self.assertIn("Both (by whom isn't known)", "\n".join(heap_search.report(found, "bytes", "byte")))
 
+    def test_of_forms_that_share_a_state_only_the_one_that_was_asked_has_a_maker(self):
+        for known, said in ((False, {"A, B (outside)": [1, 400], "A, B (by whom isn't known)": [2, 900]}), (True, {"A, B (outside)": [3, 400]})):
+            for state in ("explained by its calls alone", "behind a state that is gone"):
+                s = heap_search.Sweep(Toy({"A": leaves(0), "B": leaves(0)}), "c", log=quiet)
+                ways = [heap_search.Way(["A", "B"], str(n), 0, [], [{"c": "A", "a": {}}, {"c": "B", "a": {"n": n}}], [["A", "{}"], ["B", "{}"]]) for n in range(3)]
+                s.enter({"names": ["A", "B"], "ways": ways, "bytes": 900, "sent": 100, "ins": 1, "rise": 900, "who": "outside", "few": True, "sure": False, **({"maker": "asked at first"} if known else {})})
+                g = next(iter(s.groups.values()))
+                s.made_by(g, "outside")
+                if state.startswith("explained"):
+                    g |= {"state": "behind", "by": [], "told": ["A"], "more": 0, "less": 0, "measured": 400}
+                    s.settle()
+                else:
+                    s.final(state, g, 3, 400)
+                self.assertEqual({n: x[:2] for n, x in s.ends["programs"][state].items()}, said)
+
     def test_what_the_time_ended_has_no_invented_bytes(self):
         s = heap_search.Sweep(Toy({"Keep": leaves(0)}), "c", log=quiet)
         g = s.place_of({"names": ["Keep"], "ways": [heap_search.Way(["Keep"], "Keep", 0, [], [{"c": "Keep", "a": {}}], [["Keep", "{}"]])], "who": "component", "sure": False, "sent": 100, "ins": 50, "rounds": 0})

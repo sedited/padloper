@@ -372,6 +372,9 @@ class Sweep:
         return ", ".join(g["names"]) + (UNKNOWN_MAKER if not Sweep.maker_known(g) else " (outside)" if g.get("who") == "outside" else "")
 
     def final(self, state, g, n=1, size=None, peak=False, more=0):
+        if not peak and n > 1 and self.maker_known(g) and not self.all_by_one(g):
+            self.final(state, g, 1, size, more=more)
+            return self.final(state, {k: v for k, v in g.items() if k != "maker"}, n - 1, more=more)
         kinds = self.ends.setdefault("peaks" if peak else "programs", {})
         name = g["call"] if peak else self.title_of(g)
         row = kinds.setdefault(state, {}).setdefault(name, [0, 0, 0])
@@ -1107,7 +1110,7 @@ class Sweep:
             return self.ended(g, r["rounds"])
         if p := r.get("pair"):
             if p["by"]:
-                g |= {"state": "behind", "by": [], "told": p["told"], "more": p["more"], "less": p["less"]}
+                g |= {"state": "behind", "by": [], "told": p["told"], "more": p["more"], "less": p["less"], "measured": r["bytes"] / g["size"]}
                 return None
             g |= {"alone": p["alone"], "beyond": p["beyond"]}
         row = {**self.row(g), "heap": r["bytes"], "rounds": r["rounds"], "sent": g["sent"], self.s.sent: round(g["sent"])}
@@ -1161,7 +1164,7 @@ class Sweep:
                     pairs_of = self.also.setdefault(f"{'outside' if g['who'] == 'outside' else 'stays'} {call}", {})
                     known = pairs_of.get(", ".join(g["names"]), [0, 0])
                     pairs_of[", ".join(g["names"])] = [max(round(g["more"]), known[0]), max(round(g["less"]), known[1])]
-                self.decide(g, "less than both its calls leave alone together" if g["less"] >= heap.LEAST_GROWTH else "explained by its calls alone", "explained", more=max(g["more"], g["less"]), every="seen" not in g)
+                self.decide(g, "less than both its calls leave alone together" if g["less"] >= heap.LEAST_GROWTH else "explained by its calls alone", "explained", g.get("measured"), more=max(g["more"], g["less"]), every="seen" not in g)
 
     def confirm(self, seconds, turns=6):
         with self.budget.phase("look", seconds=seconds):
