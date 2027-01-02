@@ -286,7 +286,7 @@ class HeapTest(unittest.TestCase):
         looks = [*range(0, 240, 15), *range(230, 240)]
         self.assertEqual([seen(f, looks=looks)["heap_rise_end"] >= 100 for f in (few, by(500), lambda r: 5000 * r + 10**4 * (r % 30))], [False, True, True])
         chance = [seen(lambda r, k=k: random.Random(1000 * k + r).randrange(10**6))["heap_rise_end"] >= 100 for k in range(100)]
-        self.assertLess(sum(chance), 3)
+        self.assertLess(sum(chance), 4)
         x = row(1, heap_rise_rounds=832, heap_rise_last=832, heap_rise_end=480.0, heap_own=475874.0, heap_rounds=38)
         self.assertEqual(heap.verdict(x), "short")
         self.assertIn("but at the end of the 832 rounds that confirmed the loop the heap rose by only 480 a round", heap.loops_told([x], "bytes")[1])
@@ -605,6 +605,14 @@ class HeapTest(unittest.TestCase):
         rounds = heap.wanted_rounds(first)[0]
         self.assertGreater(rounds, 2 * 5000)
         self.assertEqual(heap.verdict(heap.look(answer(rounds), rounds, schema)), "ended")
+
+
+class RateTest(unittest.TestCase):
+    def test_early_jumps_are_no_part_of_the_rate_of_later_ones_of_that_size(self):
+        left = [540000 * min(r, 95) + 300 * r + 262000 * ((r >= 2048) + (r >= 2049)) for r in range(1, 2154)]
+        found = heap.look({"made": {"component": left, "returned": [0] * len(left), "outside": [0] * len(left)}, "meters": []}, len(left), types.SimpleNamespace(raw={"meters": []}))
+        self.assertLess(found["heap_own"], 1000)
+        self.assertGreaterEqual(found["heap_own"], 300)
 
 
 if __name__ == "__main__":

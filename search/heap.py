@@ -138,7 +138,8 @@ def in_jumps(steps, n):
             out += [{"is": "open", "own": most, "slower": 0, "last": at, "jump": jump}] if most >= LEAST_GROWTH else []
             continue
         gaps = [b[0] - a[0] for a, b in itertools.pairwise(some)]
-        mean, now = sum(more for _, more in some[:-1]) / (at - some[0][0]), some[-2][1] / gaps[-1]
+        first = max((i for i, (r, _) in enumerate(some[:-1]) if r < n // 2), default=0)
+        mean, now = sum(more for _, more in some[first:-1]) / (at - some[first][0]), some[-2][1] / gaps[-1]
         wait, longer = max(jump / mean, *gaps), max(1, jump / some[-2][1])
         out.append({"own": now if 2 * now < mean else mean, "slower": mean if 2 * now < mean else 0, "jump": jump, "wait": wait, "longer": longer, **state(at, wait, n)})
     return max((x for x in out if x["own"] >= LEAST_GROWTH), key=lambda x: (STATES.index(x["is"]), x["own"]), default=None)
