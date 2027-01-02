@@ -701,6 +701,25 @@ class SweepTest(unittest.TestCase):
         enter("A", "5", "x", 50000)
         self.assertEqual((s.ends["programs"][heap_search.MERGED]["A"][0], len(s.groups)), (2, 2))
 
+    def test_each_part_of_a_program_is_entered_once_and_the_sum_would_notice_a_second_time(self):
+        s = heap_search.Sweep(Toy({"A": leaves(0)}), "c", log=quiet)
+        way = lambda how: heap_search.Way(["A"], how, 0, [], [{"c": "A", "a": {"how": how}}], [["A", "{}"]])
+        item = lambda how, who, sole: {"names": ["A"], "ways": [way(how)], "who": who, "sole": sole, "bytes": {"component": 1000, "outside": 2000}[who], "marked": 0, "sure": True, "few": False, "sent": 100, "ins": 1, "rise": 3000}
+        s.counts.update(programs=3, rising=3)
+        s.take_items([item("one part", "component", True), item("two parts", "component", False), item("two parts", "outside", False), item("later two", "component", True)])
+        own = lambda: next(g for g in s.groups.values() if g["who"] == "component")
+        for _ in range(3):
+            g = own()
+            s.other_part(g, 0 if s.form(g).how == "one part" else 2000)
+            s.other_part(g, 0 if s.form(g).how == "one part" else 2000)
+            s.ended(g, 300)
+        outside = [w.how for g in s.groups.values() for w in g["ways"]]
+        self.assertEqual(sorted(outside), ["later two", "two parts"])
+        wrong = lambda: [line for line in heap_search.report(json.loads(json.dumps(s.result(False, False))), "bytes", "byte") if "DOESN'T COME OUT" in line]
+        self.assertEqual(wrong(), [])
+        s.enter({k: v for k, v in item("two parts", "outside", False).items() if k != "sole"})
+        self.assertEqual(len(wrong()), 1)
+
     def test_all_lists_have_the_same_words_and_a_step_in_the_last_round_is_no_growth(self):
         s = heap_search.Sweep(Toy({"A": leaves(0)}), "c", log=quiet)
         flat, n = [5000] * 300, 300

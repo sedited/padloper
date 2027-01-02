@@ -85,8 +85,8 @@ def same_size(size):
     return round(size / heap.LEAST_GROWTH) if size < 2e4 else 200 + round(math.log(size / 2e4) / math.log(1.005))
 
 
-def fingerprint(w):
-    return base64.urlsafe_b64encode(hashlib.blake2b(text([w.before, w.tail]).encode(), digest_size=6).digest()).decode()
+def fingerprint(w, *more):
+    return base64.urlsafe_b64encode(hashlib.blake2b(text([*more, w.before, w.tail]).encode(), digest_size=6).digest()).decode()
 
 
 class Book:
@@ -275,7 +275,8 @@ class Sweep:
         self.states = {0: [], **{d["n"]: d["program"]["steps"] for d in sorted(states, key=lambda d: d.get("spent", 0))}}
         self.price = {0: 0, **{d["n"]: d.get("spent", 0) for d in states}}
         self.stamp = hashlib.blake2b(text(self.s.raw["calls"]).encode(), digest_size=8).hexdigest()
-        self.tried = {k: {v[i:i + 8] for i in range(0, len(v), 8)} for k, v in known.get("tried", {}).items()}
+        marks = lambda v: {v[i:i + 8] for i in range(0, len(v), 8)}
+        self.tried, self.in_two = {k: marks(v) for k, v in known.get("tried", {}).items()}, marks(known.get("in_two", ""))
         self.done, self.ran = {*known.get("done", ())} if known.get("stamp") == self.stamp else set(), {int(n): {*l} for n, l in known.get("ran", {}).items()}
         self.counts = collections.Counter(known.get("counts", {}))
         self.ends, self.singles, self.also = (known.get(k, {}) for k in ("ends", "singles", "also"))
@@ -343,7 +344,7 @@ class Sweep:
             self.high.append(self.place_of({"call": d["call"], "bytes": d["heap"], "first": d["heap"], "confirmed": False, "round": 0, "sent": d["sent"], "ways": [way], "asked": 0}))
         else:
             self.counts.update({"programs": 1, "rising": 1})
-            self.enter({"names": way.names, "sure": True, "sole": True, "few": d.get("word") == "large", "sent": d["sent"], "ins": d["ins"], "rise": d["heap"], "who": "outside" if what == "outside" else "component", "bytes": d["each"], "ways": [way]})
+            self.enter({"names": way.names, "sure": True, "few": d.get("word") == "large", "sent": d["sent"], "ins": d["ins"], "rise": d["heap"], "who": "outside" if what == "outside" else "component", "bytes": d["each"], "ways": [way]})
 
     def final(self, state, g, n=1, size=None, peak=False, more=0):
         kinds = self.ends.setdefault("peaks" if peak else "programs", {})
@@ -600,7 +601,7 @@ class Sweep:
         self.heard |= out["heard"]
         for state, x, size in out["ends"]:
             if state == DEAR and len(x.way.names) == 1 and x.way.names[0] not in self.heard | {g["names"][0] for g in self.groups.values() if g.get("dear")}:
-                self.enter({"names": x.way.names, "sure": False, "sole": True, "few": True, "dear": True, "who": "component", "sent": x.sent, "ins": x.ins, "rise": 0, "bytes": 0, "ways": [x.way]})
+                self.enter({"names": x.way.names, "sure": False, "few": True, "dear": True, "who": "component", "sent": x.sent, "ins": x.ins, "rise": 0, "bytes": 0, "ways": [x.way]})
             else:
                 w = x.way if state == DEAR else x
                 self.final(state, {"names": w.names, "bytes": 0})
@@ -618,7 +619,8 @@ class Sweep:
             if g["who"] is None:
                 self.final("marked by the adapter as its own" if g["marked"] >= heap.LEAST_GROWTH else "less than the bar by who made it", g, len(g["ways"]))
             else:
-                self.counts["second part"] += len(g["ways"]) * (g["who"] == "outside" and not g["sole"])
+                if not g.pop("sole"):
+                    self.in_two |= {fingerprint(w, w.state) for w in g["ways"]}
                 del g["marked"]
                 self.enter(g)
 
@@ -639,10 +641,10 @@ class Sweep:
             self.alone(g, new, number)
 
     def other_part(self, g, size):
-        if g.get("sole") and size >= heap.LEAST_GROWTH:
-            g["sole"] = False
-            self.counts["second part"] += 1
-            self.enter({**{k: g[k] for k in ("names", "few", "sent", "ins", "rise")}, "sure": False, "sole": False, "who": other(g["who"]), "bytes": size / g["size"], "ways": [self.form(g)]})
+        mark = fingerprint(self.form(g), g["from"])
+        if size >= heap.LEAST_GROWTH and mark not in self.in_two:
+            self.in_two.add(mark)
+            self.enter({**{k: g[k] for k in ("names", "few", "sent", "ins", "rise")}, "sure": False, "who": other(g["who"]), "bytes": size / g["size"], "ways": [self.form(g)]})
 
     def new(self, g, rounds=0, state="new"):
         self.number += 1
@@ -759,7 +761,7 @@ class Sweep:
             if whole is None or whole["n"] < LEAST_ROUNDS or whole["full"] or None in rest:
                 out.append({"few": True} if whole and whole["full"] else None)
                 continue
-            r = {"rounds": whole["n"], "on": judged(whole, g["who"], self.s)["on"], "other": growth(whole, other(g["who"]), self.s) if g["sole"] else 0}
+            r = {"rounds": whole["n"], "on": judged(whole, g["who"], self.s)["on"], "other": growth(whole, other(g["who"]), self.s)}
             if r["on"] and others:
                 r["pair"] = self.compared(self.form(g), g["who"], whole, [*zip(others, rest)], over_the_later_half)
             if making and (made := found[i + 1 + len(others)]):
@@ -897,7 +899,7 @@ class Sweep:
             self.final(MERGED, g, len(rest), size)
         elif rest:
             rest.sort(key=lambda w: self.labels_of(w) in seen)
-            self.new({**{k: g[k] for k in ("names", "sure", "sole", "few", "sent", "ins", "rise", "who", "bytes", "rank", "size", "standing", "case") if k in g}, "ways": rest, "from": self.state_of(rest[0]), "seen_labels": seen}, max(LATER_ROUNDS, self.rounds_of(fate)))
+            self.new({**{k: g[k] for k in ("names", "sure", "few", "sent", "ins", "rise", "who", "bytes", "rank", "size", "standing", "case") if k in g}, "ways": rest, "from": self.state_of(rest[0]), "seen_labels": seen}, max(LATER_ROUNDS, self.rounds_of(fate)))
             self.cases[g["case"]] = self.number
         elif fate != "on":
             self.cases.pop(g["case"], None)
@@ -1219,7 +1221,7 @@ class Sweep:
         used = {n for g in self.groups.values() for n in g.get("by", ())} | {r[2] for l in self.singles.values() for r in l} | {*self.cases.values()}
         groups, high, book = self.kept(self.groups.values(), self.high)
         return {"component": self.name, "sent": self.s.sent, "one": self.s.one, **{k: sorted(l, key=order) for k, l in self.lines.items()}, "done": sorted(self.done), "left": len(self.left), "ran": {n: sorted(l) for n, l in self.ran.items() if n in self.states},
-                "ends": self.ends, "singles": self.singles, "also": self.also, "fate": {n: f for n, f in self.fate.items() if n in used}, "cases": self.cases, "looked": self.looked, "queue": len(self.groups), "number": self.number, "counts": {k: v for k, v in self.counts.items() if v}, "waiting": self.waits(),
+                "ends": self.ends, "singles": self.singles, "also": self.also, "fate": {n: f for n, f in self.fate.items() if n in used}, "cases": self.cases, "looked": self.looked, "queue": len(self.groups), "number": self.number, "in_two": "".join(sorted(self.in_two)), "counts": {k: v for k, v in {**self.counts, "second part": len(self.in_two)}.items() if v}, "waiting": self.waits(),
                 "groups": groups, "high": high, "book": book, "tried": {k: "".join(sorted(l)) for k, l in self.tried.items()}, "stamp": self.stamp, "heard": sorted(self.heard), "unpaired": [a for a in calls if a not in through], "long": sorted(self.long),
                 "others": others, "first": first, "states": [n for n in self.states if n], "never": [c for c in calls if c not in every], "unheard": [c for c in calls if c not in self.heard], "left_out": sum(not self.s.calls[c].get("auto") for c in self.s.outside), "clock": [round(x, 1) for x in getattr(self, "clock", (0, 0))],
                 "turns": {"calls": [len(self.heard & {*calls}), len(calls)], "pairs": [sum(a in through for a, _ in shared), len(shared)], "parts": [len(self.done), len(self.done) + len(self.left)]}, "seconds": round(time.time() - self.looks.start, 1)}
@@ -1241,7 +1243,7 @@ NOT_KEPT = "component", "seconds", "clock"
 QUEUES = "groups", "high"
 SAID_OFTEN = "names", "who", "state", "list", "standing", "told", "call"
 MERGED = "merged, as many bytes by the same maker as a form that is told"
-OF_THE_QUEUE = "singles", "tried", "cases", "looked", "fate", "book"
+OF_THE_QUEUE = "singles", "tried", "in_two", "cases", "looked", "fate", "book"
 
 
 def order(d):
