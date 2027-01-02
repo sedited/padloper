@@ -654,15 +654,14 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(left([*rows, {"kind": "heap", "seconds": 100, "jobs": 8}]), 5)
 
     def test_first_sweeps_leave_room_for_the_first_job_and_keep_to_a_tenth_of_the_first_hour(self):
-        self.assertEqual([rounds.first_heap(n, 16) for n in (96, 20, 16, 8)], [(16, 30), (4, 60), (16, 30), (8, 60)])
         begun = {}
-        for processes in (96, 20, 8):
-            rows, (jobs, turn) = [], rounds.first_heap(processes, 16)
-            while len(rows) < 22 and rounds.room_for_first_heap(rows, processes, 10, jobs, turn):
+        for processes, hours in ((96, 10), (64, 10), (32, 10), (20, 10), (16, 10), (8, 10), (96, 0.5)):
+            rows, (jobs, turn) = [], rounds.first_heap(processes, 16, hours, 22)
+            while len(rows) < 22 and rounds.room_for_first_heap(rows, processes, hours, jobs, turn):
                 rows.append({"seconds": turn, "jobs": jobs})
-            begun[processes] = len(rows)
-            self.assertLessEqual(sum(r["seconds"] * r["jobs"] for r in rows), 0.1 * 3600 * processes)
-        self.assertEqual(begun, {96: 22, 20: 22, 8: 6})
+            begun[processes, hours] = jobs, turn, len(rows)
+            self.assertLessEqual(sum(r["seconds"] * r["jobs"] for r in rows), 0.1 * 3600 * min(1, hours) * processes)
+        self.assertEqual(begun, {(96, 10): (16, 60, 22), (64, 10): (16, 60, 22), (32, 10): (16, 32, 22), (20, 10): (4, 60, 22), (16, 10): (16, 30, 12), (8, 10): (8, 60, 6), (96, 0.5): (16, 49, 22)})
 
     def plan(self, processes, heap=True, short=()):
         clock, plan, ends, turns = [1e6], [], {}, itertools.count(1)

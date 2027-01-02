@@ -553,13 +553,18 @@ def seconds_for_heap(rows, running, share, jobs):
     return (share * (own + rest) - own) / jobs
 
 
-def first_heap(processes, most_jobs):
+def first_heap(processes, most_jobs, hours, components):
     jobs = min(most_jobs, processes - min(most_jobs, processes) or processes)
-    return jobs, FIRST_HEAP_S * min(1, FIRST_HEAP_PROCESSES / jobs)
+    shortest, each = FIRST_HEAP_S * min(1, FIRST_HEAP_PROCESSES / jobs), time_of_first_heap(processes, hours) / (components * jobs)
+    return jobs, int(min(FIRST_HEAP_S, max(shortest, each)))
+
+
+def time_of_first_heap(processes, hours):
+    return FIRST_HEAP_SHARE * processes * min(FIRST_HOUR_S, 3600 * hours)
 
 
 def room_for_first_heap(rows, processes, hours, jobs, turn):
-    return FIRST_HEAP_SHARE * processes * min(FIRST_HOUR_S, 3600 * hours) >= sum(r["seconds"] * r["jobs"] for r in rows) + turn * jobs
+    return time_of_first_heap(processes, hours) >= sum(r["seconds"] * r["jobs"] for r in rows) + turn * jobs
 
 
 def heap_overview(memories):
@@ -719,7 +724,7 @@ def main():
     begun_last = {"kind": None}
 
     def begin_first_heap(pool):
-        (jobs, turn), alone = first_heap(a.processes, a.jobs), a.processes <= a.jobs
+        (jobs, turn), alone = first_heap(a.processes, a.jobs, a.hours, len(components)), a.processes <= a.jobs
         if "heap" not in a.kinds or alone and begun_last["kind"] == "heap" and {*a.kinds} - {"heap"} or a.end - time.time() < turn or any(job.kind == "heap" for job in running.values()) or a.processes - sum(job.jobs for job in running.values()) < jobs or not room_for_first_heap(heaps, a.processes, a.hours, jobs, turn):
             return None
         for n, c in components.items():
