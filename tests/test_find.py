@@ -1468,6 +1468,23 @@ class FindTest(unittest.TestCase):
         for _ in range(50):
             self.assertFalse(set().union(*map(names, recipes.walk(s, r))) & s.outside)
 
+    def test_a_part_that_never_ran_has_no_step_also_behind_a_setting(self):
+        tune, add = {"c": "Tune", "a": {}, "n": 1}, {"c": "Add", "a": {"t": 1, "p": 1}, "n": 1}
+        e = Engine.__new__(Engine)
+        e.schema, e.seen, e.best, e.cheap = Schema({**RAW, "calls": RAW["calls"] + [{"name": "Tune", "trigger": ["setting"], "args": []}]}), {}, {}, 1e9
+        ran, never = {"max": 5 * 10**8, "max_at": 0}, {"max": 0, "max_step": -1, "max_at": -1, "top_step": -1}
+        for setting in ([], [tune]):
+            n = len(setting)
+            for steps in ([add], [add, add]):
+                answer = {"ok": True, "odd": 0, "spent": 10**9, "steps": [{}] * (n + len(steps)), "calls": {"Add": {**ran, "max_step": n + len(steps) - 1}, "Drop": {**never}, **({"Tune": {**ran, "max_step": 0}} if n else {})}, "whole": {"Add": {"new": {**ran, "max_step": n + len(steps) - 1}, "both": {**never}}}}
+                a = engine.after_setting(answer, setting)
+                self.assertEqual((a["whole"]["Add"]["both"], a["calls"]["Drop"]), (never, never))
+                for only_worth in (False, True):
+                    found = {name: f.at for (name, _), _, f in e.extract_finds({"steps": steps}, a, a["spent"], only_worth=only_worth)}
+                    self.assertEqual(found, dict.fromkeys(("Add", engine.PART_SEPARATOR.join(("Add", "new"))), (len(steps) - 1, 0)))
+        inside = engine.after_setting({"calls": {"Drop": {**ran, "max_step": 0}}, "steps": [{}]}, [tune])
+        self.assertEqual(e.extract_finds({"steps": []}, inside, 1), [])
+
     def test_a_find_with_a_setting_stands_beside_one_without(self):
         with tempfile.TemporaryDirectory() as d:
             (Path(d) / "schema.json").write_text(json.dumps({**RAW, "calls": RAW["calls"] + [{"name": "Tune", "trigger": ["setting"], "args": []}]}))

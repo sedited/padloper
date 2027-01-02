@@ -211,7 +211,7 @@ def after_setting(a, setting):
     if "whole" in a:
         a["whole"] = {k: l for k, l in a["whole"].items() if k not in own}
     for c in (*a["calls"].values(), *(c for l in a.get("whole", {}).values() for c in l.values())):
-        c.update({k: c[k] - n for k in ("max_step", "fair_step", "top_step") if k in c})
+        c.update({k: max(-1, c[k] - n) for k in ("max_step", "fair_step", "top_step") if k in c})
     if "steps" in a:
         a["steps"] = a["steps"][n:]
     if "cut" in a:
@@ -875,6 +875,8 @@ class Engine:
         own = [len(before) + i for i in own] if a.get("odd", 0) == sum(a["steps"][i]["odd"] for i in own) else ()
         out = []
         for (n, odd), c in [((n, odd), c) for odd in (False, True) for n, c in most_expensive(a, odd).items()]:
+            if c.get("max_step", 0) < 0:
+                continue
             at = len(before) + c.get("max_step", 0)
             kind = None if odd or c["max"] < CAUSE_COST or n in self.schema.build or by_time(n) else (n, " ".join(sorted(names(steps[at - 1]))) if at else "", int(math.log(c["max"], COST_CLASS_FACTOR)), lists_of(self.schema, last_call(ended(steps[at], c.get("max_at", 0)))))
             new = bool(only_worth and kind and c["max"] > SLIGHTLY_MORE * (self.seen[kind].cost if kind in self.seen else 0))
