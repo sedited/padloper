@@ -179,10 +179,9 @@ def in_few_rounds(values, filled):
         rate = climb(values)
     if rate >= heap.LEAST_GROWTH:
         return "grows", rate
-    top = higher(values) if values else [0]
-    if len(values) >= LEAST_ROUNDS and not filled and top[-1] == top[len(top) // 2]:
-        return "ends", 0
-    return ("open", climb(values)) if jumps and climb(values) >= heap.LEAST_GROWTH else ("unknown", 0)
+    enough = len(values) >= LEAST_ROUNDS
+    size = (over_the_later_half if enough else climb)(values) if jumps else 0
+    return ("open", size) if size >= heap.LEAST_GROWTH else ("ends" if enough and not filled else "unknown", 0)
 
 
 def label(form):
@@ -789,19 +788,22 @@ class Sweep:
             if whole is None or whole["n"] < LEAST_ROUNDS or whole["full"] or None in rest:
                 out.append({"few": True} if whole and whole["full"] else None)
                 continue
-            goes = {k: growth(whole, k, self.s) for k in MAKERS[:2]}
-            who = other(g["who"]) if not self.maker_known(g) and not goes[g["who"]] and goes[other(g["who"])] else g["who"]
-            r = {"rounds": whole["n"], "who": who, "on": judged(whole, who, self.s)["on"], "other": goes[other(who)]}
-            if r["on"] and others:
-                r["pair"] = self.compared(self.form(g), who, whole, [*zip(others, rest)], over_the_later_half)
+            r = self.in_a_whole_look(g, whole, others, rest)
             if making and (made := found[i + 1 + len(others)]):
                 r["objects"] = round(over_the_later_half(made["outside"]))
             out.append(r)
         return out
 
+    def in_a_whole_look(self, g, whole, others, rest):
+        goes = {k: growth(whole, k, self.s) for k in MAKERS[:2]}
+        who = other(g["who"]) if not self.maker_known(g) and not goes[g["who"]] and goes[other(g["who"])] else g["who"]
+        r = {"rounds": whole["n"], "who": who, "on": judged(whole, who, self.s)["on"], "other": goes[other(who)]}
+        return {**r, "pair": self.compared(self.form(g), who, whole, [*zip(others, rest)], over_the_later_half)} if r["on"] and others else r
+
     def few(self, g):
         w = self.form(g)
-        rounds = self.rounds_for(g, max(LATER_ROUNDS, g["rounds"]))
+        wanted = max(g["rounds"], LATER_ROUNDS if w.size == 1 else LATER_ROUNDS_OF_MANY)
+        rounds = self.rounds_for(g, wanted)
         if rounds < 2:
             return None
         others = self.parts(w) if len(w.names) > 1 else []
@@ -809,6 +811,8 @@ class Sweep:
         whole, *rest = found
         if None in found:
             return None
+        if whole["n"] >= wanted and not whole["full"] and min([whole["n"], *(x["n"] for x in rest)]) >= LEAST_ROUNDS:
+            return {**self.in_a_whole_look(g, whole, others, rest), "whole": True}
         n, filled = whole["n"], lambda k: whole["full"] and (whole["n"] < 2 or climb(whole[k]) >= climb(whole[other(k)]))
         said = {k: in_few_rounds(whole[k], filled(k)) for k in MAKERS[:2]}
         who = other(g["who"]) if not self.maker_known(g) and not said[g["who"]][1] and said[other(g["who"])][1] else g["who"]
@@ -850,7 +854,7 @@ class Sweep:
                 return None
             x = found[0]
             d = judged(x, "outside", self.s)
-            if x["full"] and not d["on"]:
+            if x["full"] and not d["on"] and x["n"] < LATER_ROUNDS:
                 return {"few": True}
             return {**self.row(g), **d, "rounds": x["n"], "other": growth(x, "component", self.s), "heap": round(max(d["heap_own"], d.get("heap_open", 0)), 1)}
         row = self.row(g, SEEN_ROUNDS if g["size"] == 1 else ROUNDS_OF_MANY)
@@ -1100,6 +1104,9 @@ class Sweep:
     def answer_few(self, g, r, why, late):
         if r is None or "who" not in r:
             return self.nothing(g, why, late)
+        if r.get("whole"):
+            g["few"] = False
+            return self.answer_later(g, r, why, late)
         self.made_by(g, r["who"])
         g["sent"] = r["sent"]
         g["list"] = "free" if g["sent"] <= 0 else {"component": "stays", "outside": "outside"}[g["who"]]
@@ -1388,7 +1395,7 @@ def accounts(found):
             out.append(f"{counts.get('programs', 0):,} programs: {counts.get('program: no growth', 0):,} without growth, {counts.get('rising', 0):,} {title}" + f", {counts.get('second part', 0):,} of them in two parts, what the component makes and what is made outside, each with its own state" * bool(counts.get("second part")) + missing(counts.get("programs", 0) - counts.get("program: no growth", 0) - counts.get("rising", 0)))
         else:
             out.append(f"{total:,} {title}: {counts.get('peak: below the bar', 0):,} not more than {MORE_THAN_SENT} times what is sent, {counts.get('peak: nothing sent', 0):,} where nothing is sent")
-        most = lambda state, names: f" within {max(x[2] for x in names.values()):,} rounds at most" * (state == "ends") + f", at most {max(x[2] for x in names.values()):,} bytes a round {'more' if state[0] == 'e' else 'less'}" * state.startswith(("explained", "less than both"))
+        most = lambda state, names: f" within {max((x[2] for x in names.values()), default=0):,} rounds at most" * (state == "ends") + f", at most {max((x[2] for x in names.values()), default=0):,} bytes a round {'more' if state[0] == 'e' else 'less'}" * state.startswith(("explained", "less than both"))
         out += [f"  {n:>9,} {state}{most(state, names)}" + f" (the largest, in bytes: {largest(names)})" * bool(names) for n, state, names in sorted(rows, key=lambda t: -t[0])]
         out[-1] += missing(total - plain - known)
     return out

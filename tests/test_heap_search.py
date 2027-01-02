@@ -620,10 +620,30 @@ class SweepTest(unittest.TestCase):
         said = lambda values, filled=False: heap_search.in_few_rounds(values, filled)
         self.assertEqual([said([5000 * r for r in range(n)])[0] for n in (1, 2, 3, 5, 9)], ["unknown", "open", "grows", "grows", "grows"])
         self.assertEqual([said([7] * n)[0] for n in (1, 2, 5, 7, 8, 9)], ["unknown"] * 4 + ["ends"] * 2)
-        self.assertEqual(said([0] * 6 + [9000] * 3), ("open", 9000 / 8))
-        self.assertEqual(said([0] * 8 + [9000]), ("open", 9000 / 8))
+        self.assertEqual(said([0] * 6 + [9000] * 3), ("open", 9000 / 4))
+        self.assertEqual(said([0] * 8 + [9000]), ("open", 9000 / 4))
+        self.assertEqual((said([5000 * min(r, 4) for r in range(26)] + [20064])[0], said([0, 50000] + [90000 + 200 * r for r in range(9)])), ("ends", ("grows", 200)))
         self.assertEqual((said([0, 9000, 9000, 9000, 9000, 9000, 9000, 9000, 9000])[0], said([0, 9000, 9000, 9000])[0]), ("ends", "open"))
         self.assertEqual([said([0, 0, 9, 9, 9, 9, 9, 9, 9, 9], filled)[0] for filled in (False, True)], ["ends", "unknown"])
+
+    def test_a_look_whose_rounds_all_fitted_is_judged_like_any_other(self):
+        s = heap_search.Sweep(Toy({"A": leaves(0)}), "c", log=quiet)
+        s.time_for_looks = 100
+        n = heap_search.LATER_ROUNDS
+        full = [50000 * min(r, 93) + 64 * (r > 290) for r in range(n)]
+        for values, cut, state in ((full, False, "ends"), ([700 * r for r in range(n)], False, "on"), (full[:50], True, "told in a line of its own")):
+            way = heap_search.Way(["A"], "A", 0, [], [{"c": "A", "a": {}}], [["A", "{}"]])
+            s.enter({"names": ["A"], "ways": [way], "bytes": 50000, "sent": 100, "ins": 50, "rise": 50000, "who": "component", "few": True, "sure": False})
+            g, m = next(iter(s.groups.values())), len(values)
+            x = {"n": m, "full": cut, "component": values, "outside": [0] * m, "returned": [0] * m, "loop": {"made": {"component": values, "outside": [0] * m, "returned": [0] * m}, "sent": [100] * m}}
+            with unittest.mock.patch.object(s, "measured", lambda ways, most=None: [x]):
+                s.answered(("few", g), s.few(g), False)
+            if state == "on":
+                self.assertEqual((g["state"], g["few"], g["seen"]), ("on", False, n))
+                s.ended(g, n)
+            else:
+                self.assertIn(state, s.ends["programs"])
+        self.assertEqual([d["word"] for d in s.lines["stays"]], ["grows so far"])
 
     def test_programs_so_dear_that_2_5_or_9_rounds_fit_have_both_parts_and_no_end(self):
         class Dear(Toy):
@@ -932,6 +952,23 @@ class PlanTest(unittest.TestCase):
         self.assertIn("another worker", lines[3])
         self.assertEqual(lines[4], "  new: never swept; the last job FAILED: it broke")
         self.assertTrue(any("swept Keep" in line and "700 bytes" in line for line in lines))
+
+    def test_the_overview_reads_a_file_with_something_waiting(self):
+        calls = {"Keep": leaves(700, 900), "Look": leaves(0), "High": leaves(0, high=5e6), "Ping": leaves(300)}
+        _, done = sweep(calls)
+        with unittest.mock.patch.object(heap_search.Sweep, "jobs_now", lambda self: []):
+            _, found = sweep(calls)
+        for found in (found, {**found, "ends": done["ends"], "counts": {**done["counts"], "rising": done["counts"]["rising"] + found["waiting"][0], "programs": done["counts"]["programs"] + found["waiting"][0], "peaks": done["counts"]["peaks"] + found["waiting"][1]}}):
+            self.assertTrue(all(found["waiting"]))
+            with tempfile.TemporaryDirectory() as folder:
+                heap_search.write(rounds.heap_file(folder, "c"), "k", found)
+                known, _ = heap_search.read(rounds.heap_file(folder, "c"), "k", False)
+                lines = rounds.swept_overview(folder, {"c": "k"})
+            self.assertNotIn("groups", known)
+            short = lambda lines: [line.split(" (the largest")[0] for line in lines]
+            self.assertEqual(short(heap_search.accounts(known)), short(heap_search.accounts(found)))
+            self.assertFalse([line for line in (*lines, *heap_search.accounts(known)) if "DOESN'T COME OUT" in line or "can't be told" in line])
+            self.assertIn(f"{found['waiting'][0]:,} waiting", lines[1])
 
     def test_the_search_for_heap_gets_no_more_than_its_share(self):
         rows = [{"kind": "search", "seconds": 1000, "jobs": 16}]
