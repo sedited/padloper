@@ -1682,7 +1682,7 @@ class Loops:
             self.most_money = self.money()
         spent, self.most_heap, found = self.e.spent, int(max(heap.LEAST_LOOK_HEAP, self.e.sums["heap"])), {}
         value = lambda row: -max(row["heap_rise"], row.get("heap_own", 0), row.get("heap_open", 0)) / min(self.price(row, heap.first_rounds(row)), self.most_money)
-        fits = lambda row: heap.fits(row, self.most_heap)
+        fits = lambda row: heap.fits(row, self.most_heap, self.most_money)
         light = lambda l: sorted((row for row in l if heap.unseen(row) and fits(row)), key=value)
         some = [*light(before.values()), *light(l[0] for k, l in rows.items() if k not in before or not heap.unseen(before[k]))]
         long = lambda: sorted((row for row in {**before, **{k: l[0] for k, l in rows.items()}}.values() if heap.looks_on(row) and fits(row)), key=value)
@@ -1700,13 +1700,14 @@ class Loops:
             look(self.kept_by_the_component, some)
             again = long()
             look(self.kept_for_long, again)
-            look(lambda row: {"heap_lacks_time": 1} if heap.looks_on(row) and fits(row) else None, [row for row in again if heap.rounds_seen(row) < heap.LONG_ROUNDS])
+            look(lambda row: {"heap_lacks_time": 1} if heap.looks_on(row) and not heap.short(found.get(text(row), {})) else None, [row for row in again if heap.rounds_seen(row) < heap.LONG_ROUNDS])
             quiet = flat()
             look(self.kept_for_long, quiet)
         self.looked_at = [before[k] for k in found if k in before and k not in rows]
-        self.e.log(f"{len(some)} confirmed loops whose heap rose: {sum('heap_rounds' in row for row in some)} ran again to see who made what stays, {sum(heap.unseen(row) and fits(row) for row in some)} had no turn or not all of it and come first next time; {sum(heap.rounds_seen(row) >= heap.LONG_ROUNDS for row in again)} of {len(again)} that grow or aren't decided ran for {heap.LONG_ROUNDS:,} rounds or more, and so did {sum('heap_rounds' in row for row in quiet)} of {len(quiet)} whose heap did not rise; spent {self.e.spent - spent:.3g} in {time.time() - begun:.1f} s")
-        if short := sum(not fits(row) for row in [*some, *again, *quiet]):
-            self.e.log(f"{short} of these loops need more heap for what stands in front of them, or for one round, than the {self.most_heap:,} bytes of this job")
+        self.e.log(f"{len(some)} confirmed loops whose heap rose: {sum('heap_rounds' in row for row in some)} ran again to see who made what stays, {sum(heap.unseen(row) and not heap.short(found.get(text(row), {})) for row in some)} had no turn or not all of it and come first next time; {sum(heap.rounds_seen(row) >= heap.LONG_ROUNDS for row in again)} of {len(again)} that grow or aren't decided ran for {heap.LONG_ROUNDS:,} rounds or more, and so did {sum('heap_rounds' in row for row in quiet)} of {len(quiet)} whose heap did not rise; spent {self.e.spent - spent:.3g} in {time.time() - begun:.1f} s")
+        for k, lack in (("heap_short_of", f"heap for what stands in front of them, or for one round, than the {self.most_heap:,} bytes of this job"), ("heap_short_of_ins", "instructions for what stands in front of them, or for one round, than a look had here")):
+            if n := sum(k in heap.short(x) for x in found.values()):
+                self.e.log(f"{n} of these loops need more {lack}")
         self.write()
         if self.out:
             in_one_piece(Path(f"{self.out}.heap"), json.dumps({"seconds": round(time.time() - begun, 1), "found": found}))
@@ -1718,13 +1719,16 @@ class Loops:
     def look(self, row, rounds, size=1):
         at = row["program"]["loop"]["from"]
         before, tail = row["program"]["steps"][:at], row["program"]["steps"][at:]
-        if self.price(row, rounds, size) > self.money():
+        money = self.money()
+        if self.price(row, rounds, size) > money or not heap.fits(row, self.most_heap, money):
             return None
         tail = tail if size == 1 else [{"n": size, "s": rounds_in_one(tail, size)}] if size > 1 else shrunk(tail, size)
-        a, cut = self.cut_off(lambda: self.e.ask({**fair(before, tail, rounds, life=row.get("pass_s")), "only": heap.LOOK_FIELDS, "max_heap": self.most_heap}, self.money(), exe="worker_full"))
+        a, cut = self.cut_off(lambda: self.e.ask({**fair(before, tail, rounds, life=row.get("pass_s")), "only": heap.LOOK_FIELDS, "max_heap": self.most_heap}, money, exe="worker_full"))
         seen = max(0, len(a["loop"]["ins"]) - bool(a.get("stopped"))) if a else 0
         if a and a.get("heap_limit") and not seen:
             return {"heap_rounds": 0, "heap_short_of": self.most_heap}
+        if a and a.get("stopped") and not seen and (a["spent"] >= money or a.get("full")):
+            return {"heap_rounds": 0, "heap_short_of_ins": money} if a["spent"] >= money else None
         return heap.listened(self.e, lambda: heap.look(a["loop"], seen, self.s, heap.real_size(a["loop"], row.get(self.s.sent), size)), {"heap_rounds": 0}) if a else None if cut else {"heap_rounds": 0}
 
     def other_size(self, row, sizes):
@@ -1745,8 +1749,8 @@ class Loops:
                 if rounds < max(FIRST_ROUNDS, heap.WORTH_ANOTHER_LOOK * before):
                     return None
             found = self.look(row, rounds)
-            if found and found.get("heap_short_of"):
-                return {"heap_short_of": found["heap_short_of"]}
+            if found and heap.short(found):
+                return heap.short(found)
             if not found or rounds < wanted and found["heap_rounds"] <= max(2, before):
                 return None
             if rounds < wanted:
@@ -1764,8 +1768,8 @@ class Loops:
         if rounds < heap.LONG_ROUNDS and (heap.still(row) or rounds < max(FIRST_ROUNDS, heap.WORTH_ANOTHER_LOOK * heap.rounds_seen(row))):
             return None
         found = self.look(row, rounds)
-        if not found or found.get("heap_short_of"):
-            return found and {"heap_short_of": found["heap_short_of"]}
+        if not found or heap.short(found):
+            return found and heap.short(found)
         out = {"heap_long": found["heap_rounds"], "heap_lacks_time": int(rounds < heap.LONG_ROUNDS), **({} if "heap_rounds" in row else {"heap_rounds": found["heap_rounds"], "heap_done": 1}), **heap.after(row, found)}
         both = {**row, **out}
         return {**out, **(self.other_size(both, [(4, max(heap.ROUNDS, math.ceil(rounds / 4)))]) if heap.goes_on(both) and not both.get("heap_other") else {})}

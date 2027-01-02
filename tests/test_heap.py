@@ -332,6 +332,36 @@ class HeapTest(unittest.TestCase):
                 self.assertIn(job(x, 6e8)[0][0], (300, 30000))
             self.assertEqual((x["heap_short_of"], heap.verdict(x)), (0, "grows"))
 
+    def test_a_loop_whose_front_costs_more_than_a_look_may_waits_for_one_that_may_cost_more(self):
+        class Front(Worker):
+            needs, why = 1e9, {}
+
+            def ask(self, p, cap, limit=1, exe="worker"):
+                if cap >= self.needs:
+                    return super().ask(p, cap, limit, exe)
+                self.asked.append(cap)
+                return {"ok": True, "stopped": True, "spent": 50 if self.why else cap + 100, **self.why, "loop": {"ins": [], "held": [], "meters": [], "made": {"component": [], "returned": [], "outside": []}}}
+
+        def job(x, seconds, **why):
+            e = Front(".", lambda size: (by(600 * size / 8), flat, flat))
+            e.why = why
+            looked(e, [], [x], seconds=seconds)
+            return e.asked, e.sums["unread"], e.lines
+        for risen in (600, 0):
+            x = row(1, heap_rise=risen)
+            (cap,), unread, lines = job(x, 10)
+            self.assertEqual((unread, x["heap_short_of_ins"], "heap_done" in x, "heap_rounds" in x, "heap_lacks_time" in x), (0, cap, False, False, False))
+            self.assertIn("1 of these loops need more instructions for what stands in front of them, or for one round, than a look had here", lines)
+            self.assertIn("1 confirmed loops whose heap rose: 0 ran again to see who made what stays, 0 had no turn" if risen else "0 confirmed loops whose heap rose", lines[0])
+            self.assertIn(f"  1 loop not looked at, or not for longer: what stands in front of them, or one round, needs more instructions than a look had, at most {cap:,}", heap.loops_told([x], "bytes"))
+            self.assertNotIn("not looked at yet", str(heap.loops_told([x], "bytes")))
+            self.assertEqual([job(x, seconds)[0] for seconds in (5, 10, 10.9)], [[], [], []])
+            self.assertGreater(job(x, 12)[0][0], 1.1 * cap)
+            self.assertIn(job(x, 99)[0][0][1], (300, 30000))
+            self.assertEqual((x["heap_short_of_ins"], heap.verdict(x)), (0, "grows"))
+        x = row(1, heap_rise=600)
+        self.assertEqual((len(job(x, 10, full=True)[0]), heap.unseen(x), heap.short(x)), (1, True, {}))
+
     def test_what_still_rises_beside_something_that_was_filled_is_named(self):
         ramp = lambda size: (lambda r: 20000 * min(size / 8 * r, 150) + 528 * size / 8 * r, flat, flat)
         e, x, told = self.looks(ramp)
