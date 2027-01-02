@@ -1385,12 +1385,14 @@ class LoopsTest(unittest.TestCase):
             l.search([], saved=([], [program]), waiting=[row], ahead=[program], only=True)
         self.assertEqual([d["per_byte"] for d in l.open], [7])
 
-    def turn_of_one(self, proved, lacks=False, cost=300):
+    def turn_of_one(self, proved, lacks=False, cost=300, at_the_end=(98, 98)):
         program = loops.looped([], [{"c": "Give", "a": {"t": {"r": 1, "k": [1]}, "p": 1}, "n": 1}], 30)
         known = [{"what": "open", "list": "per_byte", "call": "Give", "cost": cost, "per_byte": cost, "program": program}]
         x = loops.Loop([], program["steps"], ("person", "Give", 0, (0,)), (cost, cost), {"setup": 0, "paid": [0] * 5, "loop": {"ins": [1]}})
         l = loops.Loops(Toy(), 4e9, 600, None, timed=False)
         l.e.log = lambda line: None
+
+        x.at_the_end = at_the_end
 
         def run(*a, **k):
             l.e.not_run = getattr(l.e, "not_run", 0) + lacks
@@ -1405,12 +1407,53 @@ class LoopsTest(unittest.TestCase):
         self.assertEqual((is_open, [x.rows[0]["per_byte"] for x in done.values()]), ([], [98, 98]))
         with mock.patch.object(loops.Loops, "place", lambda *a: []):
             self.assertEqual(self.turn_of_one(lambda l: rows), ([], {}))
+        is_open, done = self.turn_of_one(lambda l: rows, at_the_end=None)
+        self.assertEqual((is_open, [x.rows[0]["per_byte"] for x in done.values()]), ([(300, 600, 0)], [98, 98]))
+        self.assertEqual(self.turn_of_one(lambda l: rows, at_the_end=(290, 290))[0], [(300, 600, 1)])
+
+    def test_large_first_rounds_hide_no_estimate_as_long_as_only_the_short_proof_had_time(self):
+        class Large(Formula):
+            turns_cheap, drains = math.inf, False
+
+            def answer(self, steps, loop, seed, start=0):
+                a, l = super().answer(steps, loop, seed, start), loop.get("rounds", 0)
+                large = lambda i: loop.get("from") and i < 2
+                a["loop"]["sent"] = [10 ** 7 if large(start + i) else 10 for i in range(l)]
+                a["loop"]["ins"] = [10 ** 8 if large(start + i) else 5000 + (start + i) * 7919 % 9973 % 97 if start + i < self.turns_cheap else 20 for i in range(l)]
+                a["loop"].update(shape=[*range(start, start + l)], meters=[[9000 - start - i if self.drains else 1] for i in range(l)])
+                return a
+        for cheap, drains, money, want in ((math.inf, False, 0, None), (math.inf, False, 1e12, False), (1000, False, 0, None), (1000, False, 1e12, True), (math.inf, True, 1e12, True)):
+            with self.subTest(cheap=cheap, drains=drains, money=money):
+                search, x = fresh(engine := Large(lambda used, turn: 5000))
+                engine.turns_cheap, engine.drains = cheap, drains
+                with mock.patch.object(search, "money", lambda: money):
+                    search.tell("add", x, None)
+                    search.tested(x)
+                    self.assertLess(x.rows[0]["per_byte"], 15)
+                    self.assertEqual((len(x.rows[0]["paces"]) and max(p["rounds"] for p in x.rows[0]["paces"]) >= 3840, x.at_the_end is not None), (bool(money), bool(money)))
+                    self.assertEqual((search.answers(x)[0], search.lacked_time), (want, want is None))
+                self.assertEqual([r["per_byte"] for r in search.unconfirmed() if r["list"] == "per_byte"], [500] * (want is not True))
+
+    def test_a_loop_with_rounds_in_a_round_runs_on_before_it_is_closed(self):
+        row = lambda value: {"per_byte": value, "per_second": value}
+        for until, stopped, want in ((60, False, True), (math.inf, False, False), (60, True, None)):
+            search, x = fresh(Formula(lambda used, turn: 5000 if turn < until else 50))
+            x = loops.Loop(x.before, [{"n": 32, "s": x.tail, "pass": True}], x.key, (500, 1), {"setup": 0, "paid": [0] * 5, "loop": {"ins": [1]}})
+            x.rows, x.at_the_end, asked = [row(98), row(98)], (500, 500), []
+
+            def ask(p, cap, ask=search.e.ask):
+                asked.append(p["loop"]["rounds"])
+                l = {"ins": [5000 if i < until else 50 for i in range(120)], "sent": [10] * 120, "waited": [0] * 120, "refused": [0] * 120, "paid": {}}
+                return {"ok": True, "odd": 0, "loop": l, **({"stopped": True} if stopped else {})}
+            search.e.ask = ask
+            self.assertEqual((search.answers(x), {*asked}), ([want, True], {120}))
 
     def test_a_loop_behind_one_that_was_measured_far_cheaper_is_handed_on(self):
         with tempfile.TemporaryDirectory() as d:
             search = loops.Loops(Toy(), 4e9, 600, Path(d) / "out.json", timed=False)
             dear, next_one = (loops.Loop([], [{"c": "Give", "a": {"t": {"r": 1, "k": [1]}, "p": p}, "n": 1}], ("person", "Give", 0, (0,)), (cost, 1), {"setup": 0, "paid": [0] * 5, "loop": {"ins": [1]}}) for p, cost in ((1, 3754), (2, 2000)))
             for x in (dear, next_one):
+                x.at_the_end = 98, 98
                 search.tell("add", x, None)
             self.assertEqual([r["per_byte"] for r in search.unconfirmed()], [3754])
             rows = [{"per_byte": 98, "per_second": 98, "visits": 0, "list": name, "call": "Give", "who": "person", "share": {}, "lasts": None, "program": {}} for name in ("per_byte", "per_second")]

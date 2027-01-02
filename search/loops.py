@@ -314,7 +314,7 @@ def alike(a, b):
 
 
 class Loop:
-    plain, checked = (0, 0), False
+    plain, checked, at_the_end = (0, 0), False, None
 
     def __init__(self, before, tail, key, values, answer):
         self.key, self.values, self.rows, self.lives, self.id, self.later = key, values, None, set(), os.urandom(8), False
@@ -1180,25 +1180,26 @@ class Loops:
             a = self.e.ask({**fair(x.before, x.tail, n, "end", pace), "only": CONFIRMED_FIELDS}, self.money() // (2 if found else 1))
             l = a and ran(a, is_refused(x.key[0]))
             if a and a.get("odd"):
-                return None
+                return None, (0, 0)
             seen = len(l["ins"]) if a else 0
             if seen < x.many(LOOP_ROUNDS) or found and seen <= found[0][0]["rounds"]:
-                return found
+                return found, (0, 0) if a and not a.get("stopped") else None
             if min(l["sent"]) <= 0:
-                return None
+                return None, (0, 0)
             found, clear = self.measured(x, l, x.paid)
             now = loop_rates(*(sum(l[k][seen // 2:]) for k in LOOP_TOTALS), (seen - seen // 2) * loop_span(self.s, x.tail), self.s.speed)
             most = [max(v, rows[0][name]) for v, name, rows in zip(now, self.rates, found)]
             if most[0] < LEAST_RATE or all(v < low for v, low in zip(most, least)):
-                return None
+                return None, (0, 0)
             more = {"pass_s": pace, "pass_ins": max(l["pass"][seen // 2:]), **self.inner(x, a, seen), **heap.listened(self.e, lambda: heap.confirmed(a, l, seen, self.s, len(x.before)), {})}
             found = [[{**row, **more} for row in rows] for rows in found]
             ends, enough = all(v < STEADY_SHARE * max(row[name] for row in rows) for v, name, rows in zip(now, self.rates, found)), x.many(8 * LOOP_ROUNDS)
             if clear or a.get("stopped") or ends and n >= enough:
-                return found
+                used_up = any(low < 0 for low, _ in loop_drifts(l["meters"][seen // 5:]))
+                return found, None if a.get("stopped") and not clear else [rows[0][name] for name, rows in zip(self.rates, found)] if used_up else now
             n = enough if (ends or loop_period(l)) and n < enough else x.long
             if x.setup + 2 * seen * x.each > self.money() // 2:
-                return found
+                return found, None
 
     def checked(self, x, pace):
         def run(tail, seed):
@@ -1208,9 +1209,10 @@ class Loops:
         return self.e.aside(lambda t: run(*t), zip((x.tail, later(self.s, x.tail)), CONFIRM_SEEDS))
 
     def proved(self, x, least=(LEAST_RATE, 0)):
-        first, second = self.e.aside(lambda pace: self.paced(x, pace, least), PROOF_PASS_S[:2])
+        (first, *ends), (second, late) = self.e.aside(lambda pace: self.paced(x, pace, least), PROOF_PASS_S[:2])
         rows, bar = [], [max(low, second[i][0][name] / SAME_RATE_SHARE) if second and not second[i][0]["lasts"] else low for i, (low, name) in enumerate(zip(least, self.rates))]
-        third = self.paced(x, PROOF_PASS_S[2], bar) if not first or first[0][0]["lasts"] else None
+        third, last = self.paced(x, PROOF_PASS_S[2], bar) if not first or first[0][0]["lasts"] else (None, (0, 0))
+        x.at_the_end = [*map(max, zip(*ends, late, last))] if None not in (*ends, late, last) else None
         paces = [found for found in (first, second, third) if found]
         for i, name in enumerate(self.rates):
             some = [row for found in paces for row in found[i] if row[self.rates[0]] >= LEAST_RATE and row[name] >= least[i]]
@@ -1299,7 +1301,11 @@ class Loops:
         if x.rows is None and x.value >= self.best(x.key)[x.key[2]]:
             x.rows, cut = self.cut_off(self.proved, x, self.best(x.key))
             if x.rows:
-                self.tell("answered", (x.key[1], x.name))
+                answers = self.answers(x)
+                for rate, answer in enumerate(answers):
+                    if answer:
+                        self.tell("answered", (x.key[1], rate, x.name))
+                self.lacked_time |= None in answers and not cut
             elif not cut and self.money() >= x.setup + x.many(2 * LOOP_ROUNDS) * x.each:
                 self.tell("fail", x.id)
             elif not cut:
@@ -1308,6 +1314,21 @@ class Loops:
         good = [*good, *self.place(x)]
         self.write(WRITE_PAUSE_S)
         return good, lives
+
+    def answers(self, x):
+        least, ends, n = [v / CLEARLY_MORE for v in x.values], x.at_the_end, x.many(LONG_LOOP_ROUNDS)
+        out = [True if row[name] >= low else None if ends is None else ends[i] < low for i, (row, name, low) in enumerate(zip(x.rows, self.rates, least))]
+        if False not in out or n <= x.long:
+            return out
+        most = [0, 0]
+        for pace in PASS_S:
+            a = self.e.ask(fair(x.before, x.tail, n, life=pace), self.money())
+            if not a or a.get("stopped") and not a.get("odd"):
+                return [known or None for known in out]
+            l, half = ran(a, is_refused(x.key[0])), n // 2
+            if not a.get("odd") and len(l["ins"]) >= n:
+                most = [*map(max, most, loop_rates(*(sum(l[k][half:]) for k in LOOP_TOTALS), (n - half) * loop_span(self.s, x.tail), self.s.speed))]
+        return [known or v < low for known, v, low in zip(out, most, least)]
 
     def restarted(self, x, lives):
         good = []
@@ -1429,7 +1450,7 @@ class Loops:
         return {key for key, value in found.items() if not reached(key) or value > CLEARLY_MORE * best[key[:3]]}
 
     def waiting_ones(self):
-        return {k: x for k, l in self.ranked().items() for x in [next((x for x in l if x.id not in self.failed and (x.key[1], x.name) not in self.answered), None)] if x}
+        return {k: x for k, l in self.ranked().items() for x in [next((x for x in l if x.id not in self.failed and (*x.key[1:3], x.name) not in self.answered), None)] if x}
 
     def standing(self):
         found = {k: x.value for k, x in self.waiting_ones().items()}

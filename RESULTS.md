@@ -81,7 +81,9 @@ saved loop (`from a saved loop or program`) and one from this run are both good.
   a larger one still is handed on as open. If another call costs most in it, it counts for that call.
 - An open loop of a memory that could not be judged, because time, money or memory ran out, is handed on as open. `tried_s` is the longest turn of its own that it was given and that didn't confirm it;
   it gets another one only when that would be clearly longer. `ended_s` is 0 if that turn ran out, otherwise the seconds after which it ended by itself, for instance because the memory was full. A new build of the worker forgets both.
-  A loop that was measured to the end is closed, also if it came out cheaper than the first estimate said.
+  A loop that came out cheaper than the first estimate said is closed only if its proof ran to full length (3,840 rounds, rounds in a round count as such) or to where the cost settles or falls, or if the loop ended by itself before. If there was only time for the short
+  proof, the lower value stands among the results and the estimate stays open beside it: large first rounds can hide what the later ones cost.
+  It also stays open if the later half of a full proof still costs what the estimate said, unless the loop uses up a level that was filled in front of it.
 - `most heap at once in one call`, if the worker tells it: the largest peak while the loops were confirmed. It may come from the last of all these rounds or from what was sent before them, so both stand beside it:
   `within 240 rounds of 100 bytes and 2,000 before them, 26,000 in all`. Compare by that sum, not by a round; the lines are sorted by the size of the peak alone.
 - **An empty list of heap does not say that there is nothing.** Nobody searches for heap yet: peaks and growth are only told of programs and loops that were kept for their instructions. A call that keeps 64 KiB for a message of 100 bytes and a few hundred instructions stays below 10 instructions for each byte, so its loop is dropped before anyone looks at its heap, and its peak is not seen either.
