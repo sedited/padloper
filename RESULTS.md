@@ -93,11 +93,13 @@ saved loop (`from a saved loop or program`) and one from this run are both good.
   loops whose heap did not rise at all run for 30,000 or 3,000 rounds: a list that doubles its room may not have done so in the confirming run. Those without a turn are counted at the end of the list.
   No such run may take more heap than the largest run of the search before it (or 100 MB), so one that leaves very much ends after fewer rounds.
   The bytes of the component are split in two: jumps, rounds that leave more than eight times as much as the middle one of those that leave anything, and what rises steadily beside them. Where less than eight rounds of the last half leave something, all of it counts as jumps.
+  If the heap falls after a high start and nothing goes on by that count, it is counted again from the lowest point after the start, as long as that lies in the first half.
   Each part is judged by itself, and growth by one of them is enough. Steady: the last half of the run, or its last quarter if that leaves less. Jumps: the bytes from one to the next, and the round by which the next is due, which follows from the ones before.
   - `grows by N bytes a round`: one of the parts goes on at two sizes, over at least 300 rounds, its last rise isn't overdue, what stays at least in the last third is more than in the first, and no level of the schema with a greatest value rises any more.
     What goes on in jumps alone is called that only after the long run, until then it is `grows so far`.
     `seen for 300, 1,200 and 3,000 rounds` says how far that was looked at; four rounds in one count as four. `(N steadily, the rest in jumps)` stands there if both parts go on. `grows so far` means fewer rounds or one size. `not longer for lack of time`: the long run didn't fit, it had as many rounds as did, or none if
-    that was less than twice what had been seen; a later job with more time goes on from there. At a quarter of the size the bytes a round count by what was really sent. A loop that is too
+    that was less than twice what had been seen; a later job with more time goes on from there. At a quarter of the size the bytes a round count by what was really sent. `by the round, not by the call`: four rounds in one left as much as one did, so it doesn't
+    depend on how much a round does. A loop that is too
     expensive for all the rounds in that time runs as many as fit, and again in a later job only if that has time for at least twice as many.
   - `in jumps, the last one of N bytes in round M, the next due by round K`: something that gets its room in large pieces, like a list that doubles. The longest look goes on until just after the round of such a jump, if the time allows it: if it
     comes the loop grows, as far as was looked. `most of it in one jump` names the last large jump of a loop that grows steadily.
@@ -112,7 +114,7 @@ saved loop (`from a saved loop or program`) and one from this run are both good.
     Levels without a greatest value aren't looked at.
   - `rises with NAME by N bytes a round`: as `grows`, but a level with a greatest value still rises that no look can see full: the line says how far it is and after how many rounds it would be full. It may be a pool that fills up, and it
     may be a leak beside something that only counts; that isn't told apart, so it is not called growing. It stands among the loops that grow, sorted by its bytes a round like them.
-  - `stops at N rounds`: it grew at first and was full after about N rounds. That is said only if nothing rose for twice as long as the next rise would have taken, and in looks below 3,000 rounds for as long as it had risen, and not if an earlier pause was nearly as long; otherwise it is
+  - `stops at N rounds ..., seen for M rounds`: it grew at first and was full after about N rounds. That is said only if nothing rose for twice as long as the next rise would have taken, and in looks below 3,000 rounds for as long as it had risen, and not if an earlier pause was nearly as long; otherwise it is
     `undecided`. `leaves less than 100 bytes a round in a longer look`: what is left of it is too little to be listed.
   - `not looked at yet`: no turn, so nothing is known; the next run with the same memory or file looks at them first in this phase.
 

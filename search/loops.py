@@ -1710,10 +1710,10 @@ class Loops:
     def other_size(self, row, sizes):
         for size, rounds in sizes:
             if found := self.look(row, rounds, size):
-                if size < 1 and not heap.goes_on(found):
+                now = heap.after(row, found, size)
+                if found["heap_rounds"] < rounds or size < 1 and "heap_other" not in now:
                     return {"heap_done": 1}
-                seen = {"heap_second": size * rounds} if size > 1 else {"heap_quarter": 1}
-                return {"heap_done": 1, **({**seen, **heap.after(row, found, size)} if found["heap_rounds"] >= rounds else {})}
+                return {"heap_done": 1, **({"heap_second": (1 if now.get("heap_by_round") else size) * rounds} if size > 1 else {"heap_quarter": 1}), **now}
         return {}
 
     def kept_by_the_component(self, row):

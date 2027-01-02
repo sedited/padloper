@@ -97,6 +97,7 @@ class HeapTest(unittest.TestCase):
             e, x, told = self.looks(full(at))
             self.assertEqual(heap.verdict(x), "ended")
             self.assertIn(text + ", before that 600 bytes a round", told[0])
+            self.assertIn(", for 20 bytes, seen for 300", told[0])
         e, x, told = self.looks(lambda size: (lambda r: 600 * min(size / 8 * r, 1000) + 90 * size / 8 * r, flat, flat))
         self.assertIn("leaves less than 100 bytes a round in a longer look, before that 690 bytes a round", told[0])
         e, x, told = self.looks(lambda size: (flat, by(70), by(900)))
@@ -223,6 +224,38 @@ class HeapTest(unittest.TestCase):
             left = [*itertools.accumulate(chance.randrange(2000) for _ in range(3000))]
             self.assertEqual(heap.course(left)["steady"]["slower"], 0)
 
+    def test_a_leak_by_the_round_is_no_smaller_at_another_size(self):
+        e, x, told = self.looks(lambda size: (by(203), flat, flat))
+        self.assertEqual((heap.surely(x), x["heap_own"], x["heap_by_round"]), (True, 203, 1))
+        self.assertIn("grows by 203 bytes a round that the component made, by the round, not by the call, for 20 bytes, seen for 300 and 3,000 rounds", told[0])
+        at_a_quarter = lambda f: heap.after({"heap_own": 200.0}, heap.look({"made": {"component": [f(r) for r in range(300)]}}, 300, engine.Schema(RAW), 1 / 4), 1 / 4)
+        self.assertEqual((at_a_quarter(by(203)), at_a_quarter(by(110))["heap_other"], at_a_quarter(by(5))), ({"heap_other": 1, "heap_by_round": 1}, 1, {**at_a_quarter(by(5))}))
+        e, x, told = self.looks(lambda size: (by(25 * size), flat, flat))
+        self.assertEqual((heap.surely(x), x["heap_own"], "heap_by_round" in x), (True, 200, False))
+
+    def test_what_grows_at_one_size_only_gets_the_long_run_too(self):
+        e, x, told = self.looks(lambda size: (by(600), flat, flat) if size == 8 else None)
+        self.assertEqual((heap.verdict(x), heap.surely(x), x["heap_long"]), ("grows", False, 3000))
+        self.assertIn("grows so far by 600 bytes a round that the component made, for 20 bytes, seen for 300 and 3,000 rounds;", told[0])
+
+    def test_a_high_start_covers_no_leak(self):
+        start = lambda leak: lambda size: (lambda r: 51980000 - 430000 * (size // 8 * r > 3) - 2000000 * (size // 8 * r < 3) + leak * size // 8 * r, flat, flat)
+        e, x, told = self.looks(start(640))
+        self.assertEqual((heap.surely(x), round(x["heap_own"])), (True, 640))
+        for leak in (0, -300):
+            self.assertIn(heap.verdict(self.looks(start(leak))[1]), ("ended", "overdue"))
+        held = [start(640)(8)[0](r) for r in range(240)]
+        self.assertEqual(heap.confirmed({}, {"held": held}, 240, engine.Schema(RAW), 0)["heap_rise_end"], 640)
+        self.assertGreater(heap.confirmed({}, {"held": [5 * 10**7, *(4 * 10**7 + 640 * r for r in range(239))]}, 240, engine.Schema(RAW), 0)["heap_rise"], 600)
+
+    def test_a_list_whose_next_jump_is_due_after_the_confirming_run_says_when(self):
+        doubles = lambda r: 1024 * 2 ** math.ceil(math.log2(r + 1))
+        looks = loops.looks(240)
+        seen = heap.confirmed({}, {"held": [doubles(r) for r in looks], "looks": looks}, 240, engine.Schema(RAW), 0)
+        self.assertGreater(seen["heap_rise_due"], 240)
+        x = row(1, heap_own=1024.0, heap_steady=1024.0, heap_rounds=40, **{**seen, "heap_rise_end": 0})
+        self.assertIn(f"rounds that confirmed the loop the heap rose in jumps, the next due by round {seen['heap_rise_due']}", heap.loops_told([x], "bytes")[1])
+
     def test_curves_with_known_truth_are_named_rightly(self):
         def said(f, confirm, chance):
             held = [f(r + 1) for r in range(confirm)]
@@ -326,7 +359,7 @@ class HeapTest(unittest.TestCase):
         full = lambda size: lambda r: 600 * min(1000, size / 8 * r)
         e, x, told = self.looks(lambda size: (full(size), flat, by(3)), things=things)
         self.assertEqual(([n for _, n, _ in e.asked], heap.verdict(x), x["heap_filling"]), ([300, 3000], "ended", ""))
-        self.assertEqual(told, ["  Add                          stops at 1,001 rounds, before that 600 bytes a round that the component made, for 20 bytes"])
+        self.assertEqual(told, ["  Add                          stops at 1,001 rounds, before that 600 bytes a round that the component made, for 20 bytes, seen for 300 and 3,000 rounds"])
         leak = lambda size: (lambda r: full(size)(r) + 150 * size / 8 * r, flat, flat)
         e, x, told = self.looks(leak, things=things)
         self.assertEqual((e.asked, x["heap_own"], heap.surely(x)), ([("worker_full", 300, 8), ("worker_full", 3000, 8), ("worker_full", 750, 32)], 150, True))
@@ -426,7 +459,7 @@ class HeapTest(unittest.TestCase):
         found = lambda a, l, rounds, since: heap.confirmed(a, l, rounds, e.schema, since)
         self.assertEqual(found({"calls": {"Add": {"max": 9}}}, {"ins": [1]}, 1, 0), {})
         a = {"calls": {"Add": {"top_peak": 50, "top_step": 0}, "Make": {"top_peak": 900, "top_step": 3}}}
-        self.assertEqual(found(a, {"ins": [1] * 30, "held": [10 * r for r in range(30)]}, 30, 0), {"heap_rise": 10, "heap_rise_rounds": 30, "heap_rise_last": 30, "heap_rise_end": 0, "heap_peak": 50, "heap_peak_of": "Add", "heap_peak_rounds": 30})
+        self.assertEqual(found(a, {"ins": [1] * 30, "held": [10 * r for r in range(30)]}, 30, 0), {"heap_rise": 10, "heap_rise_rounds": 30, "heap_rise_last": 30, "heap_rise_end": 0, "heap_rise_due": 0, "heap_peak": 50, "heap_peak_of": "Add", "heap_peak_rounds": 30})
         self.assertNotIn("heap_peak", found(a, {"ins": [1]}, 1, 2))
 
     def test_a_loop_whose_heap_did_not_rise_runs_longer_if_there_is_time(self):
