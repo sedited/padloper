@@ -449,8 +449,8 @@ def better_open(lines):
 def longer_turns(memories):
     out = []
     for name, lines in memories:
-        tried = collections.Counter({json.dumps(d["program"]["steps"]): d["tried_s"] for d in better_open(lines) if d.get("tried_s")}.values())
-        out += [f"{name}: {n:,} {'loop waits' if n == 1 else 'loops wait'} for a turn longer than {seconds:,} s" for seconds, n in sorted(tried.items(), reverse=True)]
+        tried = collections.Counter({json.dumps(d["program"]["steps"]): (not d["ended_s"], d["tried_s"], d["ended_s"]) for d in better_open(lines) if d.get("tried_s") and "ended_s" in d}.values())
+        out += [f"{name}: {n:,} " + (f"{'loop waits' if n == 1 else 'loops wait'} for a turn longer than {seconds:,} s" if ran_out else f"{'loop stays' if n == 1 else 'loops stay'} open, not for lack of time: a turn of {seconds:,} s ended by itself after {ended:,} s") for (ran_out, seconds, ended), n in sorted(tried.items(), reverse=True)]
     return out
 
 

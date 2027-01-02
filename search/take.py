@@ -353,6 +353,7 @@ class Memory:
             for d in lines:
                 d.pop("crossed", None)
                 d.pop("tried_s", None)
+                d.pop("ended_s", None)
                 if old and (d["what"] == "find" or steady(d)):
                     d["old"] = True
             lines[:] = [{"what": "worker", "key": key}, *(without_heap(d) for d in lines if d["what"] not in ("worker", "form", "woken"))]

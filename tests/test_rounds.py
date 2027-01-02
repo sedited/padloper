@@ -438,9 +438,9 @@ class SettingTest(unittest.TestCase):
 
     def test_loops_that_no_turn_was_long_enough_for_are_told_with_their_component(self):
         def loop(what, call, cost, times, tried=None, rate="per_byte"):
-            return {"what": what, "list": rate, "who": "person", "call": call, "cost": cost, rate: cost, **({"tried_s": tried} if tried else {}), "program": {"steps": [{"c": call, "a": {}, "n": times}], "loop": {"from": 0, "to": 0, "rounds": 30}}}
-        lines = [loop("loop", "Add", 100, 1), loop("open", "Add", 105, 2, 600), loop("open", "Add", 300, 3, 600), loop("open", "Add", 3e9, 3, 600, "per_second"), loop("open", "Add", 200, 4, 600), loop("open", "Take", 50, 5, 75), loop("open", "Take", 60, 6)]
-        told = ["c: 2 loops wait for a turn longer than 600 s", "c: 1 loop waits for a turn longer than 75 s"]
+            return {"what": what, "list": rate, "who": "person", "call": call, "cost": cost, rate: cost, **({"tried_s": tried, "ended_s": 0} if tried else {}), "program": {"steps": [{"c": call, "a": {}, "n": times}], "loop": {"from": 0, "to": 0, "rounds": 30}}}
+        lines = [loop("loop", "Add", 100, 1), loop("open", "Add", 105, 2, 600), loop("open", "Add", 300, 3, 600), loop("open", "Add", 3e9, 3, 600, "per_second"), loop("open", "Add", 200, 4, 600), loop("open", "Take", 50, 5, 75), loop("open", "Take", 60, 6), {**loop("open", "Take", 70, 7, 600), "ended_s": 94}, loop("loop", "Look", 98, 8), {**loop("open", "Look", 3754, 8), "tried_s": 600}]
+        told = ["c: 2 loops wait for a turn longer than 600 s", "c: 1 loop waits for a turn longer than 75 s", "c: 1 loop stays open, not for lack of time: a turn of 600 s ended by itself after 94 s"]
         self.assertEqual(rounds.longer_turns([("c", lines), ("other", lines[:2]), ("empty", [])]), told)
         with tempfile.TemporaryDirectory() as d:
             (Path(d) / "c.jsonl").write_text("".join(json.dumps({**x, "n": n}) + "\n" for n, x in enumerate(lines)))
@@ -448,7 +448,7 @@ class SettingTest(unittest.TestCase):
                 out = io.StringIO()
                 with mock.patch.object(sys, "argv", ["rounds", "--log", str(Path(d) / "log.jsonl"), "--show", *more]), contextlib.redirect_stdout(out):
                     rounds.main()
-                self.assertEqual([line for line in out.getvalue().splitlines() if "longer than" in line], want)
+                self.assertEqual([line for line in out.getvalue().splitlines() if "longer than" in line or "stays open" in line], want)
 
     def test_a_job_only_confirms_if_something_waits(self):
         self.assertEqual([rounds.how_long(due, 300, waits) for due, waits in ((9, True), (-9, True), (9, False), (-9, False), (0, False))], [(300,), (rounds.CLOSING_LOOPS_S, "--confirm"), (300,), (300,), (300,)])

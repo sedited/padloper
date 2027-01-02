@@ -1385,6 +1385,56 @@ class LoopsTest(unittest.TestCase):
             l.search([], saved=([], [program]), waiting=[row], ahead=[program], only=True)
         self.assertEqual([d["per_byte"] for d in l.open], [7])
 
+    def turn_of_one(self, proved, lacks=False, cost=300):
+        program = loops.looped([], [{"c": "Give", "a": {"t": {"r": 1, "k": [1]}, "p": 1}, "n": 1}], 30)
+        known = [{"what": "open", "list": "per_byte", "call": "Give", "cost": cost, "per_byte": cost, "program": program}]
+        x = loops.Loop([], program["steps"], ("person", "Give", 0, (0,)), (cost, cost), {"setup": 0, "paid": [0] * 5, "loop": {"ins": [1]}})
+        l = loops.Loops(Toy(), 4e9, 600, None, timed=False)
+        l.e.log = lambda line: None
+
+        def run(*a, **k):
+            l.e.not_run = getattr(l.e, "not_run", 0) + lacks
+            return [None if lacks else {"ok": True}]
+        with mock.patch.object(l, "run", run), mock.patch.object(l, "rated", lambda *a: [] if lacks else [x]), mock.patch.object(l, "proved", lambda *a: proved(l)):
+            l.search([], saved=([], [program]), waiting=known, ahead=[program], only=True)
+        return [(d["cost"], d["tried_s"], d["ended_s"]) for d in loops.take.lines_of_loops(l.open, "loops 1")], l.done
+
+    def test_a_loop_that_was_measured_to_the_end_is_closed_also_if_it_came_out_cheaper(self):
+        rows = [{"per_byte": 98, "per_second": 98, "visits": 0, "list": name, "call": "Give", "who": "person", "share": {}, "lasts": None, "program": {}} for name in ("per_byte", "per_second")]
+        is_open, done = self.turn_of_one(lambda l: rows)
+        self.assertEqual((is_open, [x.rows[0]["per_byte"] for x in done.values()]), ([], [98, 98]))
+        with mock.patch.object(loops.Loops, "place", lambda *a: []):
+            self.assertEqual(self.turn_of_one(lambda l: rows), ([], {}))
+
+    def test_a_loop_behind_one_that_was_measured_far_cheaper_is_handed_on(self):
+        with tempfile.TemporaryDirectory() as d:
+            search = loops.Loops(Toy(), 4e9, 600, Path(d) / "out.json", timed=False)
+            dear, next_one = (loops.Loop([], [{"c": "Give", "a": {"t": {"r": 1, "k": [1]}, "p": p}, "n": 1}], ("person", "Give", 0, (0,)), (cost, 1), {"setup": 0, "paid": [0] * 5, "loop": {"ins": [1]}}) for p, cost in ((1, 3754), (2, 2000)))
+            for x in (dear, next_one):
+                search.tell("add", x, None)
+            self.assertEqual([r["per_byte"] for r in search.unconfirmed()], [3754])
+            rows = [{"per_byte": 98, "per_second": 98, "visits": 0, "list": name, "call": "Give", "who": "person", "share": {}, "lasts": None, "program": {}} for name in ("per_byte", "per_second")]
+            with mock.patch.object(search, "proved", lambda *_: rows):
+                search.tested(dear)
+            self.assertEqual([r["per_byte"] for r in search.unconfirmed()], [2000])
+            self.assertEqual((search.done["person", "Give", 0].rows[0]["per_byte"], search.standing()["person", "Give", 0]), (98, 2000))
+            with mock.patch.object(search, "proved", lambda *_: rows), mock.patch.object(search, "place", lambda *_: []):
+                search.done.clear()
+                search.write()
+                self.assertEqual([r["per_byte"] for r in json.loads((Path(d) / "out.json").read_text()) if r.get("unconfirmed")], [2000])
+                search.tested(next_one)
+            self.assertEqual((search.unconfirmed(), search.standing()), ([], {}))
+
+    def test_an_open_loop_says_whether_its_turn_ran_out_or_ended_early(self):
+        self.assertEqual(self.turn_of_one(None, lacks=True)[0], [(300, 600, 1)])
+
+        def slow(l):
+            loops.time.sleep(600)
+        self.assertEqual(self.turn_of_one(slow)[0], [(300, 600, 0)])
+        with mock.patch.object(loops.Loops, "money", lambda self: 0):
+            self.assertEqual(self.turn_of_one(lambda l: None)[0], [(300, 600, 0)])
+        self.assertEqual(self.turn_of_one(lambda l: None)[0], [])
+
     def test_loops_that_are_never_confirmed_get_longer_turns_and_then_none(self):
         one = lambda p: loops.looped([], [{"c": "Give", "a": {"t": {"r": 1, "k": [1]}, "p": p}, "n": 1}], 30)
         line = lambda call, cost, p: {"what": "open", "list": "per_byte", "call": call, "cost": cost, "per_byte": cost, "program": one(p)}

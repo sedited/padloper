@@ -79,8 +79,9 @@ saved loop (`from a saved loop or program`) and one from this run are both good.
 - Before loops are confirmed (`grow`), the best ones found so far and those of the memory are made larger with short runs, one number of repeats at a
   time, also of steps that ran once, as long as each step gains more than a tenth. What is confirmed is the largest one that the time for it allows;
   a larger one still is handed on as open. If another call costs most in it, it counts for that call.
-- An open loop of a memory that could not be judged, because time, money or memory ran out, is handed on as open. `tried_s` is the longest turn of its own that wasn't enough to confirm it;
-  it gets another one only when that would be clearly longer. A new build of the worker forgets it.
+- An open loop of a memory that could not be judged, because time, money or memory ran out, is handed on as open. `tried_s` is the longest turn of its own that it was given and that didn't confirm it;
+  it gets another one only when that would be clearly longer. `ended_s` is 0 if that turn ran out, otherwise the seconds after which it ended by itself, for instance because the memory was full. A new build of the worker forgets both.
+  A loop that was measured to the end is closed, also if it came out cheaper than the first estimate said.
 - `most heap at once in one call`, if the worker tells it: the largest peak while the loops were confirmed. It may come from the last of all these rounds or from what was sent before them, so both stand beside it:
   `within 240 rounds of 100 bytes and 2,000 before them, 26,000 in all`. Compare by that sum, not by a round; the lines are sorted by the size of the peak alone.
 - **An empty list of heap does not say that there is nothing.** Nobody searches for heap yet: peaks and growth are only told of programs and loops that were kept for their instructions. A call that keeps 64 KiB for a message of 100 bytes and a few hundred instructions stays below 10 instructions for each byte, so its loop is dropped before anyone looks at its heap, and its peak is not seen either.
@@ -195,7 +196,7 @@ A kind of job rests for a component once more than half of its time there, and a
 at random; an ordinary search, from which all others begin, has 20 minutes. Its time goes to what still gives. It wakes for one more job when
 there is something new for it: for `pairs` a new state, for `loops` a gain of another kind, new `woken` calls from `wake`, or a loop that waits, would be the best and hasn't had a turn of ten minutes yet, for
 `carry` a gain or new `woken` entries, not of a loop, in a component whose states or values fit this one, for all a new build of the worker. A kind that failed three times in a row is left out. When all kinds
-rest for all components the run ends before `--hours` and says what each component brought last, what rests, and the last error. `N loops wait for a turn longer than X s` are loops in the memory that would be the best, but no turn so far was long enough to confirm them: `loops.py --confirm` with more `--seconds` tries them again. The log
+rest for all components the run ends before `--hours` and says what each component brought last, what rests, and the last error. `N loops wait for a turn longer than X s` are loops in the memory that would be the best, but no turn so far was long enough to confirm them: `loops.py --confirm` with more `--seconds` tries them again. If the turn ended by itself, the line says so instead: more time alone won't help. The log
 decides this: a run with the same `--log` ends at once, a new log begins again. A rest does not show that nothing is left: rare finds come
 late, mostly in large components.
 
