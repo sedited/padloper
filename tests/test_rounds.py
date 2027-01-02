@@ -434,6 +434,9 @@ class SettingTest(unittest.TestCase):
                 self.assertEqual(job.causes(gains, []), [])
             self.assertEqual({x["target"]: x.get("places") for x in c.memory.of("find")}, {"call:Add": None, "time:Add": {"here": 1.0}})
 
+    def test_a_job_only_confirms_if_something_waits(self):
+        self.assertEqual([rounds.how_long(due, 300, waits) for due, waits in ((9, True), (-9, True), (9, False), (-9, False), (0, False))], [(300,), (rounds.CLOSING_LOOPS_S, "--confirm"), (300,), (300,), (300,)])
+
     def test_a_job_that_took_nearly_all_memory_can_start_again_when_nothing_else_runs(self):
         log = [{"component": "c", "kind": "loops", "jobs": jobs, "memory": memory} for jobs, memory in ((2, 5.2), (1, 5.2))]
         fits = lambda free, alone: rounds.fitting(log, ("c", "loops"), 2, 2, free, alone, 5.8)

@@ -442,6 +442,10 @@ def turn_of_loops(rows, share):
     return due, min(LONGEST_LOOPS_S, max(SHORTEST_LOOPS_S, before))
 
 
+def how_long(due, turn, waits):
+    return (CLOSING_LOOPS_S, "--confirm") if due <= 0 and waits else (turn,)
+
+
 def place_in_turn(rows, waits, share, longest):
     due, turn = turn_of_loops(rows, share)
     before = [r for r in rows if r["kind"] == "loops"]
@@ -655,7 +659,7 @@ def main():
                     if kind == "loops":
                         if room and (place := place_in_turn(mine[n], better_waits, a.loop_share, longest)):
                             late[n, kind] = place
-                        (ways if (n, kind) in late or due > -turn * better_waits else early)[n, kind] = (what, turn) if due > 0 else (what, CLOSING_LOOPS_S, "--confirm")
+                        (ways if (n, kind) in late or due > -turn * better_waits else early)[n, kind] = (what, *how_long(due, turn, better_waits))
                     else:
                         ways[n, kind] = what
         return ways or ({} if running else early)
