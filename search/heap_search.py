@@ -172,6 +172,19 @@ def by_jumps(values):
     return (top[jumps[-1]] - top[begin]) / (jumps[-1] - begin), len(jumps)
 
 
+# one step may be the only one or the first of many, and a store may have a pause between two; so few rounds show that something grows, but not that it ends
+def in_few_rounds(values, filled):
+    rate, jumps = by_jumps(values) if values else (0, 0)
+    if rate < heap.LEAST_GROWTH and filled and jumps > 1:
+        rate = climb(values)
+    if rate >= heap.LEAST_GROWTH:
+        return "grows", rate
+    top = higher(values) if values else [0]
+    if len(values) >= LEAST_ROUNDS and not filled and top[-1] == top[len(top) // 2]:
+        return "ends", 0
+    return ("open", climb(values)) if jumps and climb(values) >= heap.LEAST_GROWTH else ("unknown", 0)
+
+
 def label(form):
     return [form.call, min((change for _, _, change in form.keys), key=len)] if len(form.keys[0]) == 3 else [form.call, form.name]
 
@@ -346,9 +359,21 @@ class Sweep:
             self.counts.update({"programs": 1, "rising": 1})
             self.enter({"names": way.names, "sure": True, "few": d.get("word") == "large", "sent": d["sent"], "ins": d["ins"], "rise": d["heap"], "who": "outside" if what == "outside" else "component", "bytes": d["each"], "ways": [way]})
 
+    @staticmethod
+    def maker_known(g):
+        return g.get("sure", True) or "maker" in g
+
+    @staticmethod
+    def all_by_one(g):
+        return g.get("sure", True) or g.get("maker") == "asked at first"
+
+    @staticmethod
+    def title_of(g):
+        return ", ".join(g["names"]) + (UNKNOWN_MAKER if not Sweep.maker_known(g) else " (outside)" if g.get("who") == "outside" else "")
+
     def final(self, state, g, n=1, size=None, peak=False, more=0):
         kinds = self.ends.setdefault("peaks" if peak else "programs", {})
-        name = g["call"] if peak else ", ".join(g["names"]) + " (outside)" * (g.get("who") == "outside")
+        name = g["call"] if peak else self.title_of(g)
         row = kinds.setdefault(state, {}).setdefault(name, [0, 0, 0])
         row[0] += n
         row[1] = max(row[1], round(g["bytes"] if size is None else size))
@@ -534,12 +559,12 @@ class Sweep:
             a = full.get(text(x.way)) or {} if x.rounds > 0 else {}
             l = a.get("loop", {})
             n = max(0, len(l.get("ins", ())) - bool(a.get("stopped")))
-            sure = "made" in l and n >= LEAST_ROUNDS
-            sizes = [round(climb(l["made"][k][:n]), 1) for k in MAKERS] if sure else [round(x.rise, 1), 0, 0]
-            parts = [(who, size) for who, size in zip(MAKERS[:2], sizes) if size >= heap.LEAST_GROWTH or not sure and who == "component"] or [(None, sizes)]
+            sure, known = "made" in l and n >= LEAST_ROUNDS, "made" in l and n > 1
+            sizes = [round(climb(l["made"][k][:n]), 1) for k in MAKERS] if known else [round(x.rise, 1), 0, 0]
+            parts = [(who, size) for who, size in zip(MAKERS[:2], sizes) if size >= heap.LEAST_GROWTH or not known and who == "component"] or [(None, sizes)]
             for who, size in parts:
-                key = text([x.way.labels if len(x.way.names) == 1 else x.way.names, x.way.size, who, size, round(x.sent), sure, len(parts)])
-                items.setdefault(key, {"names": x.way.names, "who": who, "bytes": max(x.rise, sizes[2]) if who is None else size / x.way.size, "marked": sizes[2], "sure": sure, "sole": len(parts) == 1, "few": x.rounds <= 0 or bool(a.get("heap_limit")) and not sure, "sent": round(x.sent, 1), "ins": round(x.ins), "rise": round(x.rise, 1), "ways": []})["ways"].append(x.way)
+                key = text([x.way.labels if len(x.way.names) == 1 else x.way.names, x.way.size, who, size, round(x.sent), sure, known, len(parts)])
+                items.setdefault(key, {"names": x.way.names, "who": who, "bytes": max(x.rise, sizes[2]) if who is None else size / x.way.size, "marked": sizes[2], "sure": sure, **({"maker": "asked at first"} if known else {}), "sole": len(parts) == 1, "few": x.rounds <= 0 or bool(a.get("heap_limit")) and not sure, "sent": round(x.sent, 1), "ins": round(x.ins), "rise": round(x.rise, 1), "ways": []})["ways"].append(x.way)
         for k, l in by_way.items():
             a = full[k] or {}
             for p in l:
@@ -627,12 +652,12 @@ class Sweep:
     def enter(self, g):
         self.place_of(g)
         g |= self.beside_its_calls(g) if g["sure"] and len(g["names"]) > 1 else {}
-        case = text([self.name_of(g), g["size"], g["sure"], same_size(g["bytes"] * g["size"]), g.get("by"), self.form(g).labels if len(g["names"]) == 1 else None])
+        case = text([self.name_of(g), g["size"], g["sure"], self.maker_known(g), same_size(g["bytes"] * g["size"]), g.get("by"), self.form(g).labels if len(g["names"]) == 1 else None])
         g["case"] = hashlib.blake2b(case.encode(), digest_size=6).hexdigest()
         number, new = self.cases.get(g["case"]), g["ways"]
         if number in self.groups:
             self.groups[number]["ways"] += new
-        elif self.fate.get(number) == "on":
+        elif self.fate.get(number) == "on" and self.maker_known(g):
             self.final(MERGED, g, len(new))
         else:
             self.new(g, state="behind" if "by" in g else "new")
@@ -644,7 +669,7 @@ class Sweep:
         mark = fingerprint(self.form(g), g["from"])
         if size >= heap.LEAST_GROWTH and mark not in self.in_two:
             self.in_two.add(mark)
-            self.enter({**{k: g[k] for k in ("names", "few", "sent", "ins", "rise")}, "sure": False, "who": other(g["who"]), "bytes": size / g["size"], "ways": [self.form(g)]})
+            self.enter({**{k: g[k] for k in ("names", "few", "sent", "ins", "rise")}, "sure": False, "maker": "asked at first", "who": other(g["who"]), "bytes": size / g["size"], "ways": [self.form(g)]})
 
     def new(self, g, rounds=0, state="new"):
         self.number += 1
@@ -761,9 +786,11 @@ class Sweep:
             if whole is None or whole["n"] < LEAST_ROUNDS or whole["full"] or None in rest:
                 out.append({"few": True} if whole and whole["full"] else None)
                 continue
-            r = {"rounds": whole["n"], "on": judged(whole, g["who"], self.s)["on"], "other": growth(whole, other(g["who"]), self.s)}
+            goes = {k: growth(whole, k, self.s) for k in MAKERS[:2]}
+            who = other(g["who"]) if not self.maker_known(g) and not goes[g["who"]] and goes[other(g["who"])] else g["who"]
+            r = {"rounds": whole["n"], "who": who, "on": judged(whole, who, self.s)["on"], "other": goes[other(who)]}
             if r["on"] and others:
-                r["pair"] = self.compared(self.form(g), g["who"], whole, [*zip(others, rest)], over_the_later_half)
+                r["pair"] = self.compared(self.form(g), who, whole, [*zip(others, rest)], over_the_later_half)
             if making and (made := found[i + 1 + len(others)]):
                 r["objects"] = round(over_the_later_half(made["outside"]))
             out.append(r)
@@ -779,27 +806,26 @@ class Sweep:
         whole, *rest = found
         if None in found:
             return None
-        who = "outside" if g["who"] == "component" and whole["n"] > 1 and not climb(whole["component"]) and climb(whole["outside"]) >= heap.LEAST_GROWTH else g["who"]
-        rate, jumps = by_jumps(whole[who]) if whole["n"] else (0, 0)
-        beside = by_jumps(whole[other(who)])[0] if whole["n"] else 0
-        rate = rate if rate >= heap.LEAST_GROWTH else 0
-        out = {"rounds": whole["n"], "who": who, "other": beside, "sent": round(statistics.fmean(whole["loop"]["sent"][:whole["n"]] or whole["loop"]["sent"] or [0]), 1) or g["sent"]}
-        filled = whole["full"] and (whole["n"] < 2 or climb(whole[who]) >= climb(whole[other(who)]))
-        if filled and not rate and jumps > 1:
-            rate = climb(whole[who])
-        elif not filled and not rate and whole["n"] >= min(rounds, LEAST_ROUNDS):
+        n, filled = whole["n"], lambda k: whole["full"] and (whole["n"] < 2 or climb(whole[k]) >= climb(whole[other(k)]))
+        said = {k: in_few_rounds(whole[k], filled(k)) for k in MAKERS[:2]}
+        who = other(g["who"]) if not self.maker_known(g) and not said[g["who"]][1] and said[other(g["who"])][1] else g["who"]
+        word, size = said[who]
+        rate = size if word == "grows" else 0
+        out = {"rounds": n, "who": who, "other": said[other(who)][1], "sent": round(statistics.fmean(whole["loop"]["sent"][:n] or whole["loop"]["sent"] or [0]), 1) or g["sent"]}
+        if word == "ends":
             return {**out, "on": False}
-        if not filled and not rate:
-            return {"why": "too few rounds fit into the time to say whether it goes on"}
-        out |= {"on": True, "beside": round(climb(whole["outside"])) if whole["n"] > 1 else 0, "bytes": round(rate) if rate else 0}
+        if word == "unknown" and not filled(who):
+            return {**out, "size": size, "why": "too few rounds fit into the time to say whether it goes on"}
+        out |= {"on": True, "beside": round(climb(whole["outside"])) if n > 1 else 0, "bytes": round(rate)}
         if others and rate:
             out["pair"] = self.compared(w, who, whole, [*zip(others, rest)], over_the_later_half, uneven)
-        if others and (out.get("pair") or {"rounds": 0})["rounds"] <= 2 and (rate or w.size > 1 or any(x["full"] and x["n"] <= 2 for x in rest)):
-            return {"why": "too few rounds fit into the memory or the time to compare it with its calls alone"}
+        pair = out.get("pair") or {"rounds": 0, "by": None}
+        if others and (pair["rounds"] <= 2 or pair["by"] and pair["rounds"] < LEAST_ROUNDS) and (rate or w.size > 1 or any(x["full"] and x["n"] <= 2 for x in rest)):
+            return {**out, "size": size, "why": "too few rounds fit into the memory or the time to compare it with its calls alone"}
         if not rate and w.size > 1:
-            return {"why": f"rounds of {w.size} calls of which hardly any fit into the memory or the time"}
+            return {**out, "size": size, "why": f"rounds of {w.size} calls of which hardly any fit into the memory or the time"}
         if not rate:
-            out |= {"bytes": round(climb(whole[who])) if whole["n"] > 1 and jumps else round(self.look_heap / (whole["n"] + 1)), "large": True, "at_least": not jumps}
+            out |= {"bytes": round(size or self.look_heap / (n + 1)), "large": True, "at_least": not size}
         return out
 
     def place(self, w):
@@ -895,11 +921,11 @@ class Sweep:
         self.fate[g["id"]] = fate
         del self.groups[g["id"]]
         rest, seen = g["ways"][n:], [*g.get("seen_labels", ()), self.labels_of(g["ways"][0])]
-        if rest and fate == "on":
+        if rest and fate == "on" and self.all_by_one(g):
             self.final(MERGED, g, len(rest), size)
         elif rest:
             rest.sort(key=lambda w: self.labels_of(w) in seen)
-            self.new({**{k: g[k] for k in ("names", "sure", "few", "sent", "ins", "rise", "who", "bytes", "rank", "size", "standing", "case") if k in g}, "ways": rest, "from": self.state_of(rest[0]), "seen_labels": seen}, max(LATER_ROUNDS, self.rounds_of(fate)))
+            self.new({**{k: g[k] for k in ("names", "sure", *["maker"] * self.all_by_one(g), "few", "sent", "ins", "rise", "who", "bytes", "rank", "size", "standing", "case") if k in g}, "ways": rest, "from": self.state_of(rest[0]), "seen_labels": seen}, max(LATER_ROUNDS, self.rounds_of(fate)))
             self.cases[g["case"]] = self.number
         elif fate != "on":
             self.cases.pop(g["case"], None)
@@ -926,7 +952,7 @@ class Sweep:
             near, state = d, "told in a line of its own"
             self.lines[what].append(d)
         fate = "on" if self.settled(what, d) else f"undecided {self.until_decided(d)}"
-        if fate == "on" and n > 1:
+        if fate == "on" and n > 1 and self.all_by_one(g):
             self.name_in(near, g, size, "alike", n - 1)
         self.decide(g, state, fate, size)
 
@@ -939,9 +965,9 @@ class Sweep:
             return None
         return next((x for x in self.lines[what] if x["call"] in g["names"] and x["standing"] == d["standing"] and not self.settled(what, x) and x.get("word") != "large"), None)
 
-    def ended(self, g, rounds, how="ends", fate="ended"):
+    def ended(self, g, rounds, how="ends", fate="ended", size=None):
         self.ran_alone(g, rounds)
-        self.decide(g, "without growth in a longer look" if g.get("dear") and how == "ends" else how, f"{fate} {rounds}", more=rounds)
+        self.decide(g, "without growth in a longer look" if g.get("dear") and how == "ends" else how, f"{fate} {rounds}", size, more=rounds)
 
     def jobs_now(self):
         most = JOBS_PER_PROCESS * self.e.jobs
@@ -952,7 +978,7 @@ class Sweep:
             if g["state"] == "to weigh":
                 weigh.append(g)
                 continue
-            near = self.line_near(g["list"], g, g["bytes"]) if g["state"] == "new" or not g.get("beyond") else None
+            near = self.line_near(g["list"], g, g["bytes"]) if self.all_by_one(g) and (g["state"] == "new" or not g.get("beyond")) else None
             if near and not (g["few"] and near.get("word") == "large"):
                 self.name_in(near, g, g["bytes"], False, len(g["ways"]))
                 self.decide(g, "named in the line of its call, not looked at", "not looked at", every=True)
@@ -991,12 +1017,12 @@ class Sweep:
         except heap.UNREADABLE as x:
             return {"why": f"{type(x).__name__} {x}"}
 
-    def nothing(self, g, why=None, late=False):
+    def nothing(self, g, why=None, late=False, size=None):
         if not why and (late or self.time_for_looks < FAIR_TIME_S):
             return
         g["asked"] += 1
         if why or g["asked"] >= LOOKS_PER_LEAD:
-            self.ended(g, 0, f"no answer: {why or 'none in three longer looks'}", "none")
+            self.ended(g, 0, f"no answer: {why or 'none in three longer looks'}", "none", size)
 
     def answered(self, job, r, late):
         kind, g = job
@@ -1034,6 +1060,8 @@ class Sweep:
         if r.get("few"):
             g["few"] = True
             return
+        self.made_by(g, r["who"])
+        g["list"] = "free" if g["sent"] <= 0 else {"component": "stays", "outside": "outside"}[g["who"]]
         g["seen"] = r["rounds"]
         self.other_part(g, r["other"])
         if not r["on"]:
@@ -1061,14 +1089,20 @@ class Sweep:
         g |= {"alone": p["alone"], "beyond": p["beyond"]}
         return False
 
-    def answer_few(self, g, r, why, late):
-        if r is None or why:
-            return self.nothing(g, why, late)
+    def made_by(self, g, who):
         for row in (row for row in self.singles.get(text([g["from"], self.form(g).labels[0]]), ()) if row[2] == g["id"]):
-            row[3] = r["who"]
-        g |= {"who": r["who"], "sent": r["sent"]}
+            row[3] = who
+        g |= {"who": who, "maker": g.get("maker", "asked in its look")}
+
+    def answer_few(self, g, r, why, late):
+        if r is None or "who" not in r:
+            return self.nothing(g, why, late)
+        self.made_by(g, r["who"])
+        g["sent"] = r["sent"]
         g["list"] = "free" if g["sent"] <= 0 else {"component": "stays", "outside": "outside"}[g["who"]]
         self.other_part(g, r["other"])
+        if why:
+            return self.nothing(g, why, late, r["size"] / g["size"] or None)
         if not r["on"]:
             return self.ended(g, r["rounds"])
         if p := r.get("pair"):
@@ -1078,7 +1112,7 @@ class Sweep:
             g |= {"alone": p["alone"], "beyond": p["beyond"]}
         row = {**self.row(g), "heap": r["bytes"], "rounds": r["rounds"], "sent": g["sent"], self.s.sent: round(g["sent"])}
         if r.get("large"):
-            row |= {"word": "large", "at_least": r["at_least"]}
+            row |= {"word": "large", "at_least": r["at_least"], **({"maker": "unknown"} if not r["rounds"] and not g["sure"] else {})}
         else:
             row |= {"word": "grows so far", "heap_rise": r["bytes"], "heap_rise_end": r["bytes"], "heap_rise_rounds": r["rounds"], "heap_rise_last": r["rounds"], "heap_own": r["bytes"], "heap_steady": r["bytes"], "heap_outside": r["beside"], "heap_returned": 0, "heap_rounds": r["rounds"], "heap_done": 1}
         self.told(g, row)
@@ -1242,7 +1276,8 @@ def peak_of(a, call):
 NOT_KEPT = "component", "seconds", "clock"
 QUEUES = "groups", "high"
 SAID_OFTEN = "names", "who", "state", "list", "standing", "told", "call"
-MERGED = "merged, as many bytes by the same maker as a form that is told"
+MERGED = "merged, about as many bytes by the same maker as a form that is told"
+UNKNOWN_MAKER = " (by whom isn't known)"
 OF_THE_QUEUE = "singles", "tried", "in_two", "cases", "looked", "fate", "book"
 
 
@@ -1316,7 +1351,7 @@ def peak_told(d, sent, one):
 
 
 def line_told(d, sent, one):
-    made = "made outside the measured calls" if d["part"] == "outside" else "that the component made"
+    made = "made by whom isn't known" if d.get("maker") == "unknown" else "made outside the measured calls" if d["part"] == "outside" else "that the component made"
     large = f"  {d['call']:28} leaves {'at least ' * d.get('at_least', False)}{d['heap']:,} bytes a round {made}, for {d[sent]:,} {sent}, so much that only {d['rounds']:,} {'round' if d['rounds'] == 1 else 'rounds'} fitted into the memory or the time, whether that goes on isn't decided"
     return f"  {d['rate']:>12,.1f} for each {one}:" * (d["sent"] > 0) + (large if d["word"] == "large" else heap.loop_told(d, sent)) + f": {where(d)}"
 
@@ -1340,7 +1375,7 @@ def accounts(found):
         left = {"programs": ("groups",), "peaks": ("high",)}[kind]
         some = {}
         for g in (g for k in left for g in found.get(k, ())):
-            name = g["call"] if kind == "peaks" else ", ".join(g["names"])
+            name = g["call"] if kind == "peaks" else Sweep.title_of(g)
             some[name] = [0, max(round(g["bytes"]), some.get(name, [0, 0])[1]), 0]
         rows += [(n, "waiting for a longer look, first next time" + f", in {found.get('queue', 0):,} groups with the same calls and size" * (kind == "programs"), some)] * bool(n)
         return rows, sum(n for n, *_ in rows)

@@ -616,9 +616,48 @@ class SweepTest(unittest.TestCase):
         _, found = sweep({"Store": ([], store), "Hook": ([], hook)})
         self.assertIn(("Store, Hook", 300), [(d["call"], d["heap"]) for d in found["stays"] if d["word"].startswith("grows")])
 
-    def test_a_look_that_the_time_ended_says_nothing_about_bytes(self):
+    def test_few_rounds_show_growth_but_no_end_and_no_period(self):
+        said = lambda values, filled=False: heap_search.in_few_rounds(values, filled)
+        self.assertEqual([said([5000 * r for r in range(n)])[0] for n in (1, 2, 3, 5, 9)], ["unknown", "open", "grows", "grows", "grows"])
+        self.assertEqual([said([7] * n)[0] for n in (1, 2, 5, 7, 8, 9)], ["unknown"] * 4 + ["ends"] * 2)
+        self.assertEqual(said([0] * 6 + [9000] * 3), ("open", 9000 / 8))
+        self.assertEqual(said([0] * 8 + [9000]), ("open", 9000 / 8))
+        self.assertEqual((said([0, 9000, 9000, 9000, 9000, 9000, 9000, 9000, 9000])[0], said([0, 9000, 9000, 9000])[0]), ("ends", "open"))
+        self.assertEqual([said([0, 0, 9, 9, 9, 9, 9, 9, 9, 9], filled)[0] for filled in (False, True)], ["ends", "unknown"])
+
+    def test_programs_so_dear_that_2_5_or_9_rounds_fit_have_both_parts_and_no_end(self):
+        class Dear(Toy):
+            fit = 9
+
+            def one(self, c, p):
+                l = p.get("loop")
+                if not l or l["rounds"] <= self.fit:
+                    return super().one(c, p)
+                a = super().one(c, {**p, "loop": {**l, "rounds": self.fit + 1}})
+                return {**a, "stopped": True}
+
+        def period(c, a):
+            k = c["there"]["k"] = c["there"].get("k", 0) + 1
+            return leaves(50000 * (k % 7 == 0))[1](c, a)
+        for fit in (2, 5, 9):
+            toy = type("Dear", (Dear,), {"fit": fit})
+            _, found = sweep({"Both": leaves(7000, 11000), "Hand": leaves(0, 13000)}, toy=toy, first=True)
+            states = found["ends"]["programs"]
+            self.assertFalse([x for s, l in states.items() if s.startswith("ends") for x in l], fit)
+            self.assertEqual(({d["call"]: d["heap"] for d in found["stays"] if "," not in d["call"]}, {d["call"]: d["heap"] for d in found["outside"] if "," not in d["call"]}), ({"Both": 7000}, {"Both": 11000, "Hand": 13000}), fit)
+            self.assertEqual({d["word"] for k in ("stays", "outside") for d in found[k]} <= {"large", "grows so far"}, True)
+            pairs = {n: l["Both, Hand" + side] for side in ("", " (outside)") for n, l in states.items() if "Both, Hand" + side in l}
+            self.assertEqual(sum(x[0] for x in pairs.values()) > 0 and any("Both, Hand (outside)" in l for l in states.values()) and any("Both, Hand" in l for l in states.values()), True, (fit, pairs))
+            self.assertFalse([x for l in states.values() for x in l if "known" in x], fit)
+            _, found = sweep({"Seven": ([], period)}, toy=toy, first=True)
+            self.assertFalse([s for s in found["ends"]["programs"] if s.startswith("ends")], fit)
+        with unittest.mock.patch.object(heap_search.Sweep, "jobs_now", lambda self: []):
+            _, found = sweep({"Both": leaves(7000, 11000)}, toy=type("Dear", (Dear,), {"fit": 5}), first=True)
+        self.assertIn("Both (by whom isn't known)", "\n".join(heap_search.report(found, "bytes", "byte")))
+
+    def test_what_the_time_ended_has_no_invented_bytes(self):
         s = heap_search.Sweep(Toy({"Keep": leaves(0)}), "c", log=quiet)
-        g = s.place_of({"names": ["Keep"], "ways": [heap_search.Way(["Keep"], "Keep", 0, [], [{"c": "Keep", "a": {}}], [["Keep", "{}"]])], "who": "component", "sent": 100, "ins": 50, "rounds": 0})
+        g = s.place_of({"names": ["Keep"], "ways": [heap_search.Way(["Keep"], "Keep", 0, [], [{"c": "Keep", "a": {}}], [["Keep", "{}"]])], "who": "component", "sure": False, "sent": 100, "ins": 50, "rounds": 0})
         s.time_for_looks = 100
         for full, made, n in ((False, 5000, 1), (True, 9 * 10**8, 1), (False, 5000, 2)):
             x = {"n": n, "full": full, "component": [made] * n, "outside": [0] * n, "loop": {"sent": [100] * n}}
@@ -684,7 +723,8 @@ class SweepTest(unittest.TestCase):
 
         def enter(call, how, label, size):
             way = heap_search.Way([call], how, 0, [], [{"c": "A", "a": {"how": how}}], [[call, label]])
-            s.enter({"names": [call], "ways": [way], "bytes": size, "sent": 100, "ins": 1, "rise": size, "who": "component", "few": False, "sure": False, "sole": True})
+            s.enter({"names": [call], "ways": [way], "bytes": size, "sent": 100, "ins": 1, "rise": size, "who": "component", "few": False, "sure": False, **maker})
+        maker = {"maker": "asked at first"}
         for how, label in (("1", "x"), ("2", "x"), ("3", "x")):
             enter("A", how, label, 50000)
         enter("A", "4", "y", 49990)
@@ -700,6 +740,14 @@ class SweepTest(unittest.TestCase):
         self.assertEqual({k: v["A"][0] for k, v in s.ends["programs"].items()}, {"ends": 1, "told in a line of its own": 1, heap_search.MERGED: 1})
         enter("A", "5", "x", 50000)
         self.assertEqual((s.ends["programs"][heap_search.MERGED]["A"][0], len(s.groups)), (2, 2))
+        maker = {}
+        for how in "67":
+            enter("C", how, "x", 800)
+        g = next(g for g in s.groups.values() if g["names"] == ["C"])
+        s.made_by(g, "outside")
+        s.told(g, {**s.row(g), "heap": 800, "rounds": 3000, "word": "grows", "on": True})
+        self.assertNotIn("C", s.ends["programs"][heap_search.MERGED])
+        self.assertEqual([(s.title_of(g), len(g["ways"])) for g in s.groups.values() if g["names"] == ["C"]], [("C" + heap_search.UNKNOWN_MAKER, 1)])
 
     def test_each_part_of_a_program_is_entered_once_and_the_sum_would_notice_a_second_time(self):
         s = heap_search.Sweep(Toy({"A": leaves(0)}), "c", log=quiet)
